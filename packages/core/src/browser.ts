@@ -54,6 +54,8 @@ export {
   typedChange,
   transformOp,
   tokenizeInline,
+  loneDollar,
+  withDollarSigns,
   validateOp,
   type Block,
   type BlockKind,
@@ -122,6 +124,7 @@ export {
   editsAfter,
   isAllBy,
   isSameWriter,
+  madeFrom,
   recordWriters,
   withWriters,
   writersOf,
@@ -162,6 +165,7 @@ export {
   type ParsedReferenceCommand,
 } from './latex/commands.js';
 export {
+  FOUND_BY,
   REFERENCE_STATES,
   type ReferenceList,
   type ReferenceRow,

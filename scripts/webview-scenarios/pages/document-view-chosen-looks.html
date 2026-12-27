@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        afterCard,
+        bens,
+        both,
+        box,
+        CHOICES,
+        editor,
+        host,
+        isChosen,
+        isFile,
+        isShown,
+        open,
+        others,
+        popover,
+        save,
+        select,
+        settled,
+        type,
+        visible,
+        write,
+      } from './editing-host.js';
+
+      // What a look (KF D130) or a save by itself brings while a formula or a card is chosen (KF D145),
+      // or a comment is being written: the person stays where they are. Real keys. Invented content.
+      await wait(300);
+      const chosen = () => [...editor().querySelectorAll('.ProseMirror-selectednode')];
+      const fill = (from) =>
+        Array.from({ length: 40 }, (_, i) => `Filler pot ${from + i} stands there.\n\n`).join('');
+      const long = (text) => `${fill(0)}${text}\n${fill(40)}`;
+      const topOf = (words) =>
+        [...editor().children]
+          .find((block) => block.textContent.includes(words))
+          .getBoundingClientRect().top;
+      const pane = document.querySelector('.palimtex-editor-pane');
+
+      both('KF-D130 v33: a chosen formula or card and the place read stay', async () => {
+        for (const [name, text, choose] of CHOICES)
+          for (const words of ['Two', 'Filler pot 50 ']) {
+            await open(long(text));
+            await choose();
+            // In sight, and with the choice further up than what is on the screen.
+            pane.scrollTop += topOf(words) - 400;
+            await wait(60);
+            const [top, was] = [topOf(words), chosen()[0].textContent];
+            check(Math.abs(top - 400) < 3, `${name}: ${words} is at ${top}`);
+            for (const change of [bens, (same) => same]) {
+              await others(change);
+              const now = topOf(words);
+              check(Math.abs(now - top) < 2, `${name}: ${words} went from ${top} to ${now}`);
+              isChosen(`${name}, after the look`);
+              check(chosen()[0].textContent === was, `chosen: ${visible(chosen()[0].textContent)}`);
+            }
+            await pressKey('Enter');
+            const isUnit = name === 'a formula';
+            check(!isUnit || chosen().length === 0, 'the formula is still chosen after Enter');
+            await type('Now');
+            const now = isUnit ? text.replace('$', '\n\nNow$') : afterCard(text, 'Now');
+            await settled();
+            const found = host.text.replace(/ +\n/g, '\n');
+            const expected = bens(long(now)).replace(/ +\n/g, '\n');
+            check(
+              found === expected,
+              `${name}: the file has ${visible(host.text.slice(500, 1500))}`,
+            );
+          }
+      });
+
+      both(
+        'KF-D130 v37: a box with typed words stays open where it is, and the person where they are by then',
+        async () => {
+          for (const words of ['kettle', 'timed']) {
+            const text = 'The slow kettle boiled over.\n\nEvery station was timed twice.\n';
+            await open(long(text));
+            pane.scrollTop += topOf(words) - 400;
+            await select(words);
+            // Over the draft there may be from the scenario before.
+            box().select();
+            write('Which one?');
+            await wait(60);
+            const place = () => {
+              const { left, top } = popover().getBoundingClientRect();
+              return `${left}, ${top}`;
+            };
+            const at = place();
+            check(popover().getBoundingClientRect().bottom <= innerHeight, `the box is at ${at}`);
+            // Reading further down, the keys still in the box.
+            pane.scrollTop += topOf('Filler pot 50 ') - 400;
+            await wait(60);
+            const top = topOf('Filler pot 50 ');
+            await others(bens);
+            await save();
+            check(Math.abs(topOf('Filler pot 50 ') - top) < 2, 'the place read moved');
+            check(isShown() && place() === at, `the box went from ${at} to ${place()}`);
+            check(document.activeElement === box(), 'the box lost the keys');
+            // And with the cursor somewhere else in the text.
+            await select('Filler pot 50 stands', { after: true });
+            await save();
+            check(isShown() && box().value === 'Which one?', `the box has ${box().value}`);
+            check(document.activeElement === editor(), 'the keys went to the box');
+            await type(' firm');
+            const now = bens(long(text)).replace('pot 50 stands', 'pot 50 stands firm');
+            await isFile(now, 'typed where the cursor is');
+            const { title } = document.querySelector('.palimtex-draft-pin');
+            check(title.includes('Which one?'), title);
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

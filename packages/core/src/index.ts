@@ -100,8 +100,10 @@ export {
   runFileStepsAsync,
   statIfThereLook,
   statLook,
+  tryLooks,
   type FileSteps,
 } from './util/file-steps.js';
+export { readingOnce } from './util/reading-once.js';
 export {
   EventLogError,
   LockError,
@@ -118,6 +120,7 @@ export {
   withLockFile,
   type EventActor,
   type EventDraft,
+  type EventLogRead,
   type EventType,
   type IdKind,
   type LockOptions,
@@ -130,6 +133,12 @@ export {
   type StateOf,
 } from './events/index.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
+export {
+  DriveNotAnsweringError,
+  HISTORY_STALL_MS,
+  HistoryReader,
+  historyReader,
+} from './events/reader.js';
 export {
   NameError,
   displayName,
@@ -148,6 +157,15 @@ export {
 } from './events/names.js';
 export { ShownNames, withShownNames } from './revisions/shown.js';
 export { nameProblemNow, shownNamesNow } from './revisions/shown-now.js';
+export {
+  NOTHING_NEW,
+  describeArrived,
+  historyProblemIn,
+  whatArrived,
+  type Arrived,
+  type ArrivedEntries,
+  type HistoryProblem,
+} from './revisions/arrived.js';
 export { missingParts, type MissingPart } from './events/seen.js';
 export {
   assertNameIsFree,
@@ -209,6 +227,7 @@ export {
   updateLayoutSettings,
   delegatedDecisionRule,
   readDecisionRule,
+  lastDecisionChoice,
   settingsNotMadeAgain,
   updateNotesDir,
   reviewSettings,
@@ -278,6 +297,7 @@ export {
   textChanges,
   transformOp,
   tokenizeInline,
+  withDollarSigns,
   validateOp,
   type Block,
   type BlockKind,
@@ -474,6 +494,7 @@ export {
   amendPendingRevision,
   assertMayDecide,
   checkRevisionsAgainstDisk,
+  stateAsFilesAre,
   closeAppliedRevision,
   completeRound,
   computeProposalFingerprint,
@@ -508,6 +529,7 @@ export {
   decisionActorProblem,
   describeActor,
   describeDecision,
+  describeLastChoice,
   isDelegatedActor,
   NOTE_MARKER_HINT,
   TODO_TYPES,
@@ -550,6 +572,7 @@ export {
   type ProposalPreview,
   type ProposalRound,
   type RevisionDiskCheck,
+  type RevisionDiskCheckOptions,
   type AssetOp,
   type AssetOpKind,
   type BatchConflict,
@@ -583,6 +606,7 @@ export {
   editsAfter,
   isAllBy,
   isSameWriter,
+  madeFrom,
   recordWriters,
   withWriters,
   writersOf,
@@ -675,7 +699,14 @@ export {
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
 export { putKeptTextBack, type KeptTextPutBack } from './transactions/put-back.js';
+export { recoverAccept, type AcceptRecovered } from './transactions/left-standing.js';
 export { hasEnded, thisProgram, type ProgramMark } from './util/program.js';
+export {
+  type AgentDecisions,
+  type DecisionChoice,
+  saysAgentsMayDecide,
+} from './events/decision-choices.js';
+export { decisionRuleProblem } from './revisions/decisions.js';
 export { MACHINE_DIR_ENV, machineDataDir } from './util/this-computer.js';
 export {
   recoverIncompleteTransaction,
@@ -1075,11 +1106,14 @@ export {
   type ReferencePages,
   type ReferencePdfErrorCode,
 } from './references/index.js';
+export { programFoldersToOffer, type ReferenceProgram } from './references/program-folders.js';
 export {
+  FOUND_BY,
   REFERENCE_STATES,
   type ReferenceFolder,
   type ReferenceList,
   type ReferencePdfName,
   type ReferenceRow,
+  type ReferenceSigns,
   type ReferenceState,
 } from './references/states.js';

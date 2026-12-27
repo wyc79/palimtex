@@ -464,13 +464,19 @@ describe('KF-D133 paragraphs joined, struck across and put in', () => {
       ['⌘Z', (view: Suggesting) => view.after('kettle').type('s').undo()],
       ['⌘Z ⌘Y', (view: Suggesting) => view.undo().redo()],
     ] as const) {
-      const view = new Suggesting(PAPER).arrivesAfter('The', ' big').before('Every').backspace();
-      act(view).stored();
-      expect([name, view.settled]).toEqual([name, []]);
-      expect(view.revisions[0]!.status).toBe('superseded');
-      expect(accepted(view)).toBe(
-        `${FIRST.replace('slow', 'big slow')}${SECOND}\n\nA third line.\n`,
-      );
+      for (const [words, isInIt] of [
+        ['The', false],
+        ['noon.', true],
+      ] as const) {
+        const view = new Suggesting(PAPER).arrivesAfter(words, ' Big').before('Every').backspace();
+        act(view).stored();
+        expect([name, view.settled]).toEqual([name, []]);
+        // Right where the paragraphs were joined; one further from there stays the agent's (D143).
+        expect(view.revisions[0]!.status).toBe(isInIt ? 'superseded' : 'pending');
+        expect(accepted(view)).toBe(
+          `${FIRST.replace(words, `${words} Big`)}${SECOND}\n\nA third line.\n`,
+        );
+      }
     }
   });
 
@@ -589,5 +595,100 @@ describe('KF-D133 the redline ⌘Z in Suggesting goes by', () => {
       ),
       { numRuns: 300 },
     );
+  });
+});
+
+describe('KF-D143 what is put in before the first words of a file', () => {
+  it('v21: stays when something further down is taken back, and is taken back itself', () => {
+    const paper = '\\section{Boiling}\n\nIt sang.\n\nThe end.\n';
+    const view = new Suggesting(paper).before('Boiling').enter().after('B').enter();
+    const { paragraphs } = view;
+    expect(paragraphs).toEqual(['', 'B', 'oiling', 'It sang.', 'The end.']);
+    view.before('The end').type('x').stored().undo();
+    expect(view.paragraphs).toEqual(paragraphs);
+    expect(view.undo().undo().stored().open()).toEqual([]);
+    expect(view.paragraphs).toEqual(['Boiling', 'It sang.', 'The end.']);
+  });
+});
+
+describe('KF-D143 ⌘Z of what is changed beside the text', () => {
+  const EQUATION = '\\begin{equation}\n t = 4\n\\end{equation}';
+  const FIGURE =
+    '\\begin{figure}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{kettle}\n\\caption{A red kettle.}\n\\label{fig:k}\n\\end{figure}';
+  const PAPER = `It boiled.\n\n${EQUATION}\n\nAt noon.\n\n${FIGURE}\n\nThe end.\n`;
+  const inEquation = (by: string) => EQUATION.replace('t = 4', by);
+  const wide = FIGURE.replace('\\linewidth', '4cm');
+
+  it('v5: each change of an equation is one step, with what is typed before and after it', () => {
+    for (const stored of [(view: Suggesting) => view.stored(), (view: Suggesting) => view]) {
+      const view = stored(new Suggesting(PAPER).after('It').type(' slowly'));
+      stored(view.beside(EQUATION, inEquation('t = 5')));
+      stored(view.beside(EQUATION, inEquation('t = 5 + s')));
+      stored(view.after('At').type(' about'));
+      // One suggestion on the equation, not one for each pause.
+      expect(view.stored().open().sort()).toEqual([
+        ' >  about',
+        ' >  slowly',
+        `${EQUATION} > ${inEquation('t = 5 + s')}`,
+      ]);
+      expect(view.undo().stored().open()).toHaveLength(2);
+      expect(view.undo().stored().open()).toEqual([
+        ' >  slowly',
+        `${EQUATION} > ${inEquation('t = 5')}`,
+      ]);
+      expect(view.undo().stored().open()).toEqual([' >  slowly']);
+      expect(view.redo().redo().stored().open()).toEqual([
+        ' >  slowly',
+        `${EQUATION} > ${inEquation('t = 5 + s')}`,
+      ]);
+      expect(view.undo().undo().undo().stored().open()).toEqual([]);
+      expect(view.settled.filter((how) => how.startsWith('rejected'))).toEqual([]);
+    }
+  });
+
+  it('v6: an equation typed back as the file has it leaves no suggestion, one half typed waits', () => {
+    const view = new Suggesting(PAPER).beside(EQUATION, inEquation('t = 5')).stored();
+    expect(view.beside(EQUATION, EQUATION).stored().open()).toEqual([]);
+    view.beside(EQUATION, inEquation('t = \\frac{5}{'));
+    expect(view.stored().open()).toEqual([]);
+    expect(view.shown.isHeld).toBe(true);
+    expect(view.beside(EQUATION, inEquation('t = \\frac{5}{2}')).stored().open()).toHaveLength(1);
+    expect(view.shown.isHeld).toBe(false);
+  });
+
+  it('v7: a figure’s card changed, and a figure put in with + Figure', () => {
+    const put = `\n\n${FIGURE.replace('fig:k', 'fig:new')}`;
+    const view = new Suggesting(PAPER).beside(FIGURE, wide).stored();
+    expect(view.open()).toEqual([`${FIGURE} > ${wide}`]);
+    view.figureAfter('At noon.', put);
+    expect(view.stored().open()).toHaveLength(2);
+    expect(view.undo().stored().open()).toEqual([`${FIGURE} > ${wide}`]);
+    expect(view.undo().stored().open()).toEqual([]);
+    expect(view.redo().redo().stored().open().sort()).toEqual([` > ${put}`, `${FIGURE} > ${wide}`]);
+    expect(view.settled.every((how) => how.startsWith('taken back'))).toBe(true);
+  });
+
+  it('v8: a figure whose picture came with it is taken back, and not brought back without one', () => {
+    const put = '\n\n\\begin{figure}\n\\includegraphics{cup}\n\\end{figure}';
+    const view = new Suggesting(PAPER).figureAfter('At noon.', put, 'cup.png');
+    expect(view.undo().stored().open()).toEqual([]);
+    expect(view.redo().stored().open()).toEqual([]);
+    expect(view.after('At').type(' about').stored().undo().stored().open()).toEqual([]);
+  });
+
+  it('v9: an agent’s suggestions on the equation and in the caption wait through all of it', () => {
+    const agents = [`${EQUATION} > ${inEquation('t = 9')}`, 'red > blue'];
+    const view = new Suggesting(PAPER).arrives([EQUATION, inEquation('t = 9')], ['red', 'blue']);
+    const isAgents = () => view.revisions[0]!.status === 'pending' && view.open().slice(0, 2);
+    view.beside(EQUATION, inEquation('t = 5')).stored();
+    expect(isAgents()).toEqual(agents);
+    view.beside(FIGURE, wide).stored();
+    expect(isAgents()).toEqual(agents);
+    expect(view.open()).toHaveLength(4);
+    view.undo().stored();
+    expect(view.open()).toHaveLength(3);
+    view.undo().stored();
+    expect(view.open()).toEqual(agents);
+    expect(view.undo().stored().open()).toEqual(agents);
   });
 });

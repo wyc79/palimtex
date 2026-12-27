@@ -3,6 +3,8 @@ import { EditorState, TextSelection, type Transaction } from 'prosemirror-state'
 import { ReplaceStep } from 'prosemirror-transform';
 import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
 import {
+  type TextChange,
+  applyTextChanges,
   isChangingRevision,
   isProposedRevision,
   makeOp,
@@ -37,6 +39,8 @@ export interface ExtractedTrackedRun {
   touchedRevisionIds: string[];
   /** The words in the editable text that make it. */
   drawnAt: Array<{ from: number; to: number }>;
+  /** Read from whole blocks (a format, an item, paragraphs joined): with all that is changed there. */
+  isOfBlocks?: boolean;
 }
 
 /**
@@ -48,6 +52,14 @@ export type SettledHow = 'undone' | 'edited' | 'taken';
 export interface SuggestingSyncPlan {
   syncOps: SuggestSyncAction[];
   extractedRuns: ExtractedTrackedRun[];
+  /** Not to be stored as they are: each leaves half of a pair without the other (KF D144). */
+  held: HeldEdit[];
+}
+
+/** An edit that waits on the page, and the stored suggestions it goes on from. */
+export interface HeldEdit {
+  op: SourceOp;
+  goesOnFrom: readonly string[];
 }
 
 const INLINE_BLOCK_TYPES = new Set(['paragraph', 'heading', 'caption_block']);
@@ -74,25 +86,252 @@ const COMMAND_LAST = new RegExp(`(?:${COMMANDS.source})$`);
 /** The words of `latex`, without the commands that format them. */
 export const withoutFormats = (latex: string): string => latex.replace(COMMANDS, '');
 
-const PAIRED = /(?<escaped>\\[\\{}])|\\(begin|end)\{(?<name>[^{}]*)\}|(?:\\[A-Za-z]+)?\{|\}/g;
+const PAIRED =
+  /(?<skipped>\\[\\{}$%]|%.*)|(?<paragraphEnd>\n[ \t]*\r?\n)|\\(?:begin|end)\{[^{}]*\}|\\[()[\]]|\$|(?:\\[A-Za-z]+)?\{|\}/g;
+/** What an edit can put in or take out for a pair to lose one half; or it is in a command's name. */
+const PAIR_SIGNS = /[{}$%\n\\]/;
+const IN_COMMAND = /\\(?:[A-Za-z]*|(?:begin|end)\{[^{}\n]*)$/;
+const CLOSING = /^(?:\}|\\end\{.*\}|\\[)\]])$/s;
+const FORMAT = /^\\(?:textbf|emph|textit|underline)\{$/;
+const FORMULA = /^(?:\$|\\\()$/;
 
-/** `latex` but for each brace, with its command, and environment's end whose other half is not there. */
-export function withPairs(latex: string): string {
+const otherHalf = (opening: string): string => {
+  // Its name not yet whole, it is a brace as any other.
+  if (/^\\begin\{.*\}$/s.test(opening)) return opening.replace('begin', 'end');
+  if (opening === '\\(' || opening === '\\[') return opening === '\\(' ? '\\)' : '\\]';
+  return opening === '$' ? opening : '}';
+};
+
+const firstHalf = (closing: string): string => {
+  if (closing.startsWith('\\end')) return closing.replace('end', 'begin');
+  if (closing === '\\)' || closing === '\\]') return closing === '\\)' ? '\\(' : '\\[';
+  return '{';
+};
+
+/**
+ * The halves in `latex` whose other half is not there: of braces, with the command before one, of
+ * environments and of formulas. `open`: those still open at its end, the outermost first; a
+ * paragraph's end ends formats and formulas.
+ */
+function halvesIn(latex: string): { closed: RegExpExecArray[]; open: RegExpExecArray[] } {
   const open: RegExpExecArray[] = [];
-  const halves: RegExpExecArray[] = [];
+  const closed: RegExpExecArray[] = [];
+  const endsHere = (half?: RegExpExecArray) =>
+    half !== undefined && (FORMAT.test(half[0]) || FORMULA.test(half[0]));
   for (const token of latex.matchAll(PAIRED)) {
-    if (token.groups!.escaped) continue;
-    if (token[0] !== '}' && !token[0].startsWith('\\end{')) open.push(token);
-    else if (open.length > 0 && open.at(-1)!.groups!.name === token.groups!.name) open.pop();
-    else halves.push(token);
+    const { skipped, paragraphEnd } = token.groups!;
+    const last = open.at(-1);
+    if (skipped) continue;
+    if (paragraphEnd) while (endsHere(open.at(-1))) closed.push(open.pop()!);
+    else if (last && otherHalf(last[0]) === token[0]) open.pop();
+    else if (CLOSING.test(token[0])) {
+      // It ends what is around those still open: they are the ones alone, not it.
+      const i = open.map(({ 0: half }) => otherHalf(half)).lastIndexOf(token[0]);
+      closed.push(...(i < 0 ? [token] : open.splice(i).slice(1)));
+    } else open.push(token);
   }
+  return { closed, open };
+}
+
+/** `latex` but for each half of a pair whose other half is not there. */
+export function withPairs(latex: string): string {
+  const { closed, open } = halvesIn(latex);
   let out = '';
   let at = 0;
-  for (const { 0: half, index } of [...halves, ...open].sort((a, b) => a.index - b.index)) {
+  for (const { 0: half, index } of [...closed, ...open].sort((a, b) => a.index - b.index)) {
     out += latex.slice(at, index);
     at = index + half.length;
   }
   return out + latex.slice(at);
+}
+
+/** Whether a place is in the name of a command, or of an environment where it begins or ends. */
+export const isInCommand = (source: string, at: number): boolean =>
+  IN_COMMAND.test(source.slice(Math.max(0, at - 40), at));
+
+/**
+ * The halves of pairs that `edits` of `source`, made together, leave without the other that has it
+ * there now, in the text they make; undefined when two are over each other: they cannot be.
+ */
+function halvesLeft(
+  source: string,
+  edits: readonly SuggestedEdit[],
+): RegExpExecArray[] | undefined {
+  const changes = edits
+    .map(({ from, to, replacement }) => ({
+      from,
+      removed: source.slice(from, to),
+      inserted: replacement,
+    }))
+    .sort((a, b) => a.from - b.from || a.removed.length - b.removed.length);
+  const canLeave = changes.some(
+    ({ from, removed, inserted }) =>
+      PAIR_SIGNS.test(removed + inserted) || isInCommand(source, from),
+  );
+  if (!canLeave) return [];
+  // Over each other they cannot be made together: neither is the other half.
+  const isOver = ({ from }: TextChange, i: number) =>
+    i > 0 && from < changes[i - 1]!.from + changes[i - 1]!.removed.length;
+  if (changes.some(isOver)) return undefined;
+  const halves = (latex: string) => {
+    const { closed, open } = halvesIn(latex);
+    return [...closed, ...open];
+  };
+  const before = halves(source).map(signOf);
+  let grown = 0;
+  const putIn = changes.map(({ from, removed, inserted }) => {
+    const at = from + grown;
+    grown += inserted.length - removed.length;
+    return [at, at + inserted.length] as const;
+  });
+  const isPutIn = ({ index }: RegExpExecArray) =>
+    putIn.some(([from, to]) => from <= index && index < to);
+  // Of two alike, the one that was there is not the one that was typed.
+  return halves(applyTextChanges(source, changes))
+    .sort((a, b) => Number(isPutIn(a)) - Number(isPutIn(b)) || a.index - b.index)
+    .filter((half) => {
+      const i = before.indexOf(signOf(half));
+      if (i >= 0) before.splice(i, 1);
+      return i < 0;
+    });
+}
+
+/** A half as it is one with any of its kind: a format's brace is a brace. */
+const signOf = ({ 0: half }: RegExpExecArray): string => half.replace(/^\\[A-Za-z]+\{$/, '{');
+
+/**
+ * Whether `edits` of `source`, made together, leave half of a pair without the other that has it
+ * there now (KF D144): LaTeX would no longer build.
+ */
+export const leavesHalf = (source: string, edits: readonly SuggestedEdit[]): boolean =>
+  halvesLeft(source, edits)?.length !== 0;
+
+/** A half without the other, for a person: what is missing to it, and the words beside it. */
+export interface HalfAlone {
+  half: string;
+  other: string;
+  /** The words after it, or those before it when it ends something. */
+  words: string;
+  isEnd: boolean;
+}
+
+/** The first half that `edits` leave alone. */
+export function halfAlone(source: string, edits: readonly SuggestedEdit[]): HalfAlone | undefined {
+  const [first] = (halvesLeft(source, edits) ?? []).sort((a, b) => a.index - b.index);
+  if (!first) return undefined;
+  const half = signOf(first);
+  const isEnd = CLOSING.test(half);
+  const line = isEnd
+    ? /[^\n]*$/.exec(first.input.slice(0, first.index))![0]
+    : /^[^\n]*/.exec(first.input.slice(first.index + first[0].length))![0];
+  const words = line.trim().split(/\s+/);
+  const some = isEnd ? words.slice(-4) : words.slice(0, 4);
+  return { half, other: isEnd ? firstHalf(half) : otherHalf(half), words: some.join(' '), isEnd };
+}
+
+/** Where a block of LaTeX ends: a blank line, or the next item of a list. */
+const BLOCK_END = /(\n[ \t]*\r?\n|\n[ \t]*\\item[ \t]*)/;
+
+/**
+ * A change without the blocks it puts half of a pair in: what was typed before and after them is a
+ * change without them. Undefined when nothing is left of it.
+ */
+function withoutHalfBlocks(
+  text: string,
+  { from, removed, inserted }: TextChange,
+): TextChange | undefined {
+  const to = from + removed.length;
+  const isAtStart =
+    from === 0 || /(?:\n\s*\n|\\item)\s*$/.test(text.slice(Math.max(0, from - 80), from));
+  const isAtEnd = /^\s*(?:$|\n\s*\n|\n\s*\\(?:item|end)\b)/.test(text.slice(to));
+  // The words of each block, and between them what ends it.
+  const parts = inserted.split(BLOCK_END);
+  for (;;) {
+    const now = parts.join('');
+    const alone = halvesLeft(text, [{ from, to, replacement: now }]);
+    if (alone?.length === 0) return now === removed ? undefined : { from, removed, inserted: now };
+    let start = from;
+    const held = parts.flatMap((part, i) => {
+      const [first, last] = [start, (start += part.length)];
+      return i % 2 === 0 && alone?.some(({ index }) => first <= index && index < last) ? [i] : [];
+    });
+    if (held.length === 0) return undefined;
+    for (const i of held.reverse()) {
+      const isLast = i === parts.length - 1;
+      if (i === 0 && !isAtStart) {
+        // The end of a block of the paper: that stays as it is.
+        if (parts[0] === removed || BLOCK_END.test(removed)) return undefined;
+        parts[0] = removed;
+      } else if (isLast && i > 0 && !isAtEnd) parts[i] = '';
+      else parts.splice(Math.max(0, i - 1), 2);
+    }
+  }
+}
+
+/** The text from `from` to `to` with `edits` made in it; undefined when one is over another. */
+export function redoneIn(
+  source: string,
+  from: number,
+  to: number,
+  edits: readonly SuggestedEdit[],
+): string | undefined {
+  let text = '';
+  let at = from;
+  for (const op of [...edits].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    if (op.from < at) return undefined;
+    text += source.slice(at, op.from) + op.replacement;
+    at = op.to;
+  }
+  return text + source.slice(at, to);
+}
+
+/**
+ * An edit that leaves half of a pair, without the blocks that have it: those wait on the page for
+ * the other half (KF D144). `stored`: what it goes on from, which stays in them as it was stored.
+ * Undefined when nothing can be stored of it.
+ */
+function withoutHalves(
+  source: string,
+  op: SourceOp,
+  stored: readonly SourceOp[],
+): SourceOp | undefined {
+  const from = Math.min(op.from, ...stored.map((one) => one.from));
+  const to = Math.max(op.to, ...stored.map((one) => one.to));
+  const was = redoneIn(source, from, to, stored);
+  const now = redoneIn(source, from, to, [op]);
+  if (was === undefined || now === undefined) return undefined;
+  const text = source.slice(0, from) + was + source.slice(to);
+  const kept = textChanges(was, now)
+    .map((change) => ({ ...change, from: from + change.from }))
+    .flatMap((change) => {
+      const edit = { from: change.from, to: change.from + change.removed.length };
+      return leavesHalf(text, [{ ...edit, replacement: change.inserted }])
+        ? (withoutHalfBlocks(text, change) ?? [])
+        : [change];
+    });
+  const made = applyTextChanges(text, kept);
+  const words = made.slice(from, made.length - (source.length - to));
+  const isNothing = words === source.slice(from, to);
+  return isNothing ? undefined : makeOp(source, op.relPath, from, to, words, op.kind);
+}
+
+/**
+ * `words` to be put in `text` at `at`: where a paragraph ends in them inside formats, those end
+ * with it and begin again in the next one, as the editor writes it; a formula is not cut in two.
+ */
+export function endingFormats(text: string, at: number, words: string): string {
+  const before = text
+    .slice(0, at)
+    .split(/\n[ \t]*\r?\n/)
+    .at(-1)!;
+  return words.split(PARAGRAPH_END).reduce((put, part) => {
+    const { open } = halvesIn(before + put);
+    if (open.some(({ 0: half }) => FORMULA.test(half))) return `${put} ${part}`;
+    const isFormat = open.map(({ 0: half }) => FORMAT.test(half));
+    const formats = open.slice(isFormat.lastIndexOf(false) + 1);
+    const again = formats.map(({ 0: half }) => half).join('');
+    return `${put}${'}'.repeat(formats.length)}${PARAGRAPH_END}${again}${part}`;
+  });
 }
 
 /** One edit of the file's text, as a suggestion makes it. */
@@ -332,9 +571,12 @@ export function hydrateInlineRevisionsIntoDoc(
     let at = mapped.to;
     // A paragraph with nothing in it yet has no words where the others were read from.
     const putIn = wordsPutIn(op, canonicalProj)?.filter((words) => words.length > 0) ?? [];
-    const parts = op.replacement
-      .split(PARAGRAPH_END)
-      .map((latex) => (withoutFormats(latex) ? (putIn.shift() ?? []) : []));
+    // Half of a pair typed yet: its letters, as they were typed.
+    const isTyped = rev.status === 'draft' && leavesHalf(canonicalProj.source, [op]);
+    const parts = op.replacement.split(PARAGRAPH_END).map((latex) => {
+      if (isTyped) return latex ? [palimtexSchema.text(latex)] : [];
+      return withoutFormats(latex) ? (putIn.shift() ?? []) : [];
+    });
     parts.forEach((words, i) => {
       if (i > 0) {
         tr = tr.split(at);
@@ -814,6 +1056,11 @@ function collectTouchedRevisionIdsFromNode(node: PMNode, out: Set<string>): void
   node.forEach((child) => collectTouchedRevisionIdsFromNode(child, out));
 }
 
+function hasPendingWords(node: PMNode): boolean {
+  if (node.isInline) return node.marks.some(isPendingMark);
+  return node.children.some(hasPendingWords);
+}
+
 function inlineNodeRawLength(child: PMNode): number {
   return child.isText ? (child.text?.length ?? 0) : String(child.attrs.raw ?? '').length;
 }
@@ -1098,6 +1345,56 @@ function asOne(source: string, ops: readonly SourceOp[]): SourceOp[] {
   return all;
 }
 
+/** What can stand between a block taken out and its words put in elsewhere: no words. */
+const NO_WORDS = /^(?:[}\s]|\\(?:begin|end)\{[^{}]*\}|\\item\b)*$/;
+
+/**
+ * Whether a change of whole blocks comes right after another, but for what a block ends with: the
+ * end of a word, or a full stop, can be what the words before and after have in common.
+ */
+export const isNextTo = (source: string, last: SourceOp, op: SourceOp): boolean =>
+  NO_WORDS.test(source.slice(last.to, Math.max(last.to, op.from)).replace(/^\S+/, ''));
+
+/**
+ * A block taken out, and what is put in right beside it, as one change: a paragraph made a list,
+ * joined to its heading or to an empty one, an item taken out of its list. The suggestions in its
+ * words go on in it (KF D143). None when the words are where they were. `hasSuggestions`: whether a
+ * stretch of the file has some; without, two are one only where one is put in inside what the other
+ * takes out, which could not stand beside each other.
+ */
+export function movedAsOne(
+  source: string,
+  ops: readonly SourceOp[],
+  hasSuggestions: (from: number, to: number) => boolean = () => true,
+): SourceOp[] {
+  const all: SourceOp[] = [];
+  for (const op of [...ops].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    const last = all.at(-1);
+    const isGone = (one: SourceOp) => one.from < one.to && !one.replacement;
+    const isMoved = last && isGone(last) !== isGone(op);
+    const between = last && source.slice(last.to, Math.max(last.to, op.from));
+    if (
+      !isMoved ||
+      !isNextTo(source, last, op) ||
+      (op.from >= last.to && !hasSuggestions(last.from, op.to))
+    ) {
+      all.push(op);
+      continue;
+    }
+    // A block put in before one that is taken out with the blank lines before it.
+    const words =
+      op.from < last.to
+        ? source.slice(last.from, op.from) + op.replacement.replace(/\n\n$/, '')
+        : last.replacement + between + op.replacement;
+    const [from, to] = [last.from, Math.max(last.to, op.to)];
+    all[all.length - 1] = asWordsGive(
+      source,
+      makeOp(source, op.relPath, from, to, words, 'paragraph_split'),
+    );
+  }
+  return all.filter((op) => op.expectedOriginal !== op.replacement);
+}
+
 /**
  * An edit read from whole blocks, as one read from the words is: only the part that changes (a
  * paragraph cut or joined comes as all of its words), no command cut in two, and without the
@@ -1192,6 +1489,8 @@ export function extractTrackedRuns(
   /** The blocks as they are in the file, but for those changed in ways the words do not tell. */
   const others: PMNode[] = [];
   const idsAt: Array<{ from: number; to: number; ids: Set<string> }> = [];
+  /** Where the changed blocks are that have something suggested in their words. */
+  const suggestedAt: Array<{ from: number; to: number }> = [];
   let isAll = live.every(({ entry }) => entry);
   const inFile = new Map(canonicalProj.entries.map((entry, i) => [entry, i]));
   let next = 0;
@@ -1201,8 +1500,13 @@ export function extractTrackedRuns(
     while (end < live.length && live[end]!.entry === entry && live[end]!.part > 0) end += 1;
     const parts = live.slice(i, end);
     i = end - 1;
+    const isSuggestedIn = parts.some((part) => hasPendingWords(part.node));
     if (!entry) {
       others.push(...parts.map((part) => part.node));
+      // Between the blocks of the file around it.
+      const from = canonicalProj.entries[next - 1]?.contentTo ?? 0;
+      const after = live.slice(end).find((block) => block.entry)?.entry;
+      if (isSuggestedIn) suggestedAt.push({ from, to: after?.contentFrom ?? source.length });
       continue;
     }
     const index = inFile.get(entry)!;
@@ -1225,18 +1529,210 @@ export function extractTrackedRuns(
     const ids = new Set<string>();
     for (const part of parts) collectTouchedRevisionIdsFromNode(part.node, ids);
     idsAt.push({ from: entry.contentFrom, to: entry.contentTo, ids });
+    if (isSuggestedIn) suggestedAt.push({ from: entry.contentFrom, to: entry.contentTo });
   }
   if (isAll && next === canonicalProj.entries.length) return runs;
 
   const rest = stripDeletedForProposedDoc(liveDoc.type.create(liveDoc.attrs, others));
   const blocks = diffProjectedBlocksToSourceOps(source, relPath, canonicalProj, rest);
-  for (const whole of asOne(source, blocks)) {
-    const op = asWordsGive(source, whole);
+  const wholes = asOne(source, blocks).map((op) => asWordsGive(source, op));
+  const hasSuggestions = (from: number, to: number) =>
+    suggestedAt.some((at) => at.from <= to && from <= at.to);
+  for (const op of movedAsOne(source, wholes, hasSuggestions)) {
     const ids = idsAt.filter((at) => at.from <= op.to && op.from <= at.to);
     const touchedRevisionIds = [...new Set(ids.flatMap((at) => [...at.ids]))];
-    runs.push({ op, touchedRevisionIds, drawnAt: [] });
+    runs.push({ op, touchedRevisionIds, drawnAt: [], isOfBlocks: true });
   }
   return runs.sort((a, b) => a.op.from - b.op.from);
+}
+
+const idOfPending = (node: PMNode): string =>
+  String((getPendingInsertMark(node) ?? getPendingDeleteMark(node))?.attrs.revisionId ?? '');
+
+/** The words `doc` marks as each suggestion's, struck and put in, with their formats, as they stand. */
+function wordsMarked(doc: PMNode): Map<string, string> {
+  const marked = new Map<string, { words: string; end: number; how: string }>();
+  doc.descendants((node, pos) => {
+    const id = node.isInline ? idOfPending(node) : '';
+    if (!id) return;
+    const formats = getFormatMarks(node.marks).map((mark) => JSON.stringify(mark));
+    const how = [getPendingInsertMark(node) ? 'put' : 'struck', ...formats].join(' ');
+    const last = marked.get(id);
+    let words = last?.words ?? '';
+    if (last?.end !== pos) words += '\n\n';
+    if (last?.end !== pos || last.how !== how) words += `\n${how}\n`;
+    words += node.isText ? node.text : String(node.attrs.raw ?? '');
+    marked.set(id, { words, end: pos + node.nodeSize, how });
+  });
+  return new Map([...marked].map(([id, { words }]) => [id, words]));
+}
+
+/** Those of some suggestions whose words are on the page as they were drawn there, by their ids. */
+export function untouchedOn(
+  proj: ProjectionResult,
+  relPath: string,
+  doc: PMNode,
+  revisions: Revision[],
+): Set<string> {
+  const drawn = hydrateInlineRevisionsIntoDoc(proj.source, relPath, proj, revisions);
+  const [before, now] = [wordsMarked(drawn.doc), wordsMarked(doc)];
+  // One that only cuts a paragraph has no words to tell it by.
+  return new Set([...before.keys()].filter((id) => before.get(id) === now.get(id)));
+}
+
+/** `doc` as it is without some of the suggestions marked in it. */
+export function withoutSuggestions(doc: PMNode, ids: ReadonlySet<string>): PMNode {
+  const isGone = (node: PMNode) => getPendingInsertMark(node) && ids.has(idOfPending(node));
+  const blocks: PMNode[] = [];
+  doc.forEach((block) => {
+    const words = wordsOf(block, 0);
+    // Paragraphs it puts in.
+    if (block.isTextblock && words.length > 0 && words.every(({ node }) => isGone(node))) return;
+    const inIt = new Set<string>();
+    collectTouchedRevisionIdsFromNode(block, inIt);
+    if (![...inIt].some((id) => ids.has(id))) {
+      blocks.push(block);
+      return;
+    }
+    blocks.push(
+      mapInlineBlocks(block, (container) => {
+        const kept: PMNode[] = [];
+        container.forEach((child) => {
+          if (isGone(child)) return;
+          kept.push(ids.has(idOfPending(child)) ? stripPendingDelete(child) : child);
+        });
+        return container.type.create(container.attrs, kept, container.marks);
+      }),
+    );
+  });
+  return doc.type.create(doc.attrs, blocks);
+}
+
+export const isBeside = (a: SuggestedEdit, b: SuggestedEdit): boolean =>
+  a.from <= b.to && b.from <= a.to;
+
+/**
+ * Words put in, or taken out, right beside another edit, where they can as well be said to stand
+ * further from it: an item after another is `\item` and its words, or its words and the next `\item`.
+ */
+export function awayFrom(
+  source: string,
+  op: SourceOp,
+  others: readonly SourceOp[],
+  /** How far it can go: to the changes on both sides of it. */
+  [first, last]: readonly [number, number] = [0, source.length],
+): SourceOp {
+  const cutsSign = (at: number) =>
+    source.startsWith('\r\n', at - 1) || /[\uDC00-\uDFFF]/.test(source[at] ?? '');
+  const isFree = (edit: SuggestedEdit) =>
+    !cutsSign(edit.from) && !cutsSign(edit.to) && !others.some((other) => isBeside(edit, other));
+  if (isFree(op)) return op;
+  const made = ({ from, to, replacement }: SuggestedEdit) =>
+    makeOp(source, op.relPath, from, to, replacement, op.kind);
+  // Only what differs.
+  let { from, to, replacement: put } = op;
+  while (to > from && put && source[to - 1] === put.at(-1)) [to, put] = [to - 1, put.slice(0, -1)];
+  while (to > from && put && source[from] === put[0]) [from, put] = [from + 1, put.slice(1)];
+  const least = { from, to, replacement: put };
+  if (isFree(least)) return made(least);
+  if (from < to && put) return op;
+  const slide = (by: -1 | 1): SuggestedEdit | undefined => {
+    let free: SuggestedEdit | undefined;
+    let [start, end] = [from, to];
+    let words = put || source.slice(from, to);
+    for (;;) {
+      if (by < 0 ? start <= first : end >= last) return free;
+      const passed = by < 0 ? source[start - 1]! : source[end]!;
+      if (passed !== (by < 0 ? words.at(-1) : words[0])) return free;
+      words = by < 0 ? passed + words.slice(0, -1) : words.slice(1) + passed;
+      [start, end] = [start + by, end + by];
+      const edit = { from: start, to: end, replacement: put && words };
+      if (isFree(edit)) free = edit;
+      else if (free) return free;
+    }
+  };
+  const edit = slide(-1) ?? slide(1);
+  return edit ? made(edit) : op;
+}
+
+/**
+ * What `whole` changes, place by place: the words of `others`, which it leaves as they are, are the
+ * same words in both texts, where they are there once.
+ */
+function changesAround(whole: SourceOp, others: readonly SourceOp[]): TextChange[] {
+  const { expectedOriginal: removed, replacement: put } = whole;
+  const changes: TextChange[] = [];
+  let [at, putAt] = [0, 0];
+  const upTo = (end: number, putEnd: number) => {
+    for (const change of textChanges(removed.slice(at, end), put.slice(putAt, putEnd)))
+      changes.push({ ...change, from: at + change.from });
+  };
+  const isOnce = (text: string, words: string) =>
+    text.includes(words) && text.indexOf(words) === text.lastIndexOf(words);
+  for (const { from, expectedOriginal: words } of [...others].sort((a, b) => a.from - b.from)) {
+    const [start, putStart] = [from - whole.from, put.indexOf(words)];
+    if (!words.trim() || start < at || putStart < putAt || start + words.length > removed.length)
+      continue;
+    if (!isOnce(removed, words) || !isOnce(put, words)) continue;
+    upTo(start, putStart);
+    [at, putAt] = [start + words.length, putStart + words.length];
+  }
+  upTo(removed.length, put.length);
+  return changes;
+}
+
+/**
+ * What `ops` change, taken together, by what stands between `others`: one edit on each side of each
+ * of those (`sides`), and those they change something of, or right beside (`touched`).
+ */
+export function apartFrom(
+  source: string,
+  ops: readonly SourceOp[],
+  others: readonly SourceOp[],
+): { sides: SourceOp[]; touched: SourceOp[] } {
+  const [first, last] = [ops[0], ops.at(-1)];
+  if (!first || !last) return { sides: [], touched: [] };
+  const editOf = (from: number, changes: readonly TextChange[]): SourceOp => {
+    const { from: start } = changes[0]!;
+    const end = changes.at(-1)!.from + changes.at(-1)!.removed.length;
+    const removed = source.slice(from + start, from + end);
+    const put = applyTextChanges(
+      removed,
+      changes.map((change) => ({ ...change, from: change.from - start })),
+    );
+    const kind = start === end ? 'insert' : put ? 'replace' : 'delete';
+    return makeOp(source, first.relPath, from + start, from + end, put, kind);
+  };
+  const changeOf = (op: SourceOp, from: number): TextChange => ({
+    from: op.from - from,
+    removed: op.expectedOriginal,
+    inserted: op.replacement,
+  });
+  const whole = editOf(
+    0,
+    ops.map((op) => changeOf(op, 0)),
+  );
+  const changes = changesAround(whole, others)
+    .map((change) => editOf(whole.from, [change]))
+    .map((change, i, all) =>
+      awayFrom(source, change, others, [all[i - 1]?.to ?? 0, all[i + 1]?.from ?? source.length]),
+    );
+  const touched = others.filter((other) => changes.some((change) => isBeside(change, other)));
+  const between = new Map<number, SourceOp[]>();
+  for (const change of changes) {
+    const after = others.filter((other) => other.from < change.from).length;
+    between.set(after, [...(between.get(after) ?? []), change]);
+  }
+  const sides = [...between.values()].map((some) =>
+    asWordsGive(
+      source,
+      editOf(
+        0,
+        some.map((op) => changeOf(op, 0)),
+      ),
+    ),
+  );
+  return { sides, touched };
 }
 
 /**
@@ -1254,20 +1750,24 @@ export function planSuggestingSync(
   sessionTrackedRevisionIds?: ReadonlySet<string>,
   /**
    * Not in the text: what is suggested beside it, and stored suggestions not wanted any more.
-   * `asSuggested`: the edits suggested, for one the text gives in other LaTeX.
+   * `runs`: the changes in the text, when they are read already.
    */
   beside: {
     suggested?: readonly SourceOp[];
     dropped?: ReadonlyMap<string, SettledHow>;
-    asSuggested?: (op: SourceOp) => readonly SourceOp[];
+    /** What those not wanted any more took the place of: there again, it is as it was, whose it was. */
+    earlier?: ReadonlyMap<string, readonly (readonly SourceOp[])[]>;
+    /** Those this view had stored; when it is not said, all are. */
+    own?: ReadonlySet<string>;
+    runs?: readonly ExtractedTrackedRun[];
   } = {},
 ): SuggestingSyncPlan {
   const extractedRuns = [
-    ...extractTrackedRuns(source, relPath, canonicalProj, liveDoc).flatMap((run) =>
-      (beside.asSuggested?.(run.op) ?? [run.op]).map((op) => ({ ...run, op })),
-    ),
+    ...(beside.runs ?? extractTrackedRuns(source, relPath, canonicalProj, liveDoc)),
     ...(beside.suggested ?? []).map((op) => ({ op, touchedRevisionIds: [], drawnAt: [] })),
   ];
+  /** Whether this view had a suggestion stored. */
+  const isOwn = (id: string) => beside.own?.has(id) ?? true;
   const ownedIds = new Set([
     ...hydratedRevisionIds,
     ...(sessionTrackedRevisionIds ?? []),
@@ -1291,7 +1791,6 @@ export function planSuggestingSync(
 
   const syncOps: SuggestSyncAction[] = [];
   const matchedRevIds = new Set<string>();
-  let editCounter = 0;
 
   const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
   // A stored suggestion whose edits all stand is as it was: no other edit takes its place.
@@ -1316,57 +1815,165 @@ export function planSuggestingSync(
 
   /** Whether an edit takes the place of a suggestion, or of one of its changes. */
   const replaces = (run: ExtractedTrackedRun, { revisionId, sourceOps }: Revision): boolean => {
-    if (run.touchedRevisionIds.includes(revisionId)) return true;
-    if (takenBy.has(revisionId)) return takenBy.get(revisionId) === run.op;
-    // One only drawn over the text stays with a word typed at it, or in it: it is replaced by an
-    // edit that has all of it.
-    const isReplaced = ({ from, to }: SourceOp) =>
-      ownedIds.has(revisionId)
-        ? rangesTouchOrOverlap(from, to, run.op.from, run.op.to)
-        : from < to && run.op.from <= from && to <= run.op.to;
+    if (
+      beside.earlier
+        ?.get(revisionId)
+        ?.flat()
+        .some((op) => isSameEdit(op, run.op))
+    )
+      return true;
+    if (run.touchedRevisionIds.includes(revisionId)) {
+      // Of several with its words, the one that is made where it is: whose they are goes on there.
+      const isWhereItIs = ({ op: { from, to } }: ExtractedTrackedRun) =>
+        sourceOps.some(
+          (op) => op.relPath === relPath && rangesTouchOrOverlap(op.from, op.to, from, to),
+        );
+      return isWhereItIs(run) || !extractedRuns.some(isWhereItIs);
+    }
+    // Of one that makes several changes, each goes on where it is.
+    if (takenBy.has(revisionId))
+      return (
+        takenBy.get(revisionId) === run.op ||
+        (sourceOps.length > 1 &&
+          sourceOps.some(
+            (op) =>
+              op.relPath === relPath &&
+              rangesTouchOrOverlap(op.from, op.to, run.op.from, run.op.to),
+          ))
+      );
+    // One only drawn over the text stays with a word typed at it, or in it. It is replaced by an
+    // edit that changes all of it; another's only when that has its words too.
+    const isReplaced = ({ from, to, replacement }: SourceOp) => {
+      const isBesideText = beside.suggested?.includes(run.op) ?? false;
+      const isChanged = beside.dropped?.has(revisionId) ?? false;
+      if (ownedIds.has(revisionId) && (isOwn(revisionId) || isChanged || !isBesideText))
+        return rangesTouchOrOverlap(from, to, run.op.from, run.op.to);
+      if (from === to || from < run.op.from || run.op.to < to) return false;
+      if (!isOwn(revisionId)) return run.op.replacement.includes(replacement.trim());
+      return textChanges(run.op.expectedOriginal, run.op.replacement).some(
+        (change) =>
+          run.op.from + change.from < to &&
+          from < run.op.from + change.from + change.removed.length,
+      );
+    };
     return sourceOps.some((op) => op.relPath === relPath && isReplaced(op));
   };
   const planned = new Set(
     extractedRuns.filter((run) => stored.some((op) => isSameEdit(op, run.op))),
   );
+  /** Suggestions to store together, by their changes, in the place of those they are made of. */
+  interface ToStore {
+    suggestions: ExtractedTrackedRun[][];
+    matches: Revision[];
+  }
+  let toStore: ToStore[] = [];
   for (const run of extractedRuns) {
     if (planned.has(run)) continue;
     planned.add(run);
-    const runs = [run];
+    const suggestions = [[run]];
     const matches: Revision[] = [];
-    for (const one of runs) {
-      for (const rev of candidateRevs) {
-        if (matchedRevIds.has(rev.revisionId) || !replaces(one, rev)) continue;
-        matchedRevIds.add(rev.revisionId);
-        matches.push(rev);
-        // The other changes of a suggestion that makes several stay in it, whose they are (KF D132).
-        if (rev.sourceOps.length === 1) continue;
-        for (const other of extractedRuns) {
-          const isOfIt = opsOf(rev).some((op) => isSameEdit(op, other.op)) || replaces(other, rev);
-          if (!isOfIt || planned.has(other)) continue;
-          planned.add(other);
-          runs.push(other);
+    for (const runs of suggestions)
+      for (const one of runs) {
+        for (const rev of candidateRevs) {
+          if (matchedRevIds.has(rev.revisionId) || !replaces(one, rev)) continue;
+          matchedRevIds.add(rev.revisionId);
+          matches.push(rev);
+          for (const other of extractedRuns) {
+            const isOfIt =
+              opsOf(rev).some((op) => isSameEdit(op, other.op)) || replaces(other, rev);
+            if (!isOfIt || planned.has(other)) continue;
+            planned.add(other);
+            // The other changes of a suggestion that makes several stay in it, whose they are (KF
+            // D132); what one change comes apart in are several, each whose it is (KF D143).
+            if (rev.sourceOps.length > 1) runs.push(other);
+            else suggestions.push([other]);
+          }
         }
       }
+    // Those that are all of an earlier suggestion again are that one, not one with others.
+    for (const ops of matches.flatMap((rev) => beside.earlier?.get(rev.revisionId) ?? []))
+      for (const runs of suggestions) {
+        const its = runs.filter((one) => ops.some((op) => isSameEdit(op, one.op)));
+        if (its.length !== ops.length || its.length === runs.length) continue;
+        runs.splice(0, runs.length, ...runs.filter((one) => !its.includes(one)));
+        suggestions.push(its);
+        break;
+      }
+    toStore.push({ suggestions, matches });
+  }
+  // One that leaves half of a pair goes with those that take out, or put in, the other half. What
+  // has none is stored without the blocks the half is in, which stay as they were stored.
+  const opsIn = (some: readonly ExtractedTrackedRun[][]) => some.flat().map(({ op }) => op);
+  const halfOf = ({ suggestions }: ToStore) =>
+    suggestions.find((runs) => leavesHalf(source, opsIn([runs])));
+  const halves = toStore.filter(halfOf);
+  const held: HeldEdit[] = [];
+  /** `one` without its blocks with half of a pair; undefined when there is nothing new to store. */
+  const withoutHeld = ({ suggestions, matches }: ToStore): ToStore | undefined => {
+    const before = matches.flatMap(opsOf);
+    const left = suggestions
+      .map((runs) =>
+        runs.flatMap((run) => {
+          if (!leavesHalf(source, [run.op])) return [run];
+          const its = before.filter((op) =>
+            rangesTouchOrOverlap(op.from, op.to, run.op.from, run.op.to),
+          );
+          const op = withoutHalves(source, run.op, its);
+          return op ? [{ ...run, op }] : [];
+        }),
+      )
+      .filter((runs) => runs.length > 0);
+    const isStored = (rev: Revision) =>
+      left.some(
+        (runs) =>
+          runs.length === opsOf(rev).length &&
+          opsOf(rev).every((op) => runs.some((run) => isSameEdit(run.op, op))),
+      );
+    const isAsBefore = left.length === matches.length && matches.every(isStored);
+    if (isAsBefore || left.length === 0 || leavesHalf(source, opsIn(left))) return undefined;
+    return { suggestions: left, matches };
+  };
+  while (halves.length > 0) {
+    const first = halves.shift()!;
+    const half = halfOf(first)!;
+    const others: ToStore[] = [];
+    const parts = [half];
+    for (const other of halves) {
+      others.push(other);
+      parts.push(halfOf(other)!);
+      if (!leavesHalf(source, opsIn(parts))) break;
     }
-    const ops = runs.map(({ op }) => op).sort((a, b) => a.from - b.from);
+    if (leavesHalf(source, opsIn(parts))) {
+      const ids = first.matches.map((rev) => rev.revisionId);
+      held.push(...opsIn(first.suggestions).map((op) => ({ op, goesOnFrom: ids })));
+      const without = withoutHeld(first);
+      toStore = toStore.flatMap((one) => (one === first ? (without ?? []) : [one]));
+      continue;
+    }
+    first.suggestions = [...first.suggestions, ...others.flatMap((one) => one.suggestions)].filter(
+      (runs) => !parts.includes(runs),
+    );
+    first.suggestions.unshift(parts.flat());
+    first.matches.push(...others.flatMap(({ matches }) => matches));
+    halves.splice(0, others.length);
+    toStore = toStore.filter((one) => !others.includes(one));
+  }
 
-    editCounter += 1;
-    const explanation = `Suggested ${run.op.kind} in ${relPath}`;
+  for (const [i, { suggestions, matches }] of toStore.entries()) {
+    const revisions = suggestions.map((runs) => ({
+      sourceOps: runs.map(({ op }) => op).sort((a, b) => a.from - b.from),
+      explanation: `Suggested ${runs[0]!.op.kind} in ${relPath}`,
+    }));
     if (matches.length >= 1) {
       syncOps.push({
         action: 'supersede',
         oldRevisionIds: matches.map((m) => m.revisionId),
         batchName: `Suggesting edit (${matches.map((m) => m.revisionId).join('+')})`,
-        revisions: [{ sourceOps: ops, explanation }],
+        revisions,
         reason: 'Updated in Suggesting mode',
       });
     } else {
-      syncOps.push({
-        action: 'propose',
-        batchName: `Suggesting edit #${editCounter}`,
-        revisions: [{ sourceOps: ops, explanation }],
-      });
+      syncOps.push({ action: 'propose', batchName: `Suggesting edit #${i + 1}`, revisions });
     }
   }
 
@@ -1383,7 +1990,7 @@ export function planSuggestingSync(
     }
   }
 
-  return { syncOps, extractedRuns };
+  return { syncOps, extractedRuns, held };
 }
 
 /**

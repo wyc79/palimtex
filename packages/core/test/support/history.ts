@@ -12,12 +12,18 @@ import {
   type PalimtexEvent,
   type ProjectedState,
   computeEventHash,
+  HistoryReader,
+  historyReader,
   nextId,
   projectState,
   readEvents,
+  readProjectConfig,
+  shownNamesNow,
 } from '@palimtex/core';
+import { ownCodes } from '../../src/events/writer.js';
 import { type IdKind, formatId, idKindOf, idNamePartOf, idNumberOf } from '../../src/events/ids.js';
 import { given } from '../../src/events/twice.js';
+import { readingOnce } from '../../src/util/reading-once.js';
 import { MACHINE_DIR_ENV, fileAboutFolder } from '../../src/util/this-computer.js';
 
 export const START = Date.parse('2026-06-01T10:00:00.000Z');
@@ -59,6 +65,34 @@ export function atComputer<T>(machineDir: string, act: () => T): T {
     return act();
   } finally {
     process.env[MACHINE_DIR_ENV] = own;
+  }
+}
+
+/**
+ * What `act` does in a window that still goes by what it read before `change`, for whatever it
+ * shows: the history (a drive that tells the old sizes and dates for a while) and the small files
+ * that are read once for a list. What is decided has to go by the files as they are.
+ */
+export async function withHeldReading<T>(
+  root: string,
+  change: () => void,
+  act: () => T | Promise<T>,
+): Promise<T> {
+  const held = historyReader(root).now();
+  const readings = [
+    vi.spyOn(HistoryReader.prototype, 'now').mockReturnValue(held),
+    vi.spyOn(HistoryReader.prototype, 'later').mockResolvedValue(held),
+  ];
+  try {
+    return await readingOnce(() => {
+      readProjectConfig(root);
+      ownCodes(root);
+      shownNamesNow(root);
+      change();
+      return act();
+    });
+  } finally {
+    for (const reading of readings) reading.mockRestore();
   }
 }
 

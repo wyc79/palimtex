@@ -85,6 +85,7 @@ import { titleButtonClick, titleButtonPressed } from '../src/workbench/side-pane
 import { HISTORY_TAB, THREADS_TAB, TODOS_TAB, pagePlace } from '../src/workbench/page-tab.js';
 import {
   headerCommands,
+  REFRESH_COMMAND,
   reviewTitleCommands,
   SEND_COMMAND,
   sendCount,
@@ -254,7 +255,9 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     expect(ids(reviewTitleCommands(contributions, 'palimtex.reviewSidebar', values({})))).toEqual(
       [],
     );
+    // Refresh joined them with KF D130.
     expect(ids(headerCommands(contributions, inDocumentView))).toEqual([
+      REFRESH_COMMAND,
       SEND_COMMAND,
       SETTINGS_COMMAND,
     ]);
@@ -282,7 +285,11 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
       activeCustomEditorId: 'palimtex.pdfView',
     });
     for (const shown of [inSource, inPdfView, inDocumentView, values({})]) {
-      expect(ids(headerCommands(contributions, shown))).toEqual([SEND_COMMAND, SETTINGS_COMMAND]);
+      expect(ids(headerCommands(contributions, shown))).toEqual([
+        REFRESH_COMMAND,
+        SEND_COMMAND,
+        SETTINGS_COMMAND,
+      ]);
     }
     for (const platform of ['darwin', 'win32'] as const) {
       const commands = appKeybindings(platform).map((binding) => binding.command);

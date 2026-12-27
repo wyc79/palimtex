@@ -372,6 +372,35 @@ select {
   gap: 4px;
 }
 
+/* Refresh says what it found on itself (KF D130), as wide as that is up to a limit. */
+.refresh {
+  position: relative;
+  justify-content: flex-end;
+}
+
+.refresh .icon {
+  display: none;
+}
+
+.refresh-label {
+  max-width: 216px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.refresh.says {
+  color: var(--text);
+}
+
+.only-read-out {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* How much the next Send to Agent takes (KF D87). */
 .waiting-count {
   color: color-mix(in srgb, var(--page) 72%, var(--text));
@@ -473,6 +502,40 @@ select {
 @container center (max-width: 620px) {
   .view-label:not(:has(.icon-button:not(.hidden))) .view-name {
     display: none;
+  }
+}
+
+/* No room for its word: Refresh is its picture, and what it says is a line below it (KF D130). */
+@container center (max-width: 620px) {
+  .refresh {
+    padding: 0 8px;
+  }
+
+  .refresh .icon {
+    display: block;
+  }
+
+  .refresh-label {
+    display: none;
+  }
+
+  .refresh:is(.says, [aria-busy='true']) .refresh-label {
+    display: block;
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 5;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: var(--raised);
+    color: var(--text);
+  }
+}
+
+@container center (max-width: 480px) {
+  .header-actions .button,
+  .view-option {
+    padding: 0 8px;
   }
 }
 

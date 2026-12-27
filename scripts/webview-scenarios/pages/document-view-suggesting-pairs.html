@@ -1,0 +1,128 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        caretIn,
+        changeText,
+        drawn,
+        editor,
+        enter,
+        isStored,
+        loadDoc,
+        press,
+        settleHost,
+        store,
+        suggestedByAgent,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // LaTeX with half of a pair in Suggesting: not stored until it has the other, and said (KF D144).
+      // Real keys. Invented content only.
+      await wait(300);
+      const LIST =
+        '\\begin{itemize}\n  \\item One small cup\n  \\item Two large pots\n  \\item Three lids\n\\end{itemize}';
+      const PAPER = `The first layout cut the wait in half.\n\nEach station was timed over one week.\n\n${LIST}\n`;
+      const AGENTS = 'agent: layout>plan';
+
+      const EQUATION = '\\begin{equation}\nt = 4\n\\end{equation}';
+      const FIGURE = [
+        '\\begin{figure}[t]',
+        '\\centering',
+        '\\includegraphics[width=\\linewidth]{kettle}',
+        '\\caption{A kettle.}',
+        '\\label{fig:kettle}',
+        '\\end{figure}',
+      ].join('\n');
+      const CARDS = `Before the kettle.\n\n${EQUATION}\n\n${FIGURE}\n\nAfter it.\n`;
+      const box = () => editor().querySelector('.palimtex-math-raw-editor');
+      const inBox = async (words, after) => {
+        box().focus();
+        const at = box().value.indexOf(after) + after.length;
+        box().setSelectionRange(at, at);
+        await type(words);
+      };
+
+      const said = () => document.body.innerText.includes('Not a suggestion yet');
+
+      scenario(
+        'KF-D144 v5: a formula typed with a pause in it is stored once it has both signs, and said until then',
+        async () => {
+          await loadDoc('d144-v5.tex', PAPER);
+          await caretIn('one week', 'one'.length);
+          await type(' $x');
+          await settleHost();
+          isStored('d144-v5.tex', [], 'half of it');
+          check(said(), 'nothing is said');
+          check(drawn().includes('{+ $x+}'), `it is gone from the page: ${visible(drawn())}`);
+          // An agent's suggestion comes in: what is typed stays, and is gone on with.
+          await suggestedByAgent(['layout', 'plan']);
+          check(drawn().includes('{+ $x+}'), `it is gone from the page: ${visible(drawn())}`);
+          await type('$');
+          await settleHost();
+          isStored('d144-v5.tex', [AGENTS, 'me: > $x$'], 'all of it');
+          check(!said(), 'it is still said');
+        },
+      );
+
+      scenario(
+        'KF-D144 v6: LaTeX half typed in an equation’s box is not stored, and stays in the box',
+        async () => {
+          await loadDoc('d144-v6.tex', CARDS);
+          button(editor(), 'Show Raw').click();
+          await inBox('\\frac{1', 't = ');
+          await wait(1300);
+          await settleHost();
+          isStored('d144-v6.tex', [], 'half of it');
+          check(said(), 'nothing is said');
+          check(box().value.includes('\\frac{14'), `the box has ${visible(box().value)}`);
+          await inBox('}{', '\\frac{1');
+          await inBox('}', '}{4');
+          await wait(1300);
+          await settleHost();
+          const whole = EQUATION.replace('4', '\\frac{1}{4}');
+          isStored('d144-v6.tex', [`me: ${EQUATION}>${whole}`], 'all of it');
+          check(!said(), 'it is still said');
+        },
+      );
+
+      scenario(
+        'KF-D144 v7: Enter in words another program makes a format of ends the format, and it goes on in the next paragraph',
+        async () => {
+          await loadDoc('d144-v7.tex', PAPER);
+          await caretIn('cut the wait', 'cut'.length);
+          await enter();
+          await changeText((all) => all.replace('cut the wait', '\\emph{cut the wait}'));
+          await settleHost();
+          await caretIn('The first', 0);
+          await type('Now ');
+          await settleHost();
+          isStored('d144-v7.tex', ['me: >Now ', 'me: >}\n\n\\emph{'], 'stored');
+          await press('z');
+          await press('z');
+          await settleHost();
+          isStored('d144-v7.tex', [], 'after ⌘Z');
+          check(store.size > 0, 'nothing was stored');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

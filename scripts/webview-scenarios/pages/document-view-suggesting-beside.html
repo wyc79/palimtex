@@ -1,0 +1,160 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        backspace,
+        beside,
+        caretIn,
+        drawn,
+        enter,
+        isStored,
+        loadDoc,
+        paragraphText,
+        press,
+        settleHost,
+        suggestedByAgent,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // What a person does in Suggesting beside an agent's suggestion and in its words: whose each
+      // suggestion is, and what ⌘Z takes back (KF D143). Real keys. Invented content only.
+      await wait(300);
+      const LIST =
+        '\\begin{itemize}\n  \\item One small cup\n  \\item Two large pots\n  \\item Three lids\n\\end{itemize}';
+      const PAPER = `The first layout cut the wait in half.\n\nEach station was timed over one week.\n\n${LIST}\n`;
+      scenario(
+        'KF-D143 v13: Backspace joins its paragraph to the next, and the agent’s suggestion stays the agent’s',
+        () =>
+          beside(
+            'd143-v13.tex',
+            PAPER,
+            async () => {
+              await caretIn('Each station', 0);
+              await backspace();
+            },
+            ['\n\n>'],
+          ),
+      );
+
+      scenario(
+        'KF-D143 v14: Enter cuts its paragraph in two, and a new one elsewhere is typed',
+        () =>
+          beside(
+            'd143-v14.tex',
+            PAPER,
+            async () => {
+              await caretIn('cut the wait', 'cut'.length);
+              await enter();
+              await settleHost();
+              await caretIn('one week.', 'one week.'.length);
+              await enter();
+              await type('New words.');
+            },
+            ['>\n\n', '>\n\nNew words.'],
+            3,
+          ),
+      );
+
+      scenario(
+        'KF-D143 v15: a new item, and one joined to the item before, beside an agent’s suggestion in the list',
+        async () => {
+          await loadDoc('d143-v15.tex', PAPER);
+          await suggestedByAgent(['small', 'tiny']);
+          await settleHost();
+          await caretIn('large pots', 'large pots'.length);
+          await enter();
+          await type('New');
+          await settleHost();
+          const agents = 'agent: small>tiny';
+          isStored('d143-v15.tex', [agents, 'me: >New\n  \\item '], 'a new item');
+          await press('z');
+          await press('z');
+          await settleHost();
+          isStored('d143-v15.tex', [agents], 'after ⌘Z');
+        },
+      );
+
+      scenario(
+        'KF-D143 v16: typing in an agent’s words, and right after them: one change, each part whose it is, and ⌘Z gives the agent its own back',
+        async () => {
+          for (const [i, at, words] of [
+            [0, 'large '.length, 'large very old plan'],
+            [1, 'large old plan'.length, 'large old plansvery '],
+          ]) {
+            const relPath = `d143-v16-${i}.tex`;
+            await loadDoc(relPath, PAPER);
+            await suggestedByAgent(['layout', 'large old plan']);
+            await settleHost();
+            await caretIn('large old plan', at);
+            await type(i === 0 ? 'very ' : 'svery ');
+            await settleHost();
+            isStored(relPath, [`agent+me: layout>${words}`], 'typed');
+            const [{ writtenBy }] = activeOn(relPath);
+            const [agents, mine] = [0, 1].map((who) =>
+              writtenBy.edits[0].put
+                .filter(({ by }) => by === who)
+                .reduce((all, { length }) => all + length, 0),
+            );
+            check(agents === 'large old plan'.length, `${agents} letters are the agent’s`);
+            check(mine === words.length - 'large old plan'.length, `${mine} letters are mine`);
+            await press('z');
+            await settleHost();
+            isStored(relPath, ['agent: layout>large old plan'], 'after ⌘Z');
+          }
+        },
+      );
+
+      scenario(
+        'KF-D143 v23: an agent’s new paragraph joined to the next one, with Backspace and with Delete: its words stay the agent’s, nothing of it is rejected, and ⌘Z gives the agent its own back',
+        async () => {
+          for (const [i, words, at, key] of [
+            [0, 'Each station', 0, 'Backspace'],
+            [1, 'Nobody saw why.', 'Nobody saw why.'.length, 'Delete'],
+          ]) {
+            const relPath = `d143-v23-${i}.tex`;
+            await loadDoc(relPath, PAPER);
+            const agents = await suggestedByAgent(['half.', 'half.\n\nNobody saw why.']);
+            await settleHost();
+            const before = drawn();
+            await caretIn(words, at);
+            await pressKey(key);
+            await wait(60);
+            const joined = 'Nobody saw why.Each station was timed over one week.';
+            check(paragraphText('Nobody') === joined, `the page has ${paragraphText('Nobody')}`);
+            await settleHost();
+            check(
+              paragraphText('Nobody') === joined,
+              `it has ${paragraphText('Nobody')} once stored`,
+            );
+            isStored(relPath, ['agent+me: half.\n\n>half.\n\nNobody saw why.'], key);
+            check(agents.status === 'superseded', `the agent’s was ${agents.status}`);
+            await press('z');
+            check(drawn() === before, `after ⌘Z: ${visible(drawn())}, not ${visible(before)}`);
+            await settleHost();
+            isStored(relPath, ['agent: half.>half.\n\nNobody saw why.'], 'after ⌘Z');
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -2,16 +2,23 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   AsyncProjectFileReader,
+  type EventLogRead,
   type PalimtexEvent,
   type ProjectedState,
+  type RevisionDiskCheckOptions,
+  type StateOf,
+  checkRevisionsAgainstDisk,
   createInitialState,
   errorMessage,
   eventsChangeProposedPdf,
   historyPresence,
+  historyReader,
   readCurrentState,
+  stateAsFilesAre,
   toPosix,
 } from '@palimtex/core';
-import { EventLogTailer } from './event-watcher.js';
+import { EventLogTailer, type TakenEvents } from './event-watcher.js';
+import { unsavedTextsOf } from './review-prompts.js';
 import { timeStep } from './slow-steps.js';
 
 /**
@@ -56,8 +63,19 @@ export function describeChanges(events: readonly { type: string }[]): ProjectCha
 export interface ProjectUpdate {
   projectRoot: string;
   state: ProjectedState;
-  /** The events it covers (none for a full update with nothing new). */
+  /** The history the state is made of. */
+  log?: EventLogRead;
+  /**
+   * The events it covers, but those that only a look found and another computer wrote: they are
+   * shown, and nothing is started for them (none for a full update with nothing new).
+   */
   events: PalimtexEvent[];
+  /**
+   * Of a look at the paper's files (`look`, KF D130), and nothing else: it is shown, and nothing
+   * is started for it, removed or written, nor a PDF opened. `history`: what others did, first;
+   * `texts`: the paper's files changed, after it.
+   */
+  look?: 'history' | 'texts';
   /** Everything recomputed: a project newly watched, or its setup changed. */
   full: boolean;
   changes: ProjectChanges;
@@ -111,7 +129,13 @@ export function reportUnavailableFiles(projectRoot: string, log: (line: string) 
 
 interface PendingUpdate {
   events: PalimtexEvent[];
+  /** Those a look found that other computers wrote. */
+  found: PalimtexEvent[];
+  look?: 'history' | 'texts';
+  /** The event log tailer heard of new events by itself. */
+  heard: boolean;
   state?: ProjectedState;
+  log?: EventLogRead;
   full: boolean;
   resyncDocs: boolean;
   requested: boolean;
@@ -136,6 +160,12 @@ export interface ProjectUpdatesOptions {
  */
 export class ProjectUpdates {
   private readonly tailers = new Map<string, EventLogTailer>();
+  /**
+   * Files a look found changed whose suggestions and comments were checked against them, and that
+   * is not in the history yet: a look writes nothing. Recorded once the person writes something.
+   */
+  private readonly unrecorded = new Map<string, Set<string>>();
+  private reloads = 0;
   private readonly pending = new Map<string, PendingUpdate>();
   private readonly running = new Set<string>();
 
@@ -160,14 +190,16 @@ export class ProjectUpdates {
   watch(projectRoot: string): boolean {
     const existing = this.tailers.get(projectRoot);
     if (existing) {
-      if (existing.isWatching() || historyPresence(projectRoot) === 'none') return false;
+      if (existing.isWatching() || existing.hasHistory()) return false;
+      if (historyPresence(projectRoot) === 'none') return false;
       existing.dispose();
       this.tailers.delete(projectRoot);
     }
-    const tailer = new EventLogTailer(projectRoot, (events, state) => {
+    const tailer = new EventLogTailer(projectRoot, (events, _state, taken) => {
       const job = this.job(projectRoot);
       job.events.push(...events);
-      job.state = state;
+      job.heard = true;
+      this.take(job, taken);
       this.schedule(projectRoot);
     });
     tailer.start();
@@ -175,10 +207,140 @@ export class ProjectUpdates {
     return true;
   }
 
+  /** The projects whose event log is watched. */
+  watched(): string[] {
+    return [...this.tailers.keys()];
+  }
+
+  /**
+   * Look whether the history has anything new, as if its files had been reported changed, and
+   * update the views with it (KF D130). Resolves once they have it, with what there was, however
+   * it was found; undefined when nothing is new.
+   */
+  async look(projectRoot: string): Promise<TakenEvents | undefined> {
+    const isNew = this.watch(projectRoot);
+    const taken = isNew ? undefined : await this.tailers.get(projectRoot)!.look();
+    if (!isNew && !taken) return undefined;
+    const job = this.job(projectRoot);
+    if (isNew) job.full = true;
+    if (taken) {
+      // A program on this computer wrote it: what is done for it is done, whoever noticed first.
+      const isFromHere = ({ actor }: PalimtexEvent) =>
+        actor.fromComputer !== undefined && actor.fromComputer === taken.state.here?.key;
+      job.events.push(...taken.newEvents.filter(isFromHere));
+      job.found.push(...taken.newEvents.filter((event) => !isFromHere(event)));
+      this.take(job, taken);
+    }
+    await this.asLook(projectRoot, 'history');
+    return taken;
+  }
+
+  /**
+   * After the history, the rest of what a look found: `relPaths`, files of the paper that changed,
+   * and what else depends on the history or on them (PDF View's versions).
+   */
+  async showRest(projectRoot: string, relPaths: readonly string[]): Promise<void> {
+    this.notRecorded(projectRoot, relPaths);
+    if (relPaths.length > 0) this.job(projectRoot).resyncDocs = true;
+    await this.asLook(projectRoot, 'texts');
+  }
+
+  /**
+   * While the desktop app's open files take what another program wrote, because a look asked: what
+   * is found of the suggestions in them is shown, and not recorded (`notRecorded`).
+   */
+  async whileReloading<T>(reload: () => Promise<T>): Promise<T> {
+    this.reloads += 1;
+    try {
+      return await reload();
+    } finally {
+      this.reloads -= 1;
+    }
+  }
+
+  get isReloading(): boolean {
+    return this.reloads > 0;
+  }
+
+  /** Files that a look found changed, or changes just now: see `unrecorded`. */
+  notRecorded(projectRoot: string, relPaths: readonly string[]): void {
+    if (relPaths.length === 0) return;
+    const files = this.unrecorded.get(projectRoot) ?? new Set();
+    this.unrecorded.set(projectRoot, files);
+    for (const relPath of relPaths) files.add(relPath);
+  }
+
+  private asLook(projectRoot: string, look: 'history' | 'texts'): Promise<void> {
+    const job = this.job(projectRoot);
+    job.look = look;
+    return new Promise((resolve) => {
+      job.waiters.push(resolve);
+      this.schedule(projectRoot);
+    });
+  }
+
+  /**
+   * The history of a project now, as the views show it: with what is not recorded yet of files
+   * that a look found changed. Fails when it cannot be read.
+   */
+  async historyNow(projectRoot: string): Promise<{ state: ProjectedState; log: EventLogRead }> {
+    const log = historyReader(projectRoot).now();
+    return { state: await this.shownState(projectRoot, log), log };
+  }
+
+  /** The history as the views last had it. */
+  lastHistory(projectRoot: string): EventLogRead | undefined {
+    return this.tailers.get(projectRoot)?.lastRead;
+  }
+
+  private async shownState(projectRoot: string, log: StateOf): Promise<ProjectedState> {
+    if (!this.unrecorded.has(projectRoot)) return readCurrentState(projectRoot, log);
+    return projectFiles(projectRoot).runText(
+      (readText) => stateAsFilesAre(projectRoot, log, this.checkOf(projectRoot, readText)).state,
+    );
+  }
+
+  private checkOf(
+    projectRoot: string,
+    readText: (absFile: string) => string,
+  ): RevisionDiskCheckOptions {
+    return {
+      relPaths: [...(this.unrecorded.get(projectRoot) ?? [])],
+      readText,
+      isUtf8: projectFiles(projectRoot).isUtf8,
+      unsavedTexts: unsavedTextsOf(projectRoot),
+      actor: { kind: 'system', name: 'vscode-extension' },
+    };
+  }
+
+  /** The person wrote in the paper: what looks found of its files is recorded with that. */
+  private async recordCheck(projectRoot: string): Promise<void> {
+    if (!this.unrecorded.has(projectRoot)) return;
+    try {
+      await projectFiles(projectRoot).runText((readText) =>
+        checkRevisionsAgainstDisk(projectRoot, this.checkOf(projectRoot, readText)),
+      );
+      this.unrecorded.delete(projectRoot);
+    } catch (error) {
+      this.options.log(
+        `PalimTeX could not check the suggestions of ${projectRoot} against its files: ${errorMessage(error)}`,
+      );
+    }
+  }
+
+  private take(job: PendingUpdate, { state, log, isAnother }: TakenEvents): void {
+    job.state = state;
+    job.log = log;
+    job.full ||= isAnother;
+  }
+
   private job(projectRoot: string): PendingUpdate {
     let job = this.pending.get(projectRoot);
     if (!job) {
-      job = { events: [], full: false, resyncDocs: false, requested: false, waiters: [] };
+      job = {
+        ...{ events: [], found: [], heard: false, full: false },
+        ...{ resyncDocs: false, requested: false, waiters: [] },
+      };
       this.pending.set(projectRoot, job);
     }
     return job;
@@ -210,25 +372,40 @@ export class ProjectUpdates {
   }
 
   private async run(projectRoot: string, job: PendingUpdate): Promise<void> {
-    const started = this.watch(projectRoot);
-    const taken = timeStep('reading the event log', () => this.tailers.get(projectRoot)?.takeNew());
-    const events = [...job.events, ...(taken?.newEvents ?? [])];
-    const full = job.full || started;
-    if (events.length === 0 && !full && !job.resyncDocs) return;
-    let state = taken?.state ?? job.state;
-    if (!state) {
+    // A look asked, and nobody else: the files were just looked at.
+    const look = job.requested || job.heard || job.events.length > 0 ? undefined : job.look;
+    if (!look) {
+      if (this.watch(projectRoot)) job.full = true;
+      if (job.requested) await this.recordCheck(projectRoot);
+      const taken = timeStep('reading the event log', () =>
+        this.tailers.get(projectRoot)?.takeNew(),
+      );
+      if (taken) {
+        job.events.push(...taken.newEvents);
+        this.take(job, taken);
+      }
+    }
+    const events = [...job.events, ...job.found];
+    const { full } = job;
+    if (events.length === 0 && !full && !job.resyncDocs && look !== 'texts') return;
+    let state = job.state;
+    const isUnrecorded = this.unrecorded.has(projectRoot);
+    if (!state || isUnrecorded) {
       try {
-        state = timeStep('reading the event log', () => readCurrentState(projectRoot));
+        const log = (job.log ??= historyReader(projectRoot).now());
+        state = await this.shownState(projectRoot, log);
       } catch {
-        state = createInitialState();
+        state ??= createInitialState();
       }
     }
     const files = projectFiles(projectRoot);
-    await files.revalidate();
+    if (!look) await files.revalidate();
     await this.options.apply({
       projectRoot,
       state,
-      events,
+      ...(job.log ? { log: job.log } : {}),
+      events: look ? [] : job.events,
+      ...(look ? { look } : {}),
       full,
       changes: full ? EVERYTHING : describeChanges(events),
       resyncDocs: job.resyncDocs,

@@ -1,31 +1,41 @@
 /**
  * Which PDFs of a folder are a reference's, first sure hit wins: the path in the entry's `file`
- * field, its DOI or arXiv number as the PDF's own, a file named after its citation key. A wrong PDF
- * given as sure is worse than a question a person answers once, so all else is not sure: the title
- * alone, a file's name alone, a number the first page only names, a PDF whose own number is
- * another, and several PDFs.
+ * field, its DOI or arXiv number as the PDF's own, a file named after its citation key, and for an
+ * entry without such a number the title, the first author and the year together. A wrong PDF given
+ * as sure is worse than a question a person answers once, so all else is not sure: the title alone,
+ * a file's name alone, a number the first page only names, a PDF whose own number is another, and
+ * several PDFs.
  */
 import type { BibEntry } from '../latex/commands.js';
-import { plainDoi } from '../latex/identifiers.js';
 import type { PdfFacts } from './kept.js';
-import { lettersOfLatex } from './pdf-facts.js';
+import { beforeReferences, inOnePiece } from './pdf-facts.js';
+import { allAgree, contradicted, isInLines, numbersOf, signsOf, titleOf } from './signs.js';
+import type { FoundBy, ReferenceSigns } from './states.js';
 
 /** A PDF of a folder: its path there, with `/`, and what was read in it. */
 export interface FolderPdf {
   relPath: string;
+  mtimeMs: number;
   facts?: PdfFacts;
 }
 
 export interface Matches<T> {
   /** Sure: exactly one, whichever way found it. */
-  sure?: T;
-  possible: T[];
+  sure?: { pdf: T; foundBy: FoundBy };
+  /**
+   * Those whose title, first author and year all agree with an entry that gives no number: sure
+   * when it is one PDF in all places together, which one folder cannot tell.
+   */
+  agreeing: Array<{ pdf: T; signs: ReferenceSigns }>;
+  possible: Array<{ pdf: T; signs: ReferenceSigns }>;
 }
 
 /** A shorter title is only looked for as lines of their own: its words are in many papers. */
 const LONG_TITLE_LETTERS = 20;
-/** Lines a title may be broken over. */
-const TITLE_LINES = 6;
+
+/** Which of several copies of a paper is shown and read. */
+export const newestFirst = (a: FolderPdf, b: FolderPdf): number =>
+  b.mtimeMs - a.mtimeMs || (a.relPath < b.relPath ? -1 : 1);
 
 /** Finds references' PDFs among one folder's. */
 export class PdfMatcher<T extends FolderPdf> {
@@ -35,7 +45,7 @@ export class PdfMatcher<T extends FolderPdf> {
   /** Each first page's letters in one piece: titles are looked for in all of them. */
   private readonly starts = new Map<T, string>();
 
-  /** `folder` is where the PDFs are; `same` tells whether two of them have the same contents. */
+  /** `folder` is where the PDFs are; `same` tells whether two of them are copies of one paper. */
   constructor(
     private readonly folder: string,
     private readonly pdfs: readonly T[],
@@ -46,7 +56,7 @@ export class PdfMatcher<T extends FolderPdf> {
       add(this.byName, name, pdf);
       add(this.byStem, name.replace(/\.pdf$/, ''), pdf);
       const { own = [], named = [], start = [] } = pdf.facts ?? {};
-      this.starts.set(pdf, start.join(''));
+      this.starts.set(pdf, inOnePiece(start.join('')));
       for (const number of new Set([...own, ...named.flat()])) add(this.byNumber, number, pdf);
     }
   }
@@ -54,31 +64,50 @@ export class PdfMatcher<T extends FolderPdf> {
   match(entry: BibEntry): Matches<T> {
     const numbers = numbersOf(entry);
     const files = pathsIn(entry.file ?? '').map((file) => this.fileAt(file));
-    const isAnother = ({ facts }: T) => givesAnother(facts?.own ?? [], numbers);
+    const isAnother = ({ facts }: T) => contradicted(facts?.own ?? [], numbers) !== undefined;
+    const withSigns = (pdf: T) => ({ pdf, signs: signsOf(entry, pdf) });
+    let several: T[] = [];
     const doubtful: T[] = [];
-    for (const ways of [
-      files.flatMap(({ byPath }) => byPath),
-      this.withNumber(numbers, entry),
-      this.byKey(entry),
-    ]) {
-      const sure = this.each(ways.filter((pdf) => !isAnother(pdf)));
-      if (sure.length === 1) return { sure: sure[0]!, possible: [] };
-      if (sure.length > 1) return { possible: sure };
-      doubtful.push(...ways);
+    const ways: Array<[FoundBy, T[]]> = [
+      ['file', files.flatMap(({ byPath }) => byPath)],
+      ['number', this.withNumber(numbers, entry)],
+      ['key', this.byKey(entry)],
+    ];
+    for (const [foundBy, pdfs] of ways) {
+      const sure = this.each(pdfs.filter((pdf) => !isAnother(pdf)));
+      if (sure.length === 1) {
+        return { sure: { pdf: sure[0]!, foundBy }, agreeing: [], possible: [] };
+      }
+      if (sure.length > 1) {
+        several = sure;
+        break;
+      }
+      doubtful.push(...pdfs);
     }
+    const titled = this.withTitle(entry);
+    const allThree =
+      numbers.length > 0 ? [] : titled.filter((pdf) => allAgree(signsOf(entry, pdf)));
+    const agreeing = this.each(allThree).map(withSigns);
+    if (several.length > 0) return { agreeing, possible: several.map(withSigns) };
     const possible = [
       ...doubtful,
       // A name such as "Full Text.pdf" says nothing against the PDF's own number.
       ...files.flatMap(({ byName }) => byName).filter((pdf) => !isAnother(pdf)),
       ...this.naming(numbers).filter((pdf) => !isAnother(pdf)),
-      ...this.withTitle(entry),
+      ...titled,
     ];
-    return { possible: this.each([...new Set(possible)]) };
+    return { agreeing, possible: this.each([...new Set(possible)]).map(withSigns) };
   }
 
-  /** Copies of one PDF count once. */
+  /** Copies of one paper count once, as the newest of them. */
   private each(pdfs: readonly T[]): T[] {
-    return pdfs.filter((pdf, index) => !pdfs.slice(0, index).some((one) => this.same(one, pdf)));
+    const papers: T[][] = [];
+    for (const pdf of pdfs) {
+      const copies = papers.find(([one]) => this.same(one!, pdf));
+      if (copies) copies.push(pdf);
+      else papers.push([pdf]);
+    }
+    return papers.map((copies) => copies.sort(newestFirst)[0]!);
   }
 
   /**
@@ -152,37 +181,6 @@ const pathParts = (file: string) =>
   comparable(file)
     .split('/')
     .filter((part) => part && part !== '.' && part !== '..');
-
-/** What a PDF of an entry can be known by. */
-function numbersOf({ doi, arxiv }: BibEntry): string[] {
-  const plain = plainDoi(doi);
-  return [...(plain ? [`doi:${plain}`] : []), ...(arxiv ? [`arxiv:${arxiv}`] : [])];
-}
-
-const sameKind = (a: string, b: string) => a.split(':')[0] === b.split(':')[0];
-
-/** Whether a PDF's own numbers are another paper's: one of the same kind, and none that agrees. */
-const givesAnother = (own: readonly string[], numbers: readonly string[]) =>
-  !own.some((number) => numbers.includes(number)) &&
-  numbers.some((number) => own.some((other) => sameKind(number, other)));
-
-/** An entry's title as compared; an entry without one gives its key for it. */
-const titleOf = ({ title, key }: BibEntry) => (title === key ? '' : lettersOfLatex(title));
-
-/** A first page's lines up to its list of references, when a short paper has it there already. */
-function beforeReferences(lines: readonly string[]): readonly string[] {
-  const at = lines.findIndex((line) => /^\d*(references|bibliography|literaturecited)$/.test(line));
-  return at < 0 ? lines : lines.slice(0, at);
-}
-
-/** Whether a title is on a page as lines of its own, not within a sentence or a reference. */
-const isInLines = (lines: readonly string[], title: string) =>
-  title !== '' &&
-  lines.some((_line, first) =>
-    Array.from({ length: TITLE_LINES }, (_none, more) =>
-      lines.slice(first, first + more + 1).join(''),
-    ).includes(title),
-  );
 
 /**
  * The PDFs a `file` field names, as reference managers write it: one path, or several parted by

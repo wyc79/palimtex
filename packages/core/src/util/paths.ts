@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sha256 } from './hash.js';
 import { readPaperText } from './paper-text.js';
+import { once } from './reading-once.js';
 
 /** A platform path with forward slashes, the form project-relative paths are stored in. */
 export function toPosix(value: string): string {
@@ -59,6 +60,14 @@ export function resolveInsideRoot(
   return absTarget;
 }
 
+function isFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** Why `readFileInsideRoot` read nothing. */
 export type InsideRootReadError = 'outside' | 'missing' | 'linked_outside';
 
@@ -74,8 +83,9 @@ export function readFileInsideRoot(
   const absRoot = path.resolve(root);
   const absTarget = path.resolve(absRoot, relPath);
   if (!isContained(absRoot, absTarget)) return { error: 'outside' };
-  if (!fs.existsSync(absTarget) || !fs.statSync(absTarget).isFile()) return { error: 'missing' };
-  if (!isContained(fs.realpathSync(absRoot), fs.realpathSync(absTarget))) {
+  if (!isFile(absTarget)) return { error: 'missing' };
+  const realRoot = once(`real ${absRoot}`, () => fs.realpathSync(absRoot));
+  if (!isContained(realRoot, fs.realpathSync(absTarget))) {
     return { error: 'linked_outside' };
   }
   return { text: readText(absTarget) };

@@ -184,6 +184,10 @@ describe('a kept text is read beside its file', () => {
       'other-program': 'what another program wrote in it,',
       typed: 'what was typed here and not saved,',
       replaced: 'what it had before a kept text was put back,',
+      'before-accept':
+        'what it had before an accept that PalimTeX could not tell whether to undo, kept',
+      'with-accept':
+        'what it had when PalimTeX could not tell whether to undo an accept in it, kept',
     };
     for (const from of Object.keys(said) as KeptTextFrom[]) {
       const kept = await read(await keep(KEPT, CHAPTER, from));

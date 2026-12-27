@@ -1,13 +1,15 @@
 /**
  * Undoing, or finishing, an accept that stopped half way (a crash, a full disk), from the record
  * it kept while it worked (`palimtex/state/tx-journal.json`). That folder can be older than the
- * paper (a sync service or a backup put it back), another paper's, or cut short. So the record is
- * believed only where the history and the files themselves bear it out: otherwise no file of the
+ * paper (a sync service or a backup put it back), another paper's, or cut short, and the history
+ * beside it as well. So the record is believed only where the history, the files themselves and
+ * what this computer noted of its accepts (`accepts-here.ts`) bear it out: otherwise no file of the
  * paper changes, and the record is set aside, where it can still be read.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type HistoryFile,
   LockError,
   type PalimtexEvent,
   type ProjectedState,
@@ -45,6 +47,13 @@ import {
   withAcceptLock,
   writeJournal,
 } from './index.js';
+import {
+  type AcceptHere,
+  acceptsHere,
+  isHistoryOlder,
+  noteAcceptEnded,
+  writtenAgain,
+} from './accepts-here.js';
 
 /** Why the record of an accept was not acted on; also in the name of the folder it is kept in. */
 export type UnusedAcceptRecord =
@@ -56,6 +65,10 @@ export type UnusedAcceptRecord =
   | 'accepted-in-another-copy'
   /** This very accept was undone once: a second time would take away what was written since. */
   | 'undone-before'
+  /** This computer knows of no such accept that was cut off, or the history has less than it had. */
+  | 'may-be-older'
+  /** Its words are in the file, but not as the accept wrote it: they can be the person's. */
+  | 'written-again'
   /** Since then another suggestion on its files was accepted, or closed as in the file. */
   | 'others-accepted-since'
   | 'files-changed-since'
@@ -74,12 +87,16 @@ export interface RecoveryResult {
   restoredFiles?: string[];
   /** Set aside: why, */
   reason?: UnusedAcceptRecord;
-  /** and the files that are neither as before the accept nor as it left them. */
+  /** and the files that are neither as before the accept nor as it left them, */
   changedFiles?: string[];
+  /** or those that hold just what it wrote, where nobody can tell whether that should go. */
+  leftStanding?: string[];
   /** The folder that now holds the record and the files from before the accept. */
   keptIn?: string;
-  /** Left by the accept when it was stopped while writing a file, and removed. */
+  /** Left by the accept when it was stopped while writing a file, and removed; */
   removedTemporaryFiles?: string[];
+  /** or not, as another computer may be writing it just now. */
+  leftTemporaryFiles?: string[];
 }
 
 /** Where records go once they are dealt with, each in a folder that says when and why. */
@@ -103,17 +120,19 @@ interface Target {
 /**
  * Undo an accept that stopped half way, or clear up after one that had finished. Changes files of
  * the paper only when no file of the history holds the accept, it was not undone before, nothing was
- * accepted on its files since, and each file it touched is exactly as before the accept or as the
- * accept left it; a copy of each as it was just before is kept. The record is put aside in every
- * case, never deleted. Refuses, changing nothing, while that cannot be told
+ * accepted on its files since, and each file it touched is exactly as before the accept or the very
+ * file that the accept wrote; and only on the computer that began it, which knows that it did not
+ * come to its end, with a history that has nothing less than it had there. A copy of each file as it
+ * was just before is kept. The record is put aside in every case, never deleted. Refuses, changing nothing, while that cannot be told
  * (`RECOVERY_CANNOT_TELL`), another accept or recovery is at work (`ACCEPT_STILL_RUNNING`), or a
  * file to put back has unsaved text (`BLOCKED_UNSAVED_BUFFER`). Stopped itself, or kept from
- * finishing (`RECOVERY_NOT_FINISHED`), it goes on from there when run again.
+ * finishing (`RECOVERY_NOT_FINISHED`), it goes on from there when run again. `own`: the accept that
+ * has just failed in this very program, which needs no note of it.
  */
-export function recoverIncompleteTransaction(root: string): RecoveryResult {
+export function recoverIncompleteTransaction(root: string, own?: AcceptHere): RecoveryResult {
   if (!fs.existsSync(journalPath(root))) return { recovered: false };
   try {
-    return withAcceptLock(root, () => recoverHoldingLock(root));
+    return withAcceptLock(root, () => recoverHoldingLock(root, own));
   } catch (error) {
     // What goes wrong once a file was put back has its own words by now.
     if ((error as NodeJS.ErrnoException | undefined)?.syscall !== undefined) {
@@ -131,7 +150,7 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
   }
 }
 
-function recoverHoldingLock(root: string): RecoveryResult {
+function recoverHoldingLock(root: string, own?: AcceptHere): RecoveryResult {
   // Dealt with by the program this one has waited for.
   if (!fs.existsSync(journalPath(root))) return { recovered: false };
   const found = parseJournal(
@@ -144,7 +163,7 @@ function recoverHoldingLock(root: string): RecoveryResult {
   // The files are as before it already. What is in them now was written since.
   if (found.undo?.done) return finishUndo(root, found, []);
 
-  const { events, state } = readHistory(root);
+  const { events, files, state } = readHistory(root);
   const revisions = found.revisionIds.flatMap((id) => state.revisions.get(id) ?? []);
   const start = events.findIndex((event) => event.hash === found.historyEnd);
   if (
@@ -213,6 +232,17 @@ function recoverHoldingLock(root: string): RecoveryResult {
     ({ before, backup }) => before === undefined || (backup && contentsOf(backup) !== before),
   );
   if (lost.length > 0) return setAside(root, journal, 'text-before-gone', lost);
+  if (toRestore.length > 0) {
+    const here = own ?? cutOffHere(root, journal, files);
+    if (!here) {
+      const [accept] = acceptsHere(root).filter(({ txId }) => txId === journal.txId);
+      const reason = accept?.ended === 'undone' ? 'undone-before' : 'may-be-older';
+      return setAside(root, journal, reason, toRestore);
+    }
+    const names = toRestore.map(({ relPath }) => relPath);
+    const again = writtenAgain(root, here, names);
+    if (again.length > 0) return setAside(root, journal, 'written-again', toRestore, again);
+  }
   const unsaved = checkUnsavedBuffers(
     root,
     toRestore.map(({ relPath }) => relPath),
@@ -225,6 +255,24 @@ function recoverHoldingLock(root: string): RecoveryResult {
     );
   }
   return undo(root, journal, left, toRestore);
+}
+
+/**
+ * What this computer knows of the accept, when it is the last one it began here, did not come to
+ * its end as far as it knows, and neither its record nor the history can be an older copy.
+ */
+function cutOffHere(
+  root: string,
+  { txId, begun }: TxJournal,
+  files: readonly HistoryFile[],
+): AcceptHere | undefined {
+  const here = acceptsHere(root).at(-1);
+  if (here?.txId !== txId || here.ended) return undefined;
+  // A record from before it came to one of its files. (0.1 does not say which it came to.)
+  if (begun && Object.keys(here.wrote).some((relPath) => !begun.includes(relPath))) {
+    return undefined;
+  }
+  return isHistoryOlder(root, here, files) ? undefined : here;
 }
 
 /**
@@ -450,12 +498,12 @@ function cannotTellUnlessRead<T>(what: string, read: () => T): T {
   }
 }
 
-function readHistory(root: string): { events: PalimtexEvent[]; state: ProjectedState } {
+function readHistory(root: string) {
   return cannotTellUnlessRead('The history of the paper', () => {
-    const { events } = readEvents(root);
+    const { events, files } = readEvents(root);
     // An accept is of a suggestion the history holds: without any, it is not here.
     if (events.length === 0) throw new Error('no history');
-    return { events, state: projectState(events) };
+    return { events, files, state: projectState(events) };
   });
 }
 
@@ -611,6 +659,7 @@ function whyUnused(
   journal: TxJournal | undefined,
   reason: UnusedAcceptRecord,
   files: string[],
+  because: string[],
 ): [found: string, next?: string] {
   if (!journal || reason === 'record-damaged') {
     return [
@@ -646,6 +695,22 @@ function whyUnused(
         `The ${accept} was undone before: this record of it is an older copy, put back by a sync or a backup. Nothing was undone a second time, as that could take away what was written since.`,
         LOOK_AT_SUGGESTIONS,
       ];
+    case 'may-be-older':
+      return [
+        `${record} may be an older copy, put back by a sync or a backup, or another computer’s: this computer does not know of an accept that was cut off here, or knew more of the history of the paper than there is now. What that accept wrote is in ${named(files)}. ${nothing}, as that could take away words that were typed since.`,
+        LOOK_AT_SUGGESTIONS,
+      ];
+    case 'written-again': {
+      const [has, was, it] =
+        because.length === 1
+          ? (['has', 'was', 'it'] as const)
+          : (['have', 'were', 'them'] as const);
+      const rest = files.filter((relPath) => !because.includes(relPath));
+      return [
+        `The ${accept} had stopped half way, and ${named(because)} ${has} just the words it put in, but ${was} written again since, by hand or by a program that saved ${it}. ${nothing}, as those words can be yours${rest.length > 0 ? `; what the accept wrote into ${named(rest)} is still there` : ''}.`,
+        LOOK_AT_SUGGESTIONS,
+      ];
+    }
     case 'others-accepted-since':
       return [
         `Since the ${accept} another suggestion on the same files was accepted, or closed as in the file. ${nothing}, so that it stays in the paper.`,
@@ -703,9 +768,11 @@ function setAside(
   journal: TxJournal | undefined,
   reason: UnusedAcceptRecord,
   targets: readonly Target[] = [],
+  /** Those of them that are the reason, where not all are. */
+  because: readonly string[] = [],
 ): RecoveryResult {
   const files = targets.map(({ relPath }) => relPath).sort();
-  const [found, next] = whyUnused(journal, reason, files);
+  const [found, next] = whyUnused(journal, reason, files, [...because].sort());
   return putAway(root, journal, reason, {
     recovered: false,
     action: 'set_aside',
@@ -719,7 +786,11 @@ function setAside(
     ]
       .filter(Boolean)
       .join(' '),
-    ...(files.length > 0 ? { changedFiles: files } : {}),
+    ...(files.length === 0
+      ? {}
+      : reason === 'may-be-older' || reason === 'written-again' || reason === 'undone-before'
+        ? { leftStanding: files }
+        : { changedFiles: files }),
   });
 }
 
@@ -733,8 +804,10 @@ function putAway(
   why: UnusedAcceptRecord | 'undone' | 'finished',
   answer: RecoveryResult & { message: string },
 ): RecoveryResult {
-  const removed =
-    journal && why !== 'not-of-this-paper' ? removeUnfinishedWrites(root, journal) : [];
+  const unfinished = journal && why !== 'not-of-this-paper' ? unfinishedWrites(root, journal) : [];
+  const inTheMaking = why === 'may-be-older' ? unfinished.filter((it) => isJustMade(root, it)) : [];
+  const removed = unfinished.filter((relPath) => !inTheMaking.includes(relPath));
+  for (const relPath of removed) fs.rmSync(fromProjectRel(root, relPath), { force: true });
   const { date, hours, minutes, seconds } = localClock(new Date());
   const name = `${KEPT_IN}/${date}-${hours}${minutes}${seconds}-${why}`;
   let keptIn = name;
@@ -756,12 +829,21 @@ function putAway(
   } catch {
     // None there, or in use: they stay where they are, in nobody's way.
   }
+  if (journal) {
+    const ended = why === 'undone' || why === 'finished' ? why : 'set-aside';
+    noteAcceptEnded(root, journal.txId, ended);
+  }
   const count = keptRecords(root).length;
   return {
     ...answer,
     ...(journal ? { txId: journal.txId } : {}),
     message: [
       answer.message,
+      ...(inTheMaking.length > 0
+        ? [
+            `${named(inTheMaking)} ${inTheMaking.length === 1 ? 'is a half-written copy' : 'are half-written copies'} that an accept left there, no part of the paper: delete ${inTheMaking.length === 1 ? 'it' : 'them'}, once no other computer is accepting suggestions in this paper.`,
+          ]
+        : []),
       ...(asFound
         ? [`What was in the files just before undoing it is kept in ${keptIn}/${AS_FOUND}.`]
         : []),
@@ -773,14 +855,15 @@ function putAway(
     ].join(' '),
     keptIn,
     ...(removed.length > 0 ? { removedTemporaryFiles: removed } : {}),
+    ...(inTheMaking.length > 0 ? { leftTemporaryFiles: inTheMaking } : {}),
   };
 }
 
 /**
  * A program stopped while it wrote a file leaves the unfinished copy beside it, named after the
- * file and the program (`writeFileAtomicSync`). Remove those of this accept, and of undoing it.
+ * file and the program (`writeFileAtomicSync`): those of this accept, and of undoing it.
  */
-function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
+function unfinishedWrites(root: string, journal: TxJournal): string[] {
   const writers = [journal.pid, ...(journal.undo?.by ?? [])].filter((pid) => pid !== undefined);
   return [...filesOf(journal)].sort().flatMap((relPath) => {
     const isLeft = (name: string) =>
@@ -795,10 +878,15 @@ function removeUnfinishedWrites(root: string, journal: TxJournal): string[] {
     } catch {
       return []; // Its folder is gone, and they with it.
     }
-    return names.filter(isLeft).map((name) => {
-      const left = path.posix.join(folder, name);
-      fs.rmSync(fromProjectRel(root, left), { force: true });
-      return left;
-    });
+    return names.filter(isLeft).map((name) => path.posix.join(folder, name));
   });
+}
+
+/** Writing a file takes no time worth the name: an older copy than this is nobody's any more. */
+const IN_THE_MAKING_MS = 60_000;
+
+/** Whether a copy can be one that an accept on another computer is writing: that one goes on. */
+function isJustMade(root: string, relPath: string): boolean {
+  const made = fs.statSync(fromProjectRel(root, relPath), { throwIfNoEntry: false })?.mtimeMs;
+  return made !== undefined && Date.now() - made < IN_THE_MAKING_MS;
 }

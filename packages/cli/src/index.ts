@@ -156,13 +156,16 @@ import {
   placeComments,
   proposeRevisions,
   readCurrentState,
+  decisionRuleProblem,
+  readDecisionRule,
+  updateReviewSettings,
   KEPT_TEXT_WORDS,
   type KeptText,
   keptTextDiff,
   listKeptTexts,
   putKeptTextBack,
   readEvents,
-  recoverIncompleteTransaction,
+  recoverAccept,
   recoverRenderFolderMove,
   getPendingRenderFolderMove,
   rejectRevision,
@@ -315,11 +318,11 @@ Who decides:
               --actor-kind agent --author <agent> --on-behalf-of <person>
               --instruction "<what they asked, quoted exactly>"
               Recorded as the agent on behalf of the person, with the quote. Refused
-              without both, and when the project's palimtex/config.json has
-              "review": {"delegatedDecisions": "off"} or cannot be read as it stands. To
-              let agents decide again, a person chooses Allowed under Agents’ Decisions in
-              PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" }
-              in that file.
+              without both, and when the project has turned that off (Agents’ Decisions in
+              PalimTeX’s Settings, "review": {"delegatedDecisions": "off"} in
+              palimtex/config.json) or its settings cannot be read as they stand. To let
+              agents decide again, a person chooses Allowed there, or runs
+              palimtex agent-decisions allowed --human-confirm.
 `;
 
 interface DecisionCommandOptions {
@@ -606,6 +609,13 @@ const READING_MS = 40_000;
 function timeLimit(ms = READING_MS): () => boolean {
   const end = Date.now() + ms;
   return () => Date.now() >= end;
+}
+
+interface ConfirmOptions {
+  pdf?: string;
+  none: boolean;
+  takeBack: boolean;
+  humanConfirm: boolean;
 }
 
 /** The references as `--brief` lists them, for agents: each state once, with its citation keys. */
@@ -1158,6 +1168,46 @@ export function createProgram(): Command {
           ...(problem ? { nameProblem: { ...problem, say: describeNameProblem(problem) } } : {}),
         };
       }),
+    );
+
+  program
+    .command('agent-decisions [choice]')
+    .description(
+      'Whether agents may accept, reject and close suggestions in this paper when a person tells them to, and why not; with allowed or off, a person’s choice (--human-confirm)',
+    )
+    .option('--human-confirm', "The person's own confirmation", false)
+    .option('--author <name>', PERSON)
+    .option('--actor-kind <kind>', 'human only: an agent cannot choose it', 'human')
+    .action(
+      (
+        choice: string | undefined,
+        opts: { humanConfirm: boolean; author?: string; actorKind: string },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (choice !== undefined) {
+            if (choice !== 'allowed' && choice !== 'off') {
+              throw new CliError('INVALID_OPTIONS', `Choose allowed or off, not ${choice}.`);
+            }
+            const person = by(root, opts);
+            if (person.kind === 'human' && !opts.humanConfirm) {
+              throw new CliError(
+                'HUMAN_CONFIRM_REQUIRED',
+                'Whether agents may decide is a person’s choice: they pass --human-confirm. Nothing was changed.',
+              );
+            }
+            updateReviewSettings(root, { delegatedDecisions: choice }, { by: person });
+          }
+          const read = readDecisionRule(root);
+          const { rule, last, inTheWay } = read;
+          const problem = decisionRuleProblem(read, 'the person');
+          return {
+            agentsMayDecide: rule === 'allowed',
+            ...(problem ? { why: problem.message } : {}),
+            ...(last ? { lastSetTo: last.rule, by: last.by ?? null, at: last.at } : {}),
+            ...(inTheWay ? { inTheWay } : {}),
+          };
+        }),
     );
 
   // 2. status
@@ -1803,7 +1853,7 @@ export function createProgram(): Command {
   const referencesCmd = program
     .command('references')
     .description(
-      "The PDFs of the references the paper cites: in bib_pdfs/ in the paper's folder, or in the shared folders chosen in Settings. PalimTeX reads them and downloads nothing",
+      "The PDFs of the references the paper cites: in bib_pdfs/ in the paper's folder, or in the shared folders chosen in Settings, which can be the folder a reference manager keeps its PDFs in (Zotero's storage, Mendeley's downloads). PalimTeX reads them and downloads nothing",
     );
   /** A paper that was never set up for review has references too. */
   const paperRoot = () => {
@@ -1834,12 +1884,13 @@ export function createProgram(): Command {
   referencesCmd
     .command('confirm <key>')
     .description(
-      "The person's answer about a reference that is Not sure, asked for once: which PDF it is, or none of them. An agent asks the person and never answers for them",
+      "The person's answer about a reference: which PDF it is when that is Not sure, or that a PDF is not the paper (--none), also one that was found by its title, first author and year. An agent asks the person and never answers for them",
     )
     .option('--pdf <path>', 'The PDF it is; needed when several are possible')
-    .option('--none', 'None of the possible PDFs is this reference', false)
+    .option('--none', 'None of the possible PDFs is this reference, nor the one found', false)
+    .option('--take-back', 'Take back every earlier --none about this reference', false)
     .option('--human-confirm', "This is the person's own answer", false)
-    .action((key: string, opts: { pdf?: string; none: boolean; humanConfirm: boolean }) =>
+    .action((key: string, opts: ConfirmOptions) =>
       runAsyncAction(async () => {
         if (!opts.humanConfirm) {
           throw new CliError(
@@ -1848,8 +1899,8 @@ export function createProgram(): Command {
             EXIT_CODES.VALIDATION,
           );
         }
-        if (opts.pdf !== undefined && opts.none) {
-          throw new CliError('INVALID_OPTIONS', 'Give --pdf or --none, not both.');
+        if ([opts.pdf !== undefined, opts.none, opts.takeBack].filter(Boolean).length > 1) {
+          throw new CliError('INVALID_OPTIONS', 'Give one of --pdf, --none and --take-back.');
         }
         return confirmReference(paperRoot(), key, opts);
       }),
@@ -2619,12 +2670,16 @@ export function createProgram(): Command {
   program
     .command('recover')
     .description(
-      'Undo an accept that was cut off half way (nothing is undone when its files were changed since, or its record is an older copy: “message” says what was found), and finish a committed render folder move',
+      'Undo an accept that was cut off half way (nothing is undone when its files were changed since, or its record may be an older copy or another computer’s: “message” says what was found, “keptTexts” what was kept of the files then), and finish a committed render folder move',
     )
     .action(() =>
-      runAction(() => {
+      runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const transaction = recoverIncompleteTransaction(root);
+        const { keptTexts, ...recovered } = await recoverAccept(root);
+        const transaction = {
+          ...recovered,
+          ...(keptTexts ? { keptTexts: keptTexts.map(asListed) } : {}),
+        };
         try {
           const renderFolderMove = recoverRenderFolderMove(root, {
             kind: 'system',

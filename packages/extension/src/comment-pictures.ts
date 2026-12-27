@@ -9,8 +9,13 @@ import {
   errorMessage,
   machineDataDir,
   pictureFile,
+  pictureFileName,
   pictureLabel,
   pictureShelf,
+  picturesIn,
+  runFileStepsAsync,
+  statIfThereLook,
+  tryLooks,
   watched,
   whyNotDrawn,
 } from '@palimtex/core';
@@ -187,38 +192,88 @@ export class PictureLooks {
 
 /**
  * Tells when a picture that a card misses may have arrived: a synced folder can bring a comment
- * before its pictures. Watches one paper at a time, and only while something is missing.
+ * before its pictures. Watches one paper at a time, and only while something is missing; `look`
+ * asks for the files themselves, where the system says nothing of them (KF D130).
  */
 export class PictureArrivals {
   private watched: { dir: string; watcher: fs.FSWatcher } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** What the cards wait for: each file, and its size and date once it is there. */
+  private waiting: { projectRoot: string; files: Map<string, string | undefined> } | undefined;
 
   constructor(private readonly arrived: (projectRoot: string) => void) {}
 
-  watch(projectRoot: string, isMissing: boolean): void {
+  /** `views`: the pictures of the cards, those that can be drawn with their file. */
+  watch(projectRoot: string, views: readonly PictureView[]): void {
+    const files = new Map<string, string | undefined>();
+    for (const { picture, file, problem } of views) {
+      if (file) continue;
+      const [known] = picturesIn([picture]) ?? [];
+      if (!known) continue;
+      const missing = path.join(pictureShelf(projectRoot).dir, pictureFileName(known));
+      const before = this.waiting?.files.get(missing);
+      // One that is there and cannot be drawn may be half of what is still arriving.
+      files.set(missing, problem ? (before ?? stampOf(fs.statSync(missing, IF_THERE))) : undefined);
+    }
+    this.waiting = files.size > 0 ? { projectRoot, files } : undefined;
+    const isMissing = views.some(({ file, problem }) => !file && !problem);
     const attachments = pictureShelf(projectRoot).dir;
-    const dir = fs.existsSync(attachments) ? attachments : path.dirname(attachments);
+    const dir = isMissing && !fs.existsSync(attachments) ? path.dirname(attachments) : attachments;
     if (isMissing && this.watched?.dir === dir) return;
-    this.dispose();
+    this.unwatch();
     if (!isMissing) return;
     try {
       const watcher = fs.watch(dir, { persistent: false }, () => {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => this.arrived(projectRoot), 300);
       });
-      watcher.on('error', () => this.dispose());
+      watcher.on('error', () => this.unwatch());
       this.watched = { dir, watcher };
     } catch {
-      // Not every synced or network folder can be watched: the next change of the list shows it.
+      // Not every synced or network folder can be watched: a refresh looks for them.
     }
   }
 
-  dispose(): void {
+  /**
+   * Whether anything the cards wait for has come, or changed: shown then. Asks for the size and
+   * date of those files alone, and opens none. Returns how many came.
+   */
+  async look(): Promise<number> {
+    const { waiting } = this;
+    if (!waiting) return 0;
+    const files = [...waiting.files];
+    const stats = await runFileStepsAsync(tryLooks(files.map(([file]) => statIfThereLook(file))), {
+      stallMs: VIEW_FILE_STALL_MS,
+      onStall: (file) => new Error(`${file} does not answer`),
+    });
+    let came = 0;
+    let isChanged = false;
+    for (const [index, [file, before]] of files.entries()) {
+      const now = stampOf(stats[index]);
+      if (now === undefined || now === before) continue;
+      isChanged = true;
+      if (before === undefined) came += 1;
+      waiting.files.set(file, now);
+    }
+    if (isChanged) this.arrived(waiting.projectRoot);
+    return came;
+  }
+
+  private unwatch(): void {
     clearTimeout(this.timer);
     this.watched?.watcher.close();
     this.watched = undefined;
   }
+
+  dispose(): void {
+    this.unwatch();
+    this.waiting = undefined;
+  }
 }
+
+const IF_THERE = { throwIfNoEntry: false } as const;
+const stampOf = (stat: fs.Stats | undefined): string | undefined =>
+  stat && `${stat.size}:${stat.mtimeMs}`;
 
 let panel: vscode.WebviewPanel | undefined;
 

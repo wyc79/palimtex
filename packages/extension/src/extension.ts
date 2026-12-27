@@ -51,6 +51,7 @@ import {
   proposeRevisions,
   putAsideJustNow,
   readCurrentState,
+  readingOnce,
   readPaperText,
   checkRevisionsAgainstDisk,
   reanchorComment,
@@ -134,9 +135,11 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { inApp, launchAgentForRequest } from './agent-launch.js';
+import { Refresher } from './refresh.js';
 import {
   type ShownWords,
   ViewTexts,
+  conflictingWith,
   reconcileExternalTextChange,
   sourceOpsToLineColEdits,
 } from './workspace-bridge.js';
@@ -509,15 +512,16 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           if (!entry.images || update.full || update.changes.revisions) {
             entry.images = await this.figureImageUris(entry, revisions);
           }
-          return {
+          const { images } = entry;
+          return readingOnce(() => ({
             type: 'state.update',
             comments: commentsShownIn(entry, update.state),
             revisions,
             shown,
             ...whoIsLooking(update.state, update.projectRoot),
             ...correctionsFor(update.state),
-            ...entry.images,
-          };
+            ...images,
+          }));
         }),
       );
     }
@@ -579,7 +583,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     entry.texts.add(text);
     let state: ProjectedState;
     try {
-      state = knownState ?? readCurrentState(projectRoot);
+      state = knownState ?? (await this.updates.historyNow(projectRoot)).state;
     } catch {
       state = createInitialState();
     }
@@ -844,17 +848,18 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       if (e.document.uri.toString() === document.uri.toString()) {
         const nextText = e.document.getText();
         if (applying !== undefined && nextText !== lastKnownText) record.editId = applying;
+        // What a look at the files brought is shown; the person's next change records it.
+        const isLook = this.updates.isReloading && !e.document.isDirty;
         if (e.document.isDirty) {
           bufferRegistry.markDirty(relPath, nextText);
-        } else {
+        } else if (!isLook || bufferRegistry.isDirty(relPath)) {
           bufferRegistry.markClean(relPath, nextText);
         }
         if (nextText !== lastKnownText) {
-          const { conflictingRevisionIds } = reconcileExternalTextChange(
-            projectRoot,
-            relPath,
-            nextText,
-          );
+          if (isLook) this.updates.notRecorded(projectRoot, [relPath]);
+          const { conflictingRevisionIds } = isLook
+            ? conflictingWith(projectRoot, relPath, nextText)
+            : reconcileExternalTextChange(projectRoot, relPath, nextText);
           if (conflictingRevisionIds.length > 0) {
             void webviewPanel.webview.postMessage({
               type: 'external.conflict',
@@ -874,6 +879,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       timeHandler(`Document View ${msg.type}`, () => handle(msg)),
     );
     const draftScope = `docview:${document.uri.fsPath}`;
+    /** What waits in Suggesting for the other half of a pair (KF D144). */
+    const heldScope = `${draftScope}:held`;
     /** Refuse a change to a file whose letters it would damage, and show the text as it is. */
     const refuseChange = async (): Promise<never> => {
       await syncDocument();
@@ -891,9 +898,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             record.editId = undefined;
             const drafts = this.commentDrafts.get(draftScope) as DocDraftsMessage['drafts'];
             const saved = this.commentDrafts.saved();
+            const held = this.commentDrafts.get(heldScope) as DocDraftsMessage['held'];
             void webviewPanel.webview.postMessage({
               type: 'drafts.load',
               drafts,
+              ...(held?.length ? { held } : {}),
               ...(saved.length > 0 ? { saved } : {}),
             } satisfies DocDraftsMessage);
             await syncDocument();
@@ -908,6 +917,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           }
           case 'drafts.changed':
             this.commentDrafts.set(draftScope, msg.drafts);
+            break;
+          case 'held.changed':
+            this.commentDrafts.set(heldScope, msg.held);
             break;
           case 'mode.changed':
             mode = msg.mode;
@@ -1227,6 +1239,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               relPath: msg.relPath,
               insertOffset: msg.insertOffset,
               existingRelPath: msg.existingRelPath,
+              opId: msg.opId,
               caption: msg.caption,
               label: msg.label,
               width: msg.width,
@@ -1249,6 +1262,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               relPath: msg.relPath,
               insertOffset: msg.insertOffset,
               droppedImage: { fileName: msg.fileName, dataBase64: msg.dataBase64 },
+              opId: msg.opId,
               caption: msg.caption,
               label: msg.label,
               width: msg.width,
@@ -1592,8 +1606,12 @@ export function activate(context: vscode.ExtensionContext): void {
     checkpoints.touch(root);
     void layoutTidier.touch(root);
     void followFiles(root);
-    if (hasProjectConfig(root)) void tellOfSameName(root);
+    if (!hasProjectConfig(root)) return;
+    setUpRoots.add(root);
+    void tellOfSameName(root);
   };
+  /** Projects known to be set up, without asking a slow drive again. */
+  const setUpRoots = new Set<string>();
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {
       const ready = await initializationGate.ensure(root, async () => {
@@ -1627,12 +1645,18 @@ export function activate(context: vscode.ExtensionContext): void {
   const updates = new ProjectUpdates({
     log: (line) => palimtexOutputChannel().appendLine(line),
     apply: async (update) => {
-      if (update.changes.builds) recountSettingsPanel(update.projectRoot, update.state);
-      const views = [
-        provider.applyUpdate(update),
-        pdfManager.applyUpdate(update),
-        sidebarProvider.applyUpdate(update),
-      ];
+      // Counting what is stored looks at every file of it.
+      if (update.changes.builds && !update.look)
+        recountSettingsPanel(update.projectRoot, update.state);
+      // After what a look found in the history: PDF View's versions alone depend on the rest.
+      const isForPdfOnly = update.look === 'texts' && !update.resyncDocs && !update.full;
+      const views = isForPdfOnly
+        ? [pdfManager.applyUpdate(update)]
+        : [
+            provider.applyUpdate(update),
+            sidebarProvider.applyUpdate(update),
+            pdfManager.applyUpdate(update),
+          ];
       for (const result of await Promise.allSettled(views)) {
         if (result.status === 'rejected') {
           palimtexOutputChannel().appendLine(
@@ -1752,6 +1776,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     documentInFront,
     originalViews: pdfManager,
+    historyNow: (root) => updates.historyNow(root).catch(() => undefined),
     pdfNoteAction: async (msg) => {
       if (msg.type === 'comment.locate') {
         pdfManager.revealReaderNote(msg.commentId);
@@ -1787,6 +1812,32 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     },
   });
+
+  // Co-authors' comments, text and pictures from a folder the system says nothing of (KF D130):
+  // the Refresh button, and by itself while the window is in front.
+  const refresher = new Refresher({
+    updates,
+    projects: (isAsked) => {
+      const inFront = isAsked ? resolveActiveProjectRoot() : null;
+      if (inFront && !setUpRoots.has(inFront) && hasProjectConfig(inFront)) setUpRoots.add(inFront);
+      const shown = [sidebarProvider.shownProject, inFront].filter(
+        (root): root is string => typeof root === 'string' && setUpRoots.has(root),
+      );
+      return [...new Set([...updates.watched(), ...shown])];
+    },
+    lookForPictures: () => sidebarProvider.lookForPictures(),
+    me: (root) => authorIn(root).name,
+    log: (line) => palimtexOutputChannel().appendLine(line),
+  });
+  refresher.inFront(vscode.window.state?.focused === true);
+  context.subscriptions.push(
+    refresher,
+    ...[
+      vscode.window.onDidChangeWindowState?.(({ focused }) => refresher.inFront(focused)),
+      vscode.workspace.onDidSaveTextDocument((doc) => refresher.saved(doc)),
+    ].filter((item) => item !== undefined),
+    vscode.commands.registerCommand('palimtex.refresh', () => refresher.refresh()),
+  );
 
   /** The Settings page for a project (the palette, the sidebar gear, both views' menus). */
   async function openSettingsForRoot(

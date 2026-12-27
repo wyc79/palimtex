@@ -26,6 +26,7 @@ import {
   writtenEdits,
 } from '@palimtex/core';
 import { idNamePartOf } from '../src/events/ids.js';
+import { atComputer } from './support/history.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const FINDINGS = 'src/sections/findings.tex';
@@ -424,6 +425,57 @@ describe('a suggestion records who wrote each part of it (KF D132)', () => {
     expect(read(dir, 'REV-901')).toEqual(['[ana]the longest walk']);
     const mine = typeIn(dir, bo, 'REV-900', 'the longest daily walk');
     expect(read(dir, mine.revisionId)).toEqual(['[ana]the longest [bo]daily [ana]walk']);
+  });
+
+  it('KF-D143 v20: put back as it was, as undo does, it is the agent’s again, however far it had been changed', () => {
+    const dir = paper();
+    const agents = suggest(dir, claude, 'the longest walk');
+    const glued = typeIn(dir, ana, agents.revisionId, 'the xlongest\n\nywalk');
+    const joined = typeIn(dir, ana, glued.revisionId, 'a short walk');
+    const back = typeIn(dir, ana, joined.revisionId, 'the longest walk');
+    const { revisions, batches } = readCurrentState(dir);
+    const now = revisions.get(back.revisionId)!;
+    // Whose it is goes by the computer too.
+    const fromComputer = idNamePartOf(agents.revisionId);
+    const [agent, person] = [claude, ana].map(({ kind, name }) => ({ kind, name, fromComputer }));
+    const own = [{ by: agent, text: 'the longest walk' }];
+    expect(writersOf(now, batches.get(now.batchId))).toEqual([agent]);
+    expect(writtenEdits(now)[0]!.put).toEqual(own);
+    expect(batches.get(now.batchId)!.provenance).toMatchObject({ agentName: 'claude' });
+    // The same words typed in another suggestion are whoever typed them.
+    const other = suggest(dir, ana, 'the longest walk');
+    expect(writersOf(other, readCurrentState(dir).batches.get(other.batchId))).toEqual([person]);
+  });
+
+  it('KF-D143 v25: the same while an editor holds other text above it, and by the computer', () => {
+    const dir = paper();
+    const agents = suggest(dir, claude, 'the longest walk');
+    const changed = typeIn(dir, ana, agents.revisionId, 'the longest daily walk');
+    const file = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const unsaved = `% Typed and not saved yet.\n${file}`;
+    const [was] = agents.sourceOps;
+    const from = was!.from + unsaved.length - file.length;
+    const to = from + was!.to - was!.from;
+    // As ⌘Z stores it from Document View, here at another computer.
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-writers-'));
+    tempDirs.push(other);
+    const back = atComputer(other, () =>
+      supersedeRevisions(dir, bo, [changed.revisionId], {
+        unsavedTexts: { [FINDINGS]: unsaved },
+        revisions: [
+          {
+            sourceOps: [makeOp(unsaved, FINDINGS, from, to, was!.replacement, 'replace')],
+            explanation: 'Taken back',
+          },
+        ],
+      }),
+    ).revisions[0]!;
+    const fromComputer = idNamePartOf(agents.revisionId);
+    const { revisions, batches } = readCurrentState(dir);
+    const now = revisions.get(back.revisionId)!;
+    expect(writersOf(now, batches.get(now.batchId))).toEqual([
+      { kind: 'agent', name: 'claude', fromComputer },
+    ]);
   });
 
   it('v8: rejected, it still says whose the words were; its places move with the paper', () => {

@@ -34,10 +34,15 @@ import {
   startSession,
 } from '@palimtex/core';
 import { pathsIn } from '../src/references/match.js';
+import {
+  mendeleyFolder,
+  programFoldersToOffer,
+  zoteroFolder,
+} from '../src/references/program-folders.js';
 import { lettersOf, lettersOfLatex } from '../src/references/pdf-facts.js';
 import { findWords, passagesWith } from '../src/references/quote.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
-import { putPdf } from './support/invented-pdfs.js';
+import { type InventedPdf, putPdf } from './support/invented-pdfs.js';
 
 /** How a cloud drive or another program meets the reading of a PDF, by the file's name. */
 const drive = vi.hoisted(() => ({
@@ -144,6 +149,14 @@ describe('what a .bib entry says of its PDF', () => {
     expect(none).not.toHaveProperty('file');
   });
 
+  it('takes the year of a biblatex date', () => {
+    const years = parseBibtexEntries(
+      '@article{a, date = {2031-05-12}}\n@article{b, year = 2030, date = {2031}}\n@article{c, date = {/2031}}\n',
+      'refs.bib',
+    ).map(({ year }) => year);
+    expect(years).toEqual(['2031', '2030', '2031']);
+  });
+
   it('reads file fields as reference managers write them', () => {
     expect(pathsIn(':papers/a.pdf:PDF')).toEqual(['papers/a.pdf']);
     expect(
@@ -164,6 +177,59 @@ it('compares titles by their letters, whatever LaTeX or a PDF makes of them', ()
     'refs.bib',
   );
   expect(lettersOfLatex(entryOf!.title)).toBe(lettersOf('The TeXbook, Naïve Øre–Gdańsk and ß'));
+});
+
+describe('the folders Zotero and Mendeley keep their PDFs in', () => {
+  it('are where each program puts them', () => {
+    const mac = { platform: 'darwin', home: '/Users/ada', env: {} } as const;
+    expect(zoteroFolder(mac)).toBe('/Users/ada/Zotero/storage');
+    expect(mendeleyFolder(mac)).toBe(
+      '/Users/ada/Library/Application Support/Mendeley Reference Manager/userfiles',
+    );
+    const linux = { platform: 'linux', home: '/home/ada', env: {} } as const;
+    expect(zoteroFolder(linux)).toBe('/home/ada/Zotero/storage');
+    expect(mendeleyFolder(linux)).toBe('/home/ada/.config/Mendeley Reference Manager/userfiles');
+    expect(mendeleyFolder({ ...linux, env: { XDG_CONFIG_HOME: '/conf' } })).toBe(
+      '/conf/Mendeley Reference Manager/userfiles',
+    );
+    const windows = { platform: 'win32', home: 'C:\\Users\\ada', env: {} } as const;
+    expect(zoteroFolder(windows)).toBe('C:\\Users\\ada\\Zotero\\storage');
+    const inRoaming = 'C:\\Users\\ada\\AppData\\Roaming\\Mendeley Reference Manager\\userfiles';
+    expect(mendeleyFolder(windows)).toBe(inRoaming);
+    expect(mendeleyFolder({ ...windows, env: { APPDATA: 'D:\\Roaming' } })).toBe(
+      'D:\\Roaming\\Mendeley Reference Manager\\userfiles',
+    );
+  });
+
+  it('are offered where they are found, until they are among the shared folders', () => {
+    const home = folder('refs-home');
+    const computer = { platform: 'darwin', home, env: {} } as const;
+    const offered = () => programFoldersToOffer(computer).map(({ program }) => program);
+    expect(offered()).toEqual([]);
+    const zotero = zoteroFolder(computer);
+    fs.mkdirSync(path.join(home, 'Zotero'));
+    fs.writeFileSync(zotero, 'a file, not a folder');
+    expect(offered()).toEqual([]);
+    fs.rmSync(zotero);
+    fs.mkdirSync(zotero);
+    expect(programFoldersToOffer(computer)).toEqual([{ program: 'zotero', folder: zotero }]);
+    fs.mkdirSync(mendeleyFolder(computer), { recursive: true });
+    expect(offered()).toEqual(['zotero', 'mendeley']);
+    expect(sharedReferenceFolders()).toEqual([]);
+
+    // One folder of Zotero's is not all of it; a folder around it is.
+    setSharedReferenceFolders([path.join(zotero, 'AAAA1111'), library]);
+    expect(offered()).toEqual(['zotero', 'mendeley']);
+    setSharedReferenceFolders([path.join(home, 'Zotero')]);
+    expect(offered()).toEqual(['mendeley']);
+    // Also when the program's own folder is a link to where the person keeps it.
+    const drive = folder('refs-drive');
+    fs.renameSync(zotero, path.join(drive, 'storage'));
+    fs.symlinkSync(path.join(drive, 'storage'), zotero);
+    expect(offered()).toEqual(['mendeley']);
+    setSharedReferenceFolders([path.join(drive, 'storage'), mendeleyFolder(computer)]);
+    expect(offered()).toEqual([]);
+  });
 });
 
 describe('which references have a PDF', () => {
@@ -210,6 +276,10 @@ describe('which references have a PDF', () => {
     ]);
     expect(await told('bytitle')).toEqual(['Not sure', ['bib_pdfs/five.pdf']]);
     expect(await told('missing')).toEqual(['No PDF found', undefined]);
+    const foundBy = async (key: string) => (await row(key)).foundBy;
+    expect(await Promise.all(['byfile', 'bydoi', 'byabout', 'holm:key/2031'].map(foundBy))).toEqual(
+      ['file', 'number', 'number', 'key'],
+    );
     expect((await lookForReferences(paper)).counts).toEqual({
       "In this paper's folder": 5,
       'Not sure': 1,
@@ -611,6 +681,580 @@ describe('remembering', () => {
     fs.renameSync(file, path.join(own, 'renamed.pdf'));
     expect(await told('lanterns')).toEqual(["In this paper's folder", 'bib_pdfs/renamed.pdf']);
     expect((await told('harbour'))[0]).toBe('No PDF found');
+  });
+});
+
+describe('a reference without a DOI or arXiv number', () => {
+  const ALL = 'The title, the first author and the year agree';
+  const shared = 'In the shared folder';
+  const x = (more = '') => `@article{x,\n  title = {${HARBOUR}},\n${more}}\n`;
+  const HOLM = x('  author = {Holm, Ada and Rivers, Bo},\n  year = {2031},\n');
+
+  /** What is told of the reference x with these PDFs in the shared folder, each with why. */
+  const found = async (bib: string, pdfs: Record<string, InventedPdf>) => {
+    const dir = folder('refs-signs');
+    for (const [name, pdf] of Object.entries(pdfs)) await putPdf(dir, name, pdf);
+    paper = folder('refs-signs-paper');
+    paperWith(bib);
+    setSharedReferenceFolders([dir]);
+    const { inWords, pdf, signs, possible } = await row('x');
+    const why = pdf
+      ? [[pdf.name, signs?.inWords]]
+      : possible?.map((one) => [one.name, one.signs.inWords]);
+    return [inWords, ...(why ?? [])];
+  };
+
+  it.each<[where: string, name: string, pdf: InventedPdf]>([
+    [
+      'all on the page',
+      '0a1b-2c3d.pdf',
+      { pages: [['Vol. 3, May 2031', HARBOUR, 'Ada Holm1, Bo Rivers2']] },
+    ],
+    [
+      'in the name Zotero gives a file',
+      `storage/QX81TT0A/Holm and Rivers - 2031 - ${HARBOUR}.pdf`,
+      { pages: [[HARBOUR, 'We ask how long a tide can wait.']] },
+    ],
+    [
+      'with more authors',
+      `storage/QX81TT0A/Holm et al. - 2031 - ${HARBOUR}.pdf`,
+      { pages: [['HARBOUR CLOCKS AND THE', 'PATIENCE OF TIDES']] },
+    ],
+    [
+      'above a spaced heading, under what a journal prints first',
+      '0a1b.pdf',
+      {
+        pages: [
+          [
+            ...['Harbour Studies 12 (2031) 1', 'Contents lists available at Tidewater'],
+            ...[
+              'Original article',
+              HARBOUR,
+              'Ada Holm',
+              'a r t i c l e  i n f o',
+              'A B S T R A C T',
+            ],
+            'The clocks were slow.',
+          ],
+        ],
+      },
+    ],
+    ['in the PDF’s own date', '0a1b.pdf', { pages: [[HARBOUR, 'A. HOLM']], made: '2031-04-02' }],
+  ])(
+    'is sure when the title, the first author and the year agree: %s',
+    async (_where, name, pdf) => {
+      expect(await found(HOLM, { [name]: pdf })).toEqual([shared, [path.basename(name), ALL]]);
+    },
+  );
+
+  it.each<[string, bib: string, name: string, pdf: InventedPdf, why: string]>([
+    [
+      'a later version’s year in the file’s name and on the page',
+      HOLM,
+      `storage/QX81TT0A/Holm and Rivers - 2033 - ${HARBOUR}.pdf`,
+      { pages: [['2 Aug 2033', HARBOUR, 'Ada Holm']], made: '2033-08-02' },
+      'The title and the first author agree; the year 2031 is not on the first page, and the file name says 2033',
+    ],
+    [
+      'a year that is only part of a number',
+      HOLM,
+      '0a1b.pdf',
+      { pages: [[HARBOUR, 'Ada Holm', 'no. 120315, 10.5555/tides.2031.4, arXiv:2031.00417']] },
+      'The title and the first author agree; the year 2031 is not on the first page',
+    ],
+    [
+      'digits of a name drawn at random, as Mendeley gives a file',
+      HOLM,
+      '0a1b2c3d-2031-4e5f-8a9b-0c1d2e3f4a5b.pdf',
+      { pages: [[HARBOUR, 'Ada Holm']] },
+      'The title and the first author agree; the year 2031 is not on the first page',
+    ],
+    [
+      'a surname that is only part of a word',
+      HOLM,
+      '0a1b.pdf',
+      { pages: [[HARBOUR, 'Bo Holmes, May 2031']] },
+      'The title and the year agree; the first author is neither on the first page nor in the file name',
+    ],
+    [
+      'the title alone',
+      HOLM,
+      '0a1b.pdf',
+      { pages: [[HARBOUR, 'We ask how long a tide can wait.']] },
+      'The title agrees; the first author is neither on the first page nor in the file name; the year 2031 is not on the first page',
+    ],
+    [
+      'an entry without an author',
+      x('  year = {2031},\n'),
+      '0a1b.pdf',
+      { pages: [[HARBOUR, 'Ada Holm, 2031']] },
+      'The title and the year agree; the .bib file gives no author',
+    ],
+    [
+      'an entry without a year',
+      x('  author = {Holm, Ada},\n  year = {in press},\n'),
+      '0a1b.pdf',
+      { pages: [[HARBOUR, 'Ada Holm, 2031']] },
+      'The title and the first author agree; the .bib file gives no year',
+    ],
+    [
+      'a paper about it',
+      HOLM,
+      '0a1b.pdf',
+      { pages: [[`A reply to ${HARBOUR}`, 'Bo Rivers answers Ada Holm (2031)']] },
+      'The first author and the year agree; the title is on the first page only among other words',
+    ],
+    [
+      'a paper about it, its title parted by a line',
+      HOLM,
+      '0a1b.pdf',
+      { pages: [['A Reply to', HARBOUR, 'Bo Rivers answers Ada Holm (2031)']] },
+      'The first author and the year agree; the first page also says “a reply to”, so it may not be the paper itself',
+    ],
+    [
+      'its supplement',
+      HOLM,
+      '0a1b.pdf',
+      { pages: [[HARBOUR, 'Supplementary Material', 'Ada Holm and Bo Rivers, 2031']] },
+      'The first author and the year agree; the first page also says “supplementary material”, so it may not be the paper itself',
+    ],
+    [
+      'a list of references that has it',
+      HOLM,
+      '0a1b.pdf',
+      { pages: [['A Short Note on Bridges', 'References', 'Holm, A. (2031)', HARBOUR]] },
+      'The title is on the first page, but not at its top; the first author is neither on the first page nor in the file name; the year 2031 is not on the first page',
+    ],
+    [
+      'a paper that cites it and has its title for a keyword',
+      HOLM,
+      '0a1b.pdf',
+      {
+        pages: [
+          [
+            ...['Ferries in Fog', 'Bo Rivers, 2036', 'Keywords:', HARBOUR, 'Ferries'],
+            ...['1 Introduction', 'Tides can wait (Holm and Rivers, 2031).'],
+          ],
+        ],
+      },
+      'The first author and the year agree; the title is on the first page, but not at its top',
+    ],
+    [
+      'a paper that cites it and has its title for a heading',
+      HOLM.replace(HARBOUR, 'Introduction'),
+      '0a1b.pdf',
+      {
+        pages: [['Ferries in Fog', 'Bo Rivers', 'Introduction', 'As Holm (2031) says, they wait.']],
+      },
+      'The first author and the year agree; the title is on the first page, but not at its top',
+    ],
+    [
+      'its title far down a page without an abstract',
+      HOLM,
+      '0a1b.pdf',
+      {
+        pages: [
+          [
+            ...['Ferries in Fog', 'Bo Rivers'],
+            ...Array.from(
+              { length: 13 },
+              (_none, line) => `Ferries wait for nobody in fog ${line}.`,
+            ),
+            ...[HARBOUR, 'Holm asked this in 2031.'],
+          ],
+        ],
+      },
+      'The first author and the year agree; the title is on the first page, but not at its top',
+    ],
+  ])('is not sure, and says why: %s', async (_what, bib, name, pdf, why) => {
+    expect(await found(bib, { [name]: pdf })).toEqual(['Not sure', [path.basename(name), why]]);
+  });
+
+  it('is sure of the one PDF of several that agrees in all three, not of two that do', async () => {
+    const first = { pages: [['2031', HARBOUR, 'Ada Holm']] };
+    const reply = { pages: [[`On ${HARBOUR}`, 'Ada Holm, 2031']] };
+    const later = { pages: [['2033', HARBOUR, 'Ada Holm']] };
+    expect(await found(HOLM, { 'a.pdf': first, 'b.pdf': reply, 'c.pdf': later })).toEqual([
+      shared,
+      ['a.pdf', ALL],
+    ]);
+    const printed = { pages: [['Rooms and Tides 4 (2031)', HARBOUR, 'Ada Holm']] };
+    expect(await found(HOLM, { 'a.pdf': first, 'b.pdf': printed })).toEqual([
+      'Not sure',
+      ['a.pdf', ALL],
+      ['b.pdf', ALL],
+    ]);
+    // Two of the citation key's name, one of them this paper.
+    const other = { pages: [['A Short Note on Bridges', 'Ada Holm, 2031']] };
+    expect(await found(HOLM, { 'A/x.pdf': other, 'B/x.pdf': first })).toEqual([
+      shared,
+      ['x.pdf', ALL],
+    ]);
+  });
+
+  it.each([
+    ...[
+      'Erratum',
+      'Corrigendum',
+      'CORRECTION',
+      'Author Correction',
+      'Retraction Note',
+      'Rejoinder',
+    ],
+    ...['Reply', 'Response', 'Comment', 'Comment on', 'Discussion', 'Discussion of', 'Book Review'],
+    ...['Supplementary Information', 'Electronic Supplementary Information', 'Appendix'],
+    ...['Supplementary Online Content', 'Supplementary Material for the Paper', 'Supplement to'],
+    ...[
+      'Supporting Information',
+      'Supporting Information for',
+      'Internet Appendix for',
+      'Web Appendix',
+    ],
+  ])('is not sure of a PDF with “%s” above the title, and says so', async (line) => {
+    const says = `so it may not be the paper itself`;
+    const why = `The first author and the year agree; the first page also says “${line.toLowerCase()}”, ${says}`;
+    const rest = [HARBOUR, 'Ada Holm. Tidewater Press, 2031', 'Bo Rivers'];
+    for (const first of [[line], [line, 'Harbour Studies 12']]) {
+      const pdf = { pages: [[...first, ...rest]] };
+      expect(await found(HOLM, { 'a.pdf': pdf })).toEqual(['Not sure', ['a.pdf', why]]);
+    }
+  });
+
+  it('is sure of a paper that is itself of such a kind, and of one that discusses', async () => {
+    for (const line of ['Review', 'Original article', 'Supplement 3, May 2031, pages 1 to 9']) {
+      const pdf = {
+        pages: [[line, HARBOUR, 'Ada Holm, 2031', 'Abstract', 'A discussion of tides.']],
+      };
+      expect(await found(HOLM, { 'a.pdf': pdf }), line).toEqual([shared, ['a.pdf', ALL]]);
+    }
+  });
+
+  it.each([
+    'pp. 2015–2031',
+    'Harbour Studies 12, 2031–2044',
+    'Harbour Studies 12, p. 2031',
+    'ISSN 2031-4417, telephone 555-2031',
+    'https://doi.org/10.5555/harbour-2031-4',
+    'Downloaded on 3 March 2031 by Bo Rivers',
+    'Accessed at the Harbour Office, 3 March 2031',
+    'sheet 64f2031ab7',
+  ])('takes no year from “%s”', async (line) => {
+    const pdf = { pages: [[HARBOUR, 'Ada Holm', line]] };
+    const why = 'The title and the first author agree; the year 2031 is not on the first page';
+    expect(await found(HOLM, { 'a.pdf': pdf })).toEqual(['Not sure', ['a.pdf', why]]);
+  });
+
+  it.each([
+    'pp. 12–20, 2031',
+    '© 2031 Tidewater Press',
+    'Received 2031-01-04',
+    'NTC2031, Harbour Hall',
+    '3/2031',
+  ])('takes the year from “%s”', async (line) => {
+    const pdf = { pages: [[HARBOUR, 'Ada Holm', line]] };
+    expect(await found(HOLM, { 'a.pdf': pdf })).toEqual([shared, ['a.pdf', ALL]]);
+  });
+
+  it('takes no year and no name from a file name that is an id', async () => {
+    const page = { pages: [[HARBOUR, 'We ask how long a tide can wait.']] };
+    const neither =
+      'The title agrees; the first author is neither on the first page nor in the file name; the year 2031 is not on the first page';
+    // `Dade` is a surname and a group of an id; a shorter id has the year among its digits.
+    const dade = HOLM.replace('Holm, Ada', 'Dade, Ada');
+    for (const [bib, name] of [
+      [dade, '0a1b2c3d-dade-2031-8a9b-0c1d2e3f4a5b.pdf'],
+      [dade, '0a1b2c3d-dade-2031-8a9b-0c1d2e3f4a5b (1).pdf'],
+      [HOLM, '64f2031ab7c9d2e5f6a7b8c9.pdf'],
+    ]) {
+      expect(await found(bib!, { [name!]: page }), name).toEqual(['Not sure', [name, neither]]);
+    }
+    for (const name of ['holm2031.pdf', 'Holm_2031_1.pdf']) {
+      expect((await found(HOLM, { [name]: page }))[0], name).toBe(shared);
+    }
+  });
+
+  it('takes a title that begins as a heading does for the title', async () => {
+    const title = 'Abstract Tides and Other Clocks';
+    const pdf = { pages: [[title, 'Ada Holm, 2031', 'Abstract. The clocks were slow.']] };
+    expect(await found(HOLM.replace(HARBOUR, title), { 'a.pdf': pdf })).toEqual([
+      shared,
+      ['a.pdf', ALL],
+    ]);
+  });
+
+  it('is not sure of two PDFs that agree in two folders, whichever comes first', async () => {
+    const [zotero, mendeley] = [folder('refs-zotero'), folder('refs-mendeley')];
+    const own = path.join(paper, 'bib_pdfs');
+    const preprint = { pages: [['May 2031', HARBOUR, 'Ada Holm']] };
+    const printed = { pages: [['Harbour Studies 12 (2031)', HARBOUR, 'Ada Holm']] };
+    const a = await putPdf(zotero, 'K1/Holm - 2031 - Harbour Clocks.pdf', preprint);
+    const b = await putPdf(mendeley, '0a1b.pdf', printed);
+    await putPdf(mendeley, '0a1c.pdf', { pages: [[`On ${HARBOUR}`]] });
+    paperWith(HOLM);
+    setSharedReferenceFolders([zotero, mendeley]);
+    expect(await told('x')).toEqual(['Not sure', [a, b]]);
+    setSharedReferenceFolders([mendeley, zotero]);
+    expect(await told('x')).toEqual(['Not sure', [b, a]]);
+    // The person's own choice, or the paper's own name for it, settles it.
+    expect(await confirmReference(paper, 'x', { pdf: a })).toMatchObject({ pdf: { path: a } });
+    await putPdf(own, 'x.pdf', printed);
+    paper = folder('refs-another-paper');
+    paperWith(HOLM);
+    await putPdf(path.join(paper, 'bib_pdfs'), 'c.pdf', { pages: [['2031', HARBOUR, 'A. Holm']] });
+    expect(await told('x')).toEqual(['Not sure', ['bib_pdfs/c.pdf', b, a]]);
+    fs.renameSync(path.join(paper, 'bib_pdfs/c.pdf'), path.join(paper, 'bib_pdfs/x.pdf'));
+    expect(await told('x')).toEqual(["In this paper's folder", 'bib_pdfs/x.pdf']);
+
+    // A copy in the other folder is the same paper, and what was refused is out of it.
+    fs.rmSync(b);
+    const copy = await putPdf(mendeley, '0a1b.pdf', { ...preprint, made: '2031-05-02' });
+    fs.rmSync(path.join(paper, 'bib_pdfs/x.pdf'));
+    expect(await told('x')).toEqual([shared, copy]);
+  });
+
+  it('quotes from it only while it is still the one: another version may have come since', async () => {
+    const pages = [['2031', HARBOUR, 'Ada Holm'], ['Ferries never wait for anybody.']];
+    await putPdf(library, 'a.pdf', { pages });
+    const second = folder('refs-second-library');
+    paperWith(HOLM);
+    setSharedReferenceFolders([library, second]);
+    const quote = () => checkCitedQuote(paper, { key: 'x', page: 2, words: 'Ferries never wait' });
+    expect((await told('x'))[0]).toBe(shared);
+    expect(await quote()).toContain('page 2 of the PDF');
+    const [first, ...rest] = pages;
+    const b = await putPdf(second, 'b.pdf', { pages: [[...first!, 'A preprint'], ...rest] });
+    await expect(quote()).rejects.toMatchObject({ code: 'PDF_NOT_CONFIRMED' });
+    fs.rmSync(b);
+    expect(await quote()).toContain('page 2 of the PDF');
+  });
+
+  it('is sure once every PDF was read: another can agree as well', async () => {
+    const pages = [['2031', HARBOUR, 'Ada Holm']];
+    await putPdf(library, 'a.pdf', { pages });
+    await putPdf(library, 'b.pdf', { pages: [[LANTERNS, 'Ada Holm']] });
+    paperWith(HOLM);
+    setSharedReferenceFolders([library]);
+    let asked = 0;
+    const early = await lookForReferences(paper, { timeIsUp: () => ++asked > 1 });
+    expect(early).toMatchObject({ finished: false, read: { pdfs: 1, of: 2 } });
+    expect(early.references[0]!.inWords).toBe('Still looking');
+    expect((await told('x'))[0]).toBe(shared);
+  });
+
+  it('is not sure of a PDF the person said it is not, when that is the only one left', async () => {
+    const pages = [['2031', HARBOUR, 'Ada Holm']];
+    await putPdf(library, 'a.pdf', { pages });
+    const b = await putPdf(library, 'b.pdf', { pages: [...pages, ['One page more.']] });
+    paperWith(HOLM);
+    setSharedReferenceFolders([library]);
+    expect((await confirmReference(paper, 'x', { none: true })).inWords).toBe('No PDF found');
+    fs.rmSync(b);
+    expect((await told('x'))[0]).toBe('No PDF found');
+  });
+
+  it('takes a person’s word that the PDF it was sure of is not the paper, and takes it back', async () => {
+    const a = await putPdf(library, 'a.pdf', { pages: [['2031', HARBOUR, 'Ada Holm']] });
+    const pdf = { path: a, name: 'a.pdf' };
+    paperWith(HOLM);
+    setSharedReferenceFolders([library]);
+    expect(await row('x')).toMatchObject({ pdf, signs: { inWords: ALL } });
+    await expect(confirmReference(paper, 'x', { takeBack: true })).rejects.toThrow(/take back/);
+
+    const refused = await confirmReference(paper, 'x', { none: true });
+    expect(refused).toMatchObject({ inWords: 'No PDF found', refused: [pdf] });
+    // At once for whoever reads it, also in a copy of the paper's folder.
+    await expect(readReferencePages(paper, 'x')).rejects.toMatchObject({ code: 'NO_PDF' });
+    expect(await confirmReference(paper, 'x', { takeBack: true })).toMatchObject({ pdf });
+    expect(await row('x')).not.toHaveProperty('refused');
+
+    // The same of one the person had said Yes to.
+    const review = await putPdf(library, 'a.pdf', { pages: [[`On ${HARBOUR}`]] });
+    expect(await confirmReference(paper, 'x', {})).toMatchObject({ foundBy: 'person' });
+    expect(await confirmReference(paper, 'x', { none: true })).toMatchObject({
+      inWords: 'No PDF found',
+      refused: [{ path: review, name: 'a.pdf' }],
+    });
+    expect((await confirmReference(paper, 'x', { takeBack: true })).inWords).toBe('Not sure');
+  });
+
+  it('says what names a PDF, when a No cannot hold against it', async () => {
+    paperWith(HOLM);
+    const pdf = { pages: [['2031', HARBOUR, 'Ada Holm']] };
+    await putPdf(library, 'x.pdf', pdf);
+    setSharedReferenceFolders([library]);
+    await expect(confirmReference(paper, 'x', { none: true })).rejects.toThrow(
+      /named after the citation key/,
+    );
+    // The way to another one: in the paper's folder, under the same name.
+    await putPdf(path.join(paper, 'bib_pdfs'), 'x.pdf', { pages: [['The right words of it']] });
+    expect(await told('x')).toEqual(["In this paper's folder", 'bib_pdfs/x.pdf']);
+  });
+
+  it('believes the person who names a PDF themselves after they said it is not the paper', async () => {
+    const pdf = { pages: [['2031', HARBOUR, 'Ada Holm']], doi: '10.5555/harbour.1' };
+    const named: Array<[bib: string, name: string]> = [
+      [HOLM, 'x.pdf'],
+      [HOLM.replace(/\n}\n$/, '\n  file = {/elsewhere/K1/a.pdf},\n}\n'), 'K1/a.pdf'],
+      [HOLM.replace(/\n}\n$/, '\n  doi = {10.5555/harbour.1},\n}\n'), 'b.pdf'],
+    ];
+    for (const [bib, name] of named) {
+      paper = folder('refs-refused-paper');
+      const shelf = folder('refs-refused');
+      await putPdf(shelf, 'a.pdf', { ...pdf, pages: [[`On ${HARBOUR}`, 'Ada Holm, 2031']] });
+      paperWith(HOLM);
+      setSharedReferenceFolders([shelf]);
+      expect((await confirmReference(paper, 'x', { none: true })).inWords).toBe('No PDF found');
+      const file = path.join(paper, 'bib_pdfs', name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.renameSync(path.join(shelf, 'a.pdf'), file);
+      fs.writeFileSync(path.join(paper, 'refs.bib'), bib);
+      expect(await told('x'), name).toEqual(["In this paper's folder", `bib_pdfs/${name}`]);
+    }
+  });
+
+  it('is only such a one: a DOI the entry gives has to agree, and what is missing is said', async () => {
+    const bib = x(
+      '  author = {Holm, Ada},\n  year = {2031},\n  doi = {10.5555/harbour.1},\n  eprint = {2131.00417},\n  archivePrefix = {arXiv},\n',
+    );
+    const pages = [['2031', HARBOUR, 'Ada Holm']];
+    expect(await found(bib, { 'a.pdf': { pages } })).toEqual([
+      'Not sure',
+      ['a.pdf', `${ALL}; the DOI 10.5555/harbour.1 is not on the first page`],
+    ]);
+    expect(await found(bib, { 'a.pdf': { pages, doi: '10.5555/tides.2' } })).toEqual([
+      'Not sure',
+      ['a.pdf', `${ALL}; the PDF gives another DOI as its own`],
+    ]);
+    const cites = [['2031', `On ${HARBOUR}`, 'Ada Holm', 'doi:10.5555/harbour.1']];
+    expect(await found(bib, { 'a.pdf': { pages: cites } })).toEqual([
+      'Not sure',
+      [
+        'a.pdf',
+        'The first author and the year agree; the title is on the first page only among other words; the DOI 10.5555/harbour.1 is on the first page, maybe as that of another paper',
+      ],
+    ]);
+  });
+
+  it('says that a first page cannot be read, where only the file’s name speaks for it', async () => {
+    const bib = x(
+      '  author = {Holm, Ada},\n  year = {2031},\n  file = {/elsewhere/K1/Holm - 2031.pdf},\n',
+    );
+    expect(await found(bib, { 'Holm - 2031.pdf': { scannedPages: 1 } })).toEqual([
+      'Not sure',
+      ['Holm - 2031.pdf', 'The first author and the year agree; the first page cannot be read'],
+    ]);
+  });
+
+  it('knows a surname however LaTeX, a PDF or a Mac’s file name writes it', async () => {
+    const names = [
+      ["Garc{\\'\\i}a M{\\'a}rquez, Ana", 'Ana García Márquez1,2'],
+      ['Bo {\\O}rsted', 'BO ØRSTED'],
+      ['Kova{\\v{c}}, Bo', 'A. Rivers and B. Kovac'],
+      ['{\\v{S}}imek, Bo', 'Bo Šimek'],
+      ['{van der Holm}, Ada', 'Ada van der', 'Holm'],
+      ["O'Hara-Str{\\o}m, Ada", 'Ada O’Hara-Strøm'],
+    ];
+    for (const [name, ...lines] of names) {
+      const bib = x(`  author = {${name} and Rivers, Bo},\n  year = {2031},\n`);
+      const pdf = { pages: [['2031', HARBOUR, ...lines]] };
+      expect(await found(bib, { 'a.pdf': pdf }), name).toEqual([shared, ['a.pdf', ALL]]);
+    }
+    const file = `${'Šimek'.normalize('NFD')} - 2031 - Harbour.pdf`;
+    const bib = x('  author = {{\\v{S}}imek, Bo},\n  year = {2031},\n');
+    expect((await found(bib, { [file]: { pages: [[HARBOUR]] } }))[0]).toBe(shared);
+  });
+
+  it('is sure of a paper as LaTeX sets it, from an entry as biblatex has it', async () => {
+    const dir = folder('refs-tex-signs');
+    fs.writeFileSync(
+      path.join(dir, 'a.tex'),
+      `\\documentclass{article}\n\\title{${HARBOUR}}\n\\author{Ana Garc\\'{\\i}a\\thanks{Harbour Office}\\and Bo M\\"uller}\n\\date{May 2031}\n\\begin{document}\n\\maketitle\nThe tides wait.\n\\end{document}\n`,
+    );
+    const run = spawnSync('pdflatex', ['-interaction=nonstopmode', 'a.tex'], { cwd: dir });
+    expect(run.status).toBe(0);
+    setSharedReferenceFolders([dir]);
+    for (const author of ["Garc{\\'i}a, Ana", 'M{\\"u}ller, Bo']) {
+      paper = folder('refs-tex-paper');
+      paperWith(x(`  author = {${author}},\n  date = {2031-05-12},\n`));
+      expect((await row('x')).signs?.inWords, author).toBe(ALL);
+    }
+  });
+});
+
+describe('one paper downloaded more than once', () => {
+  const HARBOUR_DOI = 'https://doi.org/10.5555/harbour.1';
+  const harbour = { pages: [[HARBOUR, 'Ada Holm', HARBOUR_DOI], ['The clocks were slow.']] };
+  /** Puts a PDF in the folder as Mendeley names them, some bytes longer, with the time it came. */
+  const download = async (
+    name: string,
+    day: number,
+    pdf: InventedPdf = harbour,
+    into = library,
+  ) => {
+    const file = await putPdf(into, `${name}.pdf`, pdf);
+    fs.appendFileSync(file, `\n%${'x'.repeat(day)}\n`);
+    const came = new Date(Date.UTC(2031, 0, day));
+    fs.utimesSync(file, came, came);
+    return file;
+  };
+
+  it('is one PDF: the newest, of equally new ones the first by name', async () => {
+    paperWith(
+      [
+        entry('sure', HARBOUR, '  doi = {10.5555/harbour.1},\n'),
+        entry('unsure', HARBOUR),
+        entry('two', LANTERNS),
+      ].join('\n'),
+    );
+    const old = await download('91b2-77aa', 4);
+    const newest = await download('c04d-1f3e', 9);
+    await download('02ff-5c6b', 7);
+    // Another version is another PDF: more pages, or other words on the first.
+    const version = await download('55d1-0b2c', 2, { pages: [[LANTERNS], ['One page more.']] });
+    const accepted = await download('66e2-1c3d', 3, { pages: [[LANTERNS, 'Accepted version']] });
+    const printed = await download('77f3-2d4e', 3, { pages: [[LANTERNS]] });
+    setSharedReferenceFolders([library]);
+    expect(await told('sure')).toEqual(['In the shared folder', newest]);
+    expect(await told('unsure')).toEqual(['Not sure', [newest]]);
+    expect(await told('two')).toEqual(['Not sure', [version, accepted, printed]]);
+
+    fs.utimesSync(old, new Date(), fs.statSync(newest).mtime);
+    expect(await told('sure')).toEqual(['In the shared folder', old]);
+  });
+
+  it('is asked about once, whatever becomes of the copy that was shown', async () => {
+    paperWith([entry('yes', HARBOUR), entry('no', LANTERNS)].join('\n'));
+    const lanterns = { pages: [[LANTERNS, 'a review of it']] };
+    const other = folder('refs-second-library');
+    const copy = await download('0a1b', 4);
+    const shown = await download('2c3d', 9);
+    await download('4e5f', 4, lanterns);
+    const refused = await download('6a7b', 9, lanterns);
+    await download('8c9d', 5, lanterns, other);
+    setSharedReferenceFolders([library, other]);
+    expect(await confirmReference(paper, 'yes', {})).toMatchObject({ pdf: { path: shown } });
+    expect((await confirmReference(paper, 'no', { none: true })).inWords).toBe('No PDF found');
+    fs.rmSync(shown);
+    fs.rmSync(refused);
+    expect(await told('yes')).toEqual(['In the shared folder', copy]);
+    expect((await told('no'))[0]).toBe('No PDF found');
+    // Another PDF in its place was never refused.
+    const later = await download('6a7b', 11, { pages: [[LANTERNS, 'Ada Holm']] });
+    expect(await told('no')).toEqual(['Not sure', [later]]);
+  });
+
+  it('is known by its bytes where nothing in it can be read', async () => {
+    paperWith([entry('scan', HARBOUR), entry('scans', LANTERNS)].join('\n'));
+    const scan = await putPdf(library, 'A/scan.pdf', { scannedPages: 2 });
+    fs.mkdirSync(path.join(library, 'B'));
+    fs.copyFileSync(scan, path.join(library, 'B/scan.pdf'));
+    const scans = [
+      await putPdf(library, 'A/scans.pdf', { scannedPages: 1 }),
+      await putPdf(library, 'B/scans.pdf', { scannedPages: 1, doi: '10.5555/other.1' }),
+    ];
+    setSharedReferenceFolders([library]);
+    expect((await told('scan'))[0]).toBe('PDF without readable text');
+    expect(await told('scans')).toEqual(['Not sure', scans]);
   });
 });
 

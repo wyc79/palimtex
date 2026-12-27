@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import { beside, press, select } from './suggesting-host.js';
+
+      // ⌘B, ⌘I and ⌘U in Suggesting, in the paragraph of an agent's suggestion (KF D143). Real keys.
+      // Invented content only.
+      await wait(300);
+      const LIST =
+        '\\begin{itemize}\n  \\item One small cup\n  \\item Two large pots\n  \\item Three lids\n\\end{itemize}';
+      const PAPER = `The first layout cut the wait in half.\n\nEach station was timed over one week.\n\n${LIST}\n`;
+      for (const [n, key, command, name] of [
+        ['v10', 'b', 'textbf', 'bold'],
+        ['v11', 'i', 'emph', 'italic'],
+        ['v12', 'u', 'underline', 'underlined'],
+      ])
+        scenario(
+          `KF-D143 ${n}: a word made ${name} in the paragraph of an agent’s suggestion is a suggestion of one’s own`,
+          () =>
+            beside(
+              `d143-${n}.tex`,
+              PAPER,
+              async () => {
+                await select('half');
+                await press(key);
+                await select('first');
+                await press(key);
+              },
+              [`half>\\${command}{half}`, `first>\\${command}{first}`],
+              2,
+            ),
+        );
+
+      finish();
+    </script>
+  </body>
+</html>

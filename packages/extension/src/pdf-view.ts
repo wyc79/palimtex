@@ -64,6 +64,7 @@ import {
   selectCommentsForPdf,
   setPdfBuildPinned,
   validateAnchoredReplacement,
+  withDollarSigns,
   sha256,
   renderPdfAsync,
   listDailyTextVersions,
@@ -665,7 +666,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private async pinsAndModes(
     entry: ManagedPdfPanel,
     knownState: ProjectedState | undefined,
-    opts: { recordOlderComments: boolean },
+    /** `leavesPdfs`: no PDF is opened to find where a picture in it is now. */
+    opts: { recordOlderComments: boolean; leavesPdfs?: boolean },
   ): Promise<{
     overlays: PdfOverlayPin[];
     modes: ReturnType<PalimtexPdfViewManager['modeAvailability']>;
@@ -703,8 +705,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       lit: this.litIn(entry),
       cache: this.overlayCache,
       sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
-      pdfBytes: (file) => this.bytesOf(entry.projectRoot, file),
-      pictures: this.picturesOnPages,
+      pdfBytes: (file) =>
+        opts.leavesPdfs ? Promise.resolve(undefined) : this.bytesOf(entry.projectRoot, file),
+      // What was not looked for is not remembered as not there.
+      pictures: opts.leavesPdfs ? new Map(this.picturesOnPages) : this.picturesOnPages,
       ...(proposed ? { proposed } : {}),
       synctexTimeoutMs: PIN_SYNCTEX_TIMEOUT_MS,
       stalledBuilds: new Set(this.stalledSynctex.keys()),
@@ -798,10 +802,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private async buildStateUpdatePayload(
     entry: ManagedPdfPanel,
     state?: ProjectedState,
+    leavesPdfs = false,
   ): Promise<PdfHostToWebviewMessage> {
     if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.stateUpdate');
     const { overlays, modes } = await this.pinsAndModes(entry, state, {
       recordOlderComments: false,
+      leavesPdfs,
     });
     return {
       type: 'pdf.stateUpdate',
@@ -1418,13 +1424,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private async readVersionStatus(
     entry: ManagedPdfPanel,
     checkpoints: readonly CheckpointSummary[],
+    leavesPdf = false,
   ): Promise<PdfVersionStatus | undefined> {
     const buildId = entry.buildId;
     if (!buildId) return undefined;
     try {
       const status = await projectFiles(entry.projectRoot).run((readFile) =>
         timeStep('PDF View version state', () =>
-          getPdfBuildStatus(entry.projectRoot, buildId, { readFile }),
+          getPdfBuildStatus(entry.projectRoot, buildId, { readFile, leavesPdf }),
         ),
       );
       // Known to match its files only when worked out with the suggestions it was built from.
@@ -1454,7 +1461,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     return this.post(entry, () => this.buildVersionState(entry));
   }
 
-  private async buildVersionState(entry: ManagedPdfPanel): Promise<PdfHostToWebviewMessage> {
+  private async buildVersionState(
+    entry: ManagedPdfPanel,
+    leavesPdf = false,
+  ): Promise<PdfHostToWebviewMessage> {
     const disabled: PdfHostToWebviewMessage = {
       type: 'pdf.versionState',
       enabled: false,
@@ -1468,7 +1478,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (!selection) {
       // A PDF opened from the Explorer has no History, but the build it shows has a status:
       // Make Original… on its Proposed PDF needs it, and follows suggestions made meanwhile.
-      const status = await this.readVersionStatus(entry, checkpoints);
+      const status = await this.readVersionStatus(entry, checkpoints, leavesPdf);
       if (!status) return disabled;
       const message: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }> = {
         ...disabled,
@@ -1487,7 +1497,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     } catch {
       return disabled;
     }
-    const status = await this.readVersionStatus(entry, checkpoints);
+    const status = await this.readVersionStatus(entry, checkpoints, leavesPdf);
     const rootTex = this.streamRootTex(entry);
     const textVersions = rootTex
       ? listDailyTextVersions(entry.projectRoot, rootTex).map(({ date, snapshotId }) => ({
@@ -2152,7 +2162,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               expectedSourceSnapshotId: msg.sourceSnapshotId,
               range: { from: msg.from, to: msg.to },
               expectedOriginal: msg.expectedOriginal,
-              replacement: msg.replacement,
+              replacement: withDollarSigns(msg.replacement, msg.expectedOriginal),
             });
             if (!checked.op) {
               throw new Error(
@@ -2867,7 +2877,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
    * matches them); the Redline copies and leaving an obsolete Redline only for suggestions.
    */
   async applyUpdate(update: ProjectUpdate): Promise<void> {
-    const { projectRoot, state, changes, full } = update;
+    const { projectRoot, state, changes, full, look } = update;
+    if (look) return this.applyLook(update);
     if ((full || changes.revisions) && hasProjectConfig(projectRoot)) {
       try {
         // A document's Proposed and Redline copies go once none of its suggestions is pending.
@@ -2902,6 +2913,25 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       this.scheduleProposedAutoRefresh(projectRoot, update.events);
       this.noteAgentChanges(projectRoot, update.events);
     }
+    await Promise.all(work);
+  }
+
+  /**
+   * What a look at the files found (KF D130): the pins first, then History and whether the PDF
+   * shows the text as it is now. No PDF is opened, built or cleared away for it.
+   */
+  private async applyLook({ projectRoot, state, look, resyncDocs }: ProjectUpdate): Promise<void> {
+    const entries = [...this.projectPanels.values(), ...this.customPanels].filter(
+      (entry) => entry.projectRoot === projectRoot,
+    );
+    const work = entries.flatMap((entry) => [
+      ...(look === 'history' || resyncDocs
+        ? [this.post(entry, () => this.buildStateUpdatePayload(entry, state, true))]
+        : []),
+      ...(look === 'texts' && !entry.readerMode
+        ? [this.post(entry, () => this.buildVersionState(entry, true))]
+        : []),
+    ]);
     await Promise.all(work);
   }
 

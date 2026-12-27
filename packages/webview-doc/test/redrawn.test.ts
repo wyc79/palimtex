@@ -1,15 +1,31 @@
 import * as fc from 'fast-check';
-import { AllSelection, type Command, EditorState, TextSelection } from 'prosemirror-state';
+import { wrapIn } from 'prosemirror-commands';
+import {
+  AllSelection,
+  type Command,
+  EditorState,
+  NodeSelection,
+  TextSelection,
+} from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
-import { EditHistory, applyTextChanges, partition } from '@palimtex/core/browser';
+import { EditHistory, applyTextChanges, partition, textChanges } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
   palimtexSchema,
   projectLatexToDoc,
   safeBackspace,
-  safeEnterCommand,
+  safeDelete,
 } from '@palimtex/webview-doc';
-import { changesMade, drawnAnew, endOfChanges, placesAfter, textOfPage } from '../src/redrawn.js';
+import { editAfterCard, enterInEditing, roomForWord } from '../src/editing.js';
+import {
+  changesMade,
+  drawnAnew,
+  endOfChanges,
+  hadLoneDollar,
+  othersText,
+  selectionAfter,
+  textOfPage,
+} from '../src/redrawn.js';
 
 /** Document View in Editing without a browser: keys, and the text drawn anew when it comes back. */
 class Page {
@@ -45,32 +61,65 @@ class Page {
     return command(this.state, (tr) => (this.state = this.state.apply(tr)));
   }
   type(words: string): this {
-    this.state = this.state.apply(this.state.tr.insertText(words));
+    const typed = ({ tr }: EditorState) => tr.insertText(words);
+    this.state = this.state.apply(editAfterCard(this.state, typed) ?? typed(this.state));
+    return this;
+  }
+  /** A word from an input method: the browser writes it where there is room for it. */
+  compose(word: string): this {
+    const room = roomForWord(this.state);
+    if (room) this.state = this.state.apply(room);
+    this.state = this.state.apply(this.state.tr.insertText(word));
+    return this;
+  }
+  /** The next card after the cursor chosen, as the arrow keys do. */
+  down(): this {
+    const { doc, tr, selection } = this.state;
+    let next: number | undefined;
+    doc.forEach((node, pos) => {
+      if (node.isAtom && pos >= selection.to) next ??= pos;
+    });
+    if (next !== undefined)
+      this.state = this.state.apply(tr.setSelection(NodeSelection.create(doc, next)));
     return this;
   }
   enter(): this {
-    this.run(safeEnterCommand);
+    this.run(enterInEditing);
     return this;
   }
   backspace(): this {
     const { $from, from, empty } = this.state.selection;
     if (empty && $from.parentOffset > 0 && $from.nodeBefore?.isText)
       this.state = this.state.apply(this.state.tr.delete(from - 1, from));
-    else this.run(safeBackspace);
+    else this.takeOut(safeBackspace);
     return this;
+  }
+  delete(): this {
+    const { $from, from, empty } = this.state.selection;
+    if (empty && $from.nodeAfter?.isText)
+      this.state = this.state.apply(this.state.tr.delete(from, from + 1));
+    else this.takeOut(safeDelete);
+    return this;
+  }
+  get isFigureChosen(): boolean {
+    const { doc, selection } = this.state;
+    const next = doc.nodeAt(selection.to);
+    return selection instanceof NodeSelection && next?.type.name === 'caption_block';
+  }
+  /** A figure's caption is gone from the page once the text without the figure is back. */
+  private takeOut(command: Command): void {
+    const isFigure = this.isFigureChosen;
+    this.run(command);
+    if (isFigure) this.drawn();
   }
   /** The text is back from the host, or is `text`, changed by others or by `made` here. */
   drawn(text = this.text, made?: Parameters<typeof drawnAnew>[2]): this {
     const { doc, selection } = this.state;
     const next = drawnAnew({ proj: this.proj, doc, cursor: selection.head }, text, made);
+    const now = selectionAfter(this.state, next.proj.doc, next.cursor);
     this.proj = next.proj;
-    const placeOf = placesAfter(doc, next.proj.doc);
-    const [anchor, head] = [selection.anchor, selection.head].map((at) =>
-      next.proj.doc.resolve(next.cursor ?? placeOf(at)),
-    );
     this.state = EditorState.create({ schema: palimtexSchema, doc: next.proj.doc });
-    const now = TextSelection.between(anchor!, head!);
-    this.state = this.state.apply(this.state.tr.setSelection(now));
+    if (now) this.state = this.state.apply(this.state.tr.setSelection(now));
     return this;
   }
 }
@@ -141,6 +190,20 @@ describe('KF-D137: what a person writes stays where it is when the text is drawn
     expect(page.type('New.').drawn().text).toBe('One.\n\nNew.\n\nThree.\n');
   });
 
+  it('a paragraph taken into the list above it, and out again: nothing after it is written twice', () => {
+    const list = '\\begin{itemize}\n  \\item Lids.\n\\end{itemize}\n';
+    const rest =
+      '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}\n\nFour cups.\n';
+    // The note between them goes first, and so do the words, and then the paragraph.
+    const page = new Page(`${list}\n% A note.\n\nTwo.\n\n${rest}`).at('Lids.').down().backspace();
+    page.at('Two.');
+    for (let i = 0; i < 'Two.'.length + 1; i++) page.backspace();
+    const inList = list.replace('\\end', '  \\item \n\\end');
+    expect(page.drawn().text).toBe(`${inList}\n${rest}`);
+    page.enter().type('New.').drawn();
+    expect(page.text.replace(/\n+/g, '\n')).toBe(`${list}New.\n${rest}`.replace(/\n+/g, '\n'));
+  });
+
   it('LaTeX half written stays text while the cursor is in it, and is code once it is not', () => {
     for (const typed of [' 5% of', ' {a', ' a}', ' \\begin{center}'])
       for (const text of [TEXT, '\\begin{itemize}\n  \\item One sang.\n\\end{itemize}\n\nTwo.\n']) {
@@ -206,9 +269,14 @@ describe('KF-D137: what is written right after a figure or a table', () => {
 });
 
 /** The keys a person presses, and between which the text comes back. */
-type Key = 'enter' | 'back' | string;
-const press = (page: Page, key: Key) =>
-  key === 'enter' ? page.enter() : key === 'back' ? page.backspace() : page.type(key);
+type Key = 'enter' | 'back' | 'del' | 'down' | '\u4e66' | string;
+const press = (page: Page, key: Key) => {
+  if (key === 'enter') return page.enter();
+  if (key === 'back') return page.backspace();
+  if (key === 'del') return page.delete();
+  if (key === 'down') return page.down();
+  return key === '\u4e66' ? page.compose(key) : page.type(key);
+};
 const keysOf = (...keys: Key[]) =>
   fc.array(
     fc.oneof(
@@ -254,24 +322,30 @@ const PAPER = [
   '',
 ].join('\n');
 
-describe('KF-D137: a pause between keys changes nothing', () => {
-  const spotsIn = (papers: readonly string[]) =>
-    papers.map((paper) => {
-      const { doc } = new Page(paper).state;
-      const places: number[] = [];
-      doc.descendants((node, pos) => {
-        if (!node.isTextblock) return;
-        for (let at = 0; at <= node.content.size; at++) places.push(pos + 1 + at);
-      });
-      return { paper, places };
+/** A paper, and the places the cursor can be in on its page. */
+const spotsIn = (papers: readonly string[]) =>
+  papers.map((paper) => {
+    const { doc } = new Page(paper).state;
+    const places: number[] = [];
+    doc.descendants((node, pos) => {
+      if (!node.isTextblock) return;
+      for (let at = 0; at <= node.content.size; at++) places.push(pos + 1 + at);
     });
+    return { paper, places };
+  });
+
+describe('KF-D137: a pause between keys changes nothing', () => {
   const papers = [PAPER, PAPER.replace(/\n/g, '\r\n'), TEXT, 'Alone.', ''];
   // A `%` typed where a line of the file starts makes a note of that line: not tried here.
   const inOneLine = papers.map((paper) => paper.replace(/of\r?\none/, 'of one'));
 
   // Backspace right under what became LaTeX code does nothing: the two are tried apart.
   it.each([
-    ['Enter and Backspace', papers, keysOf('enter', 'enter', 'back', 'back')],
+    [
+      'Enter and Backspace',
+      papers,
+      keysOf('enter', 'enter', 'back', 'back', 'del', 'down', '\u4e66'),
+    ],
     ['Enter and LaTeX half written', inOneLine, keysOf('enter', 'enter', '%', '{')],
   ])('for any letters, %s at any place, the file has the same words', (_which, tried, keysArb) => {
     fc.assert(
@@ -284,10 +358,264 @@ describe('KF-D137: a pause between keys changes nothing', () => {
           const quick = new Page(paper).cursor(at);
           const slow = new Page(paper).cursor(at);
           for (const key of keys) {
+            // The text is back in between then, also on the quick page.
+            if (quick.isFigureChosen && (key === 'back' || key === 'del')) break;
             press(quick, key);
             press(slow, key).drawn();
           }
           expect(blocksOf(slow.text), JSON.stringify(keys)).toEqual(blocksOf(quick.text));
+        },
+      ),
+      { numRuns: 1500 },
+    );
+  });
+});
+
+describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen when drawn anew', () => {
+  const UNITS = [
+    '$t = 4$',
+    '\\cite{amber2020kettle}',
+    '\\ref{sec:boiling}',
+    '\\label{par:one}',
+    '\\LaTeX{}',
+    '\\footnote{Twice.}',
+    '~',
+    '\\&',
+  ];
+  const KEYS = ['backspace', 'delete'] as const;
+  const CARDS = [
+    '\\begin{equation}\n  t = 4\n\\end{equation}',
+    '\\begin{figure}\n  \\includegraphics{kettle}\n\\end{figure}',
+    '% Counted twice.',
+  ];
+  const TWICE = 'One pot \ue000 sang.\n\nTwo cups.\n';
+  /** The page of `paper` with the unit in it, once `key` right beside the unit chose it. */
+  const chosen = (unit: string, key: (typeof KEYS)[number], paper = TWICE) => {
+    const [before, after] = paper.split('\ue000');
+    const page = new Page(paper.replace('\ue000', () => unit));
+    const isDelete = key === 'delete';
+    page.at(isDelete ? before!.slice(-4) : after!.slice(0, 4), isDelete)[key]();
+    expect(page.state.selection).toBeInstanceOf(NodeSelection);
+    return page;
+  };
+
+  it('Backspace after a formula, a pause, then Enter: the formula stays', () => {
+    const page = new Page(PAPER).at(', see', false).backspace().drawn().enter().drawn();
+    expect(page.text).toBe(PAPER.replace('by $t', 'by \n\n$t'));
+  });
+
+  it.each(UNITS)('%s stays when Enter follows, and what is typed next is before it', (unit) => {
+    for (const key of KEYS)
+      for (const isSlow of [false, true])
+        for (const [paper, now] of [
+          [TWICE, 'One pot \n\nNow \ue000 sang.\n\nTwo cups.\n'],
+          [
+            '\\begin{itemize}\n  \\item One pot \ue000 sang.\n\\end{itemize}\n',
+            '\\begin{itemize}\n  \\item One pot \n  \\item Now \ue000 sang.\n\\end{itemize}\n',
+          ],
+        ]) {
+          const page = chosen(unit, key, paper);
+          if (isSlow) page.drawn().drawn();
+          page.enter();
+          if (isSlow) page.drawn();
+          expect(page.type('Now ').text).toBe(now!.replace('\ue000', () => unit));
+        }
+  });
+
+  it.each(UNITS)('%s goes with the same key again, and gives way to a letter', (unit) => {
+    for (const key of KEYS) {
+      expect(chosen(unit, key).drawn()[key]().text).toBe('One pot  sang.\n\nTwo cups.\n');
+      expect(chosen(unit, key).drawn().type('x').text).toBe('One pot x sang.\n\nTwo cups.\n');
+    }
+  });
+
+  it.each(CARDS)('%s chosen on its own stays chosen, and goes with Backspace', (card) => {
+    const page = new Page(`One pot.\n\n${card}\n\nTwo cups.\n`);
+    const at = page.state.doc.child(0).nodeSize;
+    const { tr, doc } = page.state;
+    page.state = page.state.apply(tr.setSelection(NodeSelection.create(doc, at)));
+    page.drawn().drawn(`A line more.\n\n${page.text}`);
+    expect(page.backspace().text.replace(/\n+/g, '\n')).toBe('A line more.\nOne pot.\nTwo cups.\n');
+  });
+
+  it.each(CARDS)('what is typed or composed on %s is a paragraph after it', (card) => {
+    const text = `One pot.\n\n${card}\n\nTwo cups.\n`;
+    for (const key of ['x', '\u4e66']) {
+      const on = () => press(new Page(text).cursor(1).down(), key);
+      expect(on().text).toBe(`One pot.\n\n${card}\n\n${key}\n\nTwo cups.\n`);
+      expect(on().drawn().type('y').text).toBe(on().type('y').text);
+    }
+  });
+
+  it('typed on the end of the document, it is a paragraph before that', () => {
+    const paper = (last: string) =>
+      `\\documentclass{article}\n\\begin{document}\nOne pot.${last}\n\\end{document}\n`;
+    for (const key of ['x', '\u4e66', 'enter']) {
+      const page = press(new Page(paper('')).at('One pot.').down(), key);
+      if (key === 'enter') press(page.drawn(), 'x');
+      expect(page.text.replace(/\n+(?=\\end)/, '\n')).toBe(
+        paper(`\n\n${key === 'enter' ? 'x' : key}`),
+      );
+    }
+  });
+
+  it('Enter on a figure puts the new paragraph after its caption, and not between the two', () => {
+    const figure = CARDS[1]!.replace('\n\\end', '\n  \\caption{A kettle.}\n\\end');
+    const page = new Page(`One pot.\n\n${figure}\n\nTwo cups.\n`).cursor(1).down().enter();
+    expect(page.blocks).toEqual(['One pot.', '', 'A kettle.', '', 'Two cups.']);
+    expect(page.type('x').drawn().blocks).toEqual(['One pot.', '', 'A kettle.', 'x', 'Two cups.']);
+  });
+
+  it('typed on a card, and the last card after it taken out before the text is back', () => {
+    const card = CARDS[0]!;
+    const page = new Page(`One pot.\n\n${card}\n% A note.\n`).cursor(1).down().type('x').down();
+    expect(page.backspace().text.trimEnd()).toBe(`One pot.\n\n${card}\n\nx`);
+  });
+
+  it('what others make of it is not chosen in its place, and what they put beside it neither', () => {
+    const after = (made: string) => {
+      const page = chosen('$t = 4$', 'backspace').drawn(TWICE.replace('\ue000', () => made));
+      return page.enter().type('Q').text;
+    };
+    expect(after('')).toBe('One pot Q sang.\n\nTwo cups.\n'.replace('Q', '\n\nQ'));
+    expect(after('$t = 5$')).toBe('One pot $t = 5$\n\nQ sang.\n\nTwo cups.\n');
+    expect(after('now $t = 4$')).toBe('One pot now \n\nQ$t = 4$ sang.\n\nTwo cups.\n');
+    expect(after('$t = 4$ now')).toBe('One pot \n\nQ$t = 4$ now sang.\n\nTwo cups.\n');
+    expect(after('words')).toBe('One pot words\n\nQ sang.\n\nTwo cups.\n');
+  });
+
+  it('another formula written the same is not chosen in its place', () => {
+    const choose = (paper: string, before: string) => {
+      const page = new Page(paper).at(before).delete();
+      expect(page.state.selection).toBeInstanceOf(NodeSelection);
+      return page;
+    };
+    const [one, two] = ['A pot $x$ and $x$ sang.', 'Two cups $x$ cooled.'];
+    const paper = `${one}\n\n${two}\n`;
+    // A co-author moves the other paragraph above it: it is the one chosen still.
+    const moved = choose(paper, ' and ').drawn(`${two}\n\n${one}\n`);
+    expect(moved.backspace().text).toBe(`${two}\n\nA pot $x$ and  sang.\n`);
+    for (const now of [
+      // They change its paragraph too, take it out, or have one more paragraph like it.
+      `${two}\n\nA pot $x$ and then $x$ sang.\n`,
+      `A pot and $x$ sang.\n\n${two}\n`,
+      `${two}\n`,
+      `${one}\n\n${two}\n\n${one}\n`,
+    ]) {
+      const page = choose(paper, ' and ').drawn(now);
+      expect([now, page.state.selection.empty]).toEqual([now, true]);
+      expect(page.enter().text.match(/\$x\$/g)).toEqual(now.match(/\$x\$/g));
+    }
+    // A save changes nothing, also between two paragraphs that are the same.
+    const twice = `${one}\n\n${one}\n`;
+    const saved = choose(twice, ' and ').drawn().backspace();
+    expect(saved.text).toBe(`A pot $x$ and  sang.\n\n${one}\n`);
+  });
+
+  it('whatever others do with the same formula all over the paper, that one is chosen or none', () => {
+    const changeArb = fc.record({
+      what: fc.constantFrom('move', 'take out', 'twice', 'word', 'formula'),
+      where: fc.nat(),
+      to: fc.nat(),
+    });
+    let kept = 0;
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 1, max: 3 }), { minLength: 1, maxLength: 5 }),
+        fc.nat(),
+        fc.array(changeArb, { maxLength: 3 }),
+        (sizes, spot, changes) => {
+          // Each formula right after a word of its own, by which it is known.
+          let count = 0;
+          const paper = sizes.map((size) =>
+            Array.from({ length: size }, () => `cup${(count += 1)}. $x$ `).concat('sang.'),
+          );
+          const written = () => `${paper.map((parts) => parts.join('')).join('\n\n')}\n`;
+          const word = `cup${(spot % count) + 1}. `;
+          const page = new Page(written()).at(word).delete();
+          for (const [n, { what, where, to }] of changes.entries()) {
+            const at = where % paper.length;
+            const parts = paper[at]!;
+            if (what === 'take out') paper.splice(at, paper.length > 1 ? 1 : 0);
+            else if (what === 'move') paper.splice(to % paper.length, 0, ...paper.splice(at, 1));
+            else if (what === 'twice') paper.splice(to % paper.length, 0, [...parts]);
+            else {
+              const part = what === 'word' ? `new${n} ` : `new${n}. $x$ `;
+              parts.splice(to % parts.length, to % 2, part);
+            }
+          }
+          page.drawn(written());
+          const { selection } = page.state;
+          // Alone in the paper before and after, it is the same one whatever its paragraph says.
+          const isAlone =
+            count === 1 && paper.flat().filter((part) => part.includes('$')).length === 1;
+          if (selection instanceof NodeSelection) {
+            kept += 1;
+            if (!isAlone) expect(selection.$from.nodeBefore!.text!.endsWith(word)).toBe(true);
+          } else expect(selection.empty).toBe(true);
+        },
+      ),
+      { numRuns: 1500 },
+    );
+    expect(kept).toBeGreaterThan(300);
+  });
+
+  it('no key takes a unit that is not chosen, whatever the pauses', () => {
+    const paper = [
+      '\\section{Boiling $t = 1$ on}',
+      'By $t = 2$~\\cite{amber2020kettle}, see~\\ref{sec:on}\\footnote{Twice.} \\& on.',
+      '',
+      '\\label{par:one}$t = 3$',
+      '',
+      '\\begin{itemize}',
+      '  \\item Lids \\emph{by $t = 5$} on',
+      '  \\item \\LaTeX{} pans~\\cite{amber2020kettle}',
+      '\\end{itemize}',
+      '\\begin{equation}',
+      '  t = 6',
+      '\\end{equation}',
+      '\\LaTeX{}',
+      '\\begin{figure}',
+      '  \\includegraphics{kettle}',
+      '  \\caption{A $t = 7$ kettle.}',
+      '\\end{figure}',
+      '% A note on $t = 8$.',
+      '',
+    ].join('\n');
+    const unitsIn = (text: string): string[] =>
+      text.match(/\$[^$]*\$|\\(?:cite|ref|label|footnote|LaTeX)\{.*?\}|~|\\&|t = 6/g) ?? [];
+    const [{ places }] = spotsIn([paper]) as [ReturnType<typeof spotsIn>[number]];
+    /** A key in the place of a unit takes it; a card only goes with Backspace and Delete. */
+    const takenBy = (key: Key, { doc, selection }: EditorState): string[] => {
+      if (!(selection instanceof NodeSelection) || key === 'enter' || key === 'down') return [];
+      const { node, to } = selection;
+      if (node.isInline) return [String(node.attrs.raw)];
+      if (key !== 'back' && key !== 'del') return [];
+      const caption = doc.nodeAt(to);
+      if (caption?.type.name !== 'caption_block') return unitsIn(String(node.attrs.rawLatex));
+      return caption.children.flatMap(({ attrs }) => (attrs.raw ? [String(attrs.raw)] : []));
+    };
+    fc.assert(
+      fc.property(
+        fc.nat(),
+        fc.array(
+          fc.tuple(
+            fc.constantFrom('a', 'b ', 'enter', 'back', 'del', 'down', '\u4e66'),
+            fc.boolean(),
+          ),
+          { minLength: 1, maxLength: 14 },
+        ),
+        (spot, keys) => {
+          const page = new Page(paper).cursor(places[spot % places.length]!);
+          let units = unitsIn(paper);
+          for (const [key, isSlow] of keys) {
+            for (const unit of takenBy(key, page.state)) units.splice(units.indexOf(unit), 1);
+            press(page, key);
+            if (isSlow) page.drawn();
+            const now = unitsIn(page.text);
+            expect([...now].sort(), JSON.stringify(keys)).toEqual([...units].sort());
+            units = now;
+          }
         },
       ),
       { numRuns: 1500 },
@@ -372,10 +700,16 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
       fc.property(
         fc.constantFrom(...papers),
         fc.nat(),
-        fc.array(fc.tuple(fc.constantFrom('Q', 'X ', 'enter', 'back'), fc.boolean()), {
-          minLength: 1,
-          maxLength: 12,
-        }),
+        fc.array(
+          fc.tuple(
+            fc.constantFrom('Q', 'X ', 'enter', 'back', 'del', 'down', '\u4e66'),
+            fc.boolean(),
+          ),
+          {
+            minLength: 1,
+            maxLength: 12,
+          },
+        ),
         (paper, spot, keys) => {
           const page = new Page(paper);
           const places: number[] = [];
@@ -391,7 +725,7 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
             const { $head } = page.state.selection;
             const isAtEnd = $head.parentOffset === $head.parent.content.size;
             press(page, key);
-            const typed = key === 'enter' || key === 'back' ? '' : key;
+            const typed = ['enter', 'back', 'del', 'down'].includes(key) ? '' : key;
             const changes = changesMade(before, page.text, typed, isAtEnd);
             expect(applyTextChanges(before, changes)).toBe(page.text);
             // Each a step of its own: half a second and more apart.
@@ -410,10 +744,11 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
           };
           for (let i = texts.length - 2; step('undo'); i--) expect(page.text).toBe(texts[i]);
           for (let i = 1; step('redo'); i++) expect(page.text).toBe(texts[i]);
-          // Brought back whole, it goes on where the last letters left it.
+          // Brought back whole, it goes on where the last letters left it. A space typed at the end
+          // of a line of the file is that line's break.
           const [last] = keys.at(-1)!;
           if (last.trim().length === 1)
-            expect(page.type('ZZ').text).toMatch(new RegExp(`${last.trim()} ?ZZ`));
+            expect(page.type('ZZ').text).toMatch(last === 'X ' ? /X\s?ZZ/ : /[Q\u4e66] ?ZZ/);
         },
       ),
       { numRuns: 1500 },
@@ -434,6 +769,16 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
     expect(page.type('ZZ').text).toBe('Two lines ofcbZZ\none paragraph.\n');
   });
 
+  it('⌘Y of a letter and a space typed at the end of a line without its space: the cursor is after both', () => {
+    const page = new Page('Two lines of\none paragraph.\n').at('of').delete();
+    const before = page.text;
+    const changes = changesMade(before, page.type('X ').text, 'X ');
+    page.drawn(before);
+    page.drawn(applyTextChanges(before, changes), { changes, to: endOfChanges(changes) });
+    expect(page.blocks).toEqual(['Two lines ofX one paragraph.']);
+    expect(page.type('ZZ').blocks).toEqual(['Two lines ofX ZZone paragraph.']);
+  });
+
   it('⌘Z right after Enter and a pause: the cursor is where Enter was pressed', () => {
     const page = new Page(TEXT).at('sang.');
     const before = page.text;
@@ -449,5 +794,43 @@ describe('KF-D137: ⌘Z and ⌘Y of what was typed with pauses', () => {
     page.state = page.state.apply(page.state.tr.setSelection(new AllSelection(page.state.doc)));
     page.backspace().drawn();
     expect(page.type('New.').drawn().text.trim()).toBe('New.');
+  });
+});
+
+it('KF-D137 v27: the last paragraph made a list, or taken out after a new one: no blank lines at the file’s end', () => {
+  const list = '\\begin{itemize}\n  \\item Two.\n\\end{itemize}';
+  const proj = projectLatexToDoc('One.\n\nTwo.\n');
+  const { schema, doc, content } = { ...proj, schema: palimtexSchema, content: proj.doc.children };
+  const start = EditorState.create({ schema, doc });
+  let state = start.apply(start.tr.setSelection(TextSelection.create(doc, doc.content.size - 1)));
+  wrapIn(schema.nodes.bullet_list)(state, (tr) => (state = state.apply(tr)));
+  expect(textOfPage(proj, state.doc)).toBe(`One.\n\n${list}\n`);
+  const typed = schema.nodes.paragraph.create(null, schema.text('New.'));
+  const without = doc.type.create(doc.attrs, [content[0]!, typed]);
+  expect(textOfPage(proj, without)).toBe('One.\n\nNew.\n');
+});
+
+describe('which $ alone was typed here, and which the paper had (KF-D144)', () => {
+  it.each<[string, string, string, boolean]>([
+    ['typed in a paragraph', 'It sang.', 'It sang at $5.', false],
+    ['one of the paper, words typed beside it', 'It cost $5.', 'It cost me $5 more.', true],
+    ['typed before a formula', 'It is $x$.', 'It is $5, or $x$.', false],
+    ['in a new paragraph after one with its own', 'At $5.', 'At $5.\n\nOr $6.', false],
+    ['in a new paragraph before one with its own', 'At $5.', 'Or $6.\n\nAt $5.', false],
+    ['words typed over', 'It cost me five.', 'It cost me $5.', false],
+    ['another paragraph with its own', 'At $5.\n\nSo.', 'At $5.\n\nSo at $6.', false],
+  ])('v11: %s', (_name, before, now, had) => {
+    // The one that is not in the text before, or the only one.
+    const at = now.includes('$6') ? now.indexOf('$6') : now.indexOf('$');
+    expect(hadLoneDollar(before, now, at)).toBe(had);
+  });
+
+  it('v11: what others put in meanwhile is the paper’s', () => {
+    const [before, typed] = ['It sang.\n\nIt cooled.', 'It sang at $5.\n\nIt cooled.'];
+    const now = 'Once it sang at $5.\n\nIt cooled for $6.';
+    const others = othersText(before, typed, textChanges(typed, now));
+    expect(others).toBe('Once it sang.\n\nIt cooled for $6.');
+    expect(hadLoneDollar(others, now, now.indexOf('$5'))).toBe(false);
+    expect(hadLoneDollar(others, now, now.indexOf('$6'))).toBe(true);
   });
 });

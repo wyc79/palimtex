@@ -3,8 +3,10 @@
  * reads (KF D24). Browser-safe (re-exported by `@palimtex/core/browser`): no `node:` imports. The
  * project's own setting (`review.delegatedDecisions`) is read by `assertMayDecide`.
  */
+import type { DecisionChoice } from '../events/decision-choices.js';
 import type { EventActor } from '../events/index.js';
 import type { DelegatedDecisionRule } from '../project/index.js';
+import { localClock } from '../util/format.js';
 import type { RevisionDecision } from './types.js';
 
 export type DecisionAction = 'accept' | 'reject' | 'close' | 'put-back';
@@ -70,7 +72,15 @@ export function decisionActorProblem(
 
 /** How a person lets agents decide again. */
 const TURN_ON =
-  'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" } in palimtex/config.json.';
+  'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or runs “palimtex agent-decisions allowed --human-confirm”.';
+
+/** The last choice of the paper, after "it was": `last set to Off by Ann on 2026-12-26 at 10:15`. */
+export function describeLastChoice({ rule, by, at }: DecisionChoice): string {
+  const { date, hours, minutes } = localClock(new Date(at));
+  const to = rule === 'off' ? 'Off' : 'Allowed';
+  // Not a choice made then: what PalimTeX found as it first wrote it down.
+  return `${by === undefined ? 'last found' : 'last'} set to ${to}${by === undefined ? '' : ` by ${by}`} on ${date} at ${hours}:${minutes}`;
+}
 
 /** What is wrong with the settings, and what makes agents decide again. */
 const RULE_PROBLEMS = {
@@ -94,6 +104,18 @@ const RULE_PROBLEMS = {
     'its settings said "off" before and now say nothing, as an older copy does (palimtex/config.json)',
     TURN_ON,
   ],
+  'last-off': [
+    'its settings (palimtex/config.json) say nothing about it, but by its history they were turned off',
+    `The settings can be an older copy, put back by a sync or a backup. ${TURN_ON}`,
+  ],
+  'allowed-but-last-off': [
+    'its settings (palimtex/config.json) say “allowed”, but by its history they were turned off',
+    `The settings can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX. ${TURN_ON}`,
+  ],
+  'history-away': [
+    'a part of its history is not here or cannot be read, and agents may have been turned off in it',
+    `They may again once that part is here, if they were not. ${TURN_ON}`,
+  ],
 } as const;
 
 /**
@@ -101,7 +123,17 @@ const RULE_PROBLEMS = {
  * when it may.
  */
 export function decisionRuleProblem(
-  { rule, found }: { rule: DelegatedDecisionRule; found?: string },
+  {
+    rule,
+    found,
+    last,
+    stated,
+  }: {
+    rule: DelegatedDecisionRule;
+    found?: string;
+    last?: DecisionChoice;
+    stated?: 'allowed';
+  },
   person: string,
 ): { code: string; message: string } | undefined {
   if (rule === 'allowed') return undefined;
@@ -109,13 +141,14 @@ export function decisionRuleProblem(
   if (rule === 'off') {
     return {
       code: 'DELEGATED_DECISIONS_OFF',
-      message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again, or merged a folder whose settings did not tell. ${TURN_ON}`,
+      message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json${last ? `; it was ${describeLastChoice(last)}, and the stricter of the two holds` : ''}): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again, or merged a folder whose settings did not tell. ${TURN_ON}`,
     };
   }
-  const [wrong, next] = RULE_PROBLEMS[rule];
+  const [wrong, next] =
+    RULE_PROBLEMS[rule === 'last-off' && stated ? 'allowed-but-last-off' : rule];
   return {
     code: 'DELEGATED_DECISIONS_UNKNOWN',
-    message: `It cannot be told whether agents may decide in this paper: ${wrong}${found ? ` (${found})` : ''}. Nothing was changed: ${decides} ${next}`,
+    message: `It cannot be told whether agents may decide in this paper: ${wrong}${found ? ` (${found})` : ''}${last ? ` (${describeLastChoice(last)})` : ''}. Nothing was changed: ${decides} ${next}`,
   };
 }
 

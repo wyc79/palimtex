@@ -174,6 +174,26 @@
         },
       );
 
+      scenario(
+        'KF-D145 v7: a formula chosen in Suggesting stays when others change the paper and Enter follows',
+        async () => {
+          const paper = 'One pot $t = 4$ sang.\n\nTwo cups.\n';
+          for (const [i, others] of ['Two', 'Three'].entries()) {
+            const relPath = `d145-v7-${i}.tex`;
+            await loadDoc(relPath, paper);
+            await caretIn(' sang.', 0);
+            await pressKey('Backspace');
+            await changeText((all) => all.replace('Two', others));
+            await pressKey('Enter');
+            await settleHost();
+            const [rev, ...more] = activeOn(relPath);
+            const [{ from, to, replacement }] = rev.sourceOps;
+            check(more.length === 0 && from === to, `it takes ${from}–${to} out`);
+            check(replacement === '\n\n', `it puts in ${visible(replacement)}`);
+          }
+        },
+      );
+
       await finish();
     </script>
   </body>

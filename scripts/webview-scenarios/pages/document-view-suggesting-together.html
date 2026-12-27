@@ -1,0 +1,129 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        caretIn,
+        changeText,
+        drawn,
+        editor,
+        isStored,
+        loadDoc,
+        press,
+        reload,
+        settleHost,
+        suggestedByAgent,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // What waits for the other half of a pair, and a `$` alone (KF D144), in what is typed after a
+      // chosen card (KF D145) or composed (KF D148), while a look or a save brings the text (KF D130),
+      // and ⌘Z over it. Real keys. Invented content only.
+      await wait(300);
+      const SHU = '\u4e66';
+      const CARD = '\\begin{equation}\n  t = 4\n\\end{equation}';
+      const PAPER = `One pot sang.\n\n${CARD}\n\nTwo cups $t = 4$ cooled.\n`;
+      const bens = (text) => `Ben adds a line.\n\n${text}`;
+      const line = () => /Not a suggestion yet[^\n]*/.exec(document.body.innerText)?.[0] ?? '';
+      const words = () => [...editor().querySelectorAll('p')].map((p) => p.innerText.trim());
+      const count = (some) => words().filter((one) => one.includes(some)).length;
+      const chooseCard = async () => {
+        await caretIn('sang.', 'sang.'.length);
+        await pressKey('ArrowDown');
+        await wait(60);
+        const chosen = editor().querySelectorAll('.ProseMirror-selectednode').length;
+        check(chosen === 1, `${chosen} chosen`);
+      };
+
+      scenario(
+        'KF-D144 v25: a { typed after a chosen card waits through a look, a save and a composed word, and is stored after the card with its }',
+        async () => {
+          const file = 'd144-v25.tex';
+          await loadDoc(file, PAPER);
+          await chooseCard();
+          await type('Cups {hot');
+          await settleHost();
+          isStored(file, [], 'typed');
+          check(/the \{ before “hot” has no \}/.test(line()), `it says: ${line()}`);
+          await changeText(bens);
+          await reload();
+          await settleHost();
+          check(count('Cups {hot') === 1, `after the look the page has ${visible(words())}`);
+          check(/has no \}/.test(line()), `after the look it says: ${line()}`);
+          await caretIn('{hot', '{hot'.length);
+          const composing = composeWord('shu', SHU, 60);
+          await wait(100);
+          await reload();
+          await composing;
+          await settleHost();
+          isStored(file, [], 'composed');
+          await type('}');
+          await settleHost();
+          isStored(file, [`me: >\n\nCups {hot${SHU}}`], 'the other half typed');
+          const [{ sourceOps }] = activeOn(file);
+          const after = bens(PAPER).indexOf(CARD) + CARD.length;
+          check(sourceOps[0].from === after, `stored at ${sourceOps[0].from}, not ${after}`);
+          check(line() === '', `it still says: ${line()}`);
+          for (let i = 0; i < 8; i++) await press('z');
+          await settleHost();
+          isStored(file, [], '⌘Z');
+          check(count('Cups') === 0 && count('Ben adds') === 1, `the page has ${visible(words())}`);
+        },
+      );
+
+      scenario(
+        'KF-D144 v26: “At $5.” typed after a card, a word composed over a formula, beside an agent’s: each stored by itself, and ⌘Z takes back one’s own alone',
+        async () => {
+          const file = 'd144-v26.tex';
+          await loadDoc(file, PAPER);
+          await suggestedByAgent(['cooled', 'waited']);
+          await settleHost();
+          const [agents, before] = ['agent: cooled>waited', drawn()];
+          await chooseCard();
+          await type('At $5.');
+          await caretIn('Two cups ', 'Two cups '.length);
+          await settleHost();
+          const mine = 'me: >\n\nAt \\$5.';
+          isStored(file, [agents, mine], 'left');
+          await pressKey('Delete');
+          await composeWord('shu', SHU, 40);
+          await settleHost();
+          isStored(file, [agents, mine, `me: $t = 4$>${SHU}`], 'composed over the formula');
+          await changeText(bens);
+          await press('z');
+          await settleHost();
+          isStored(file, [agents, mine], '⌘Z');
+          await press('z');
+          await settleHost();
+          isStored(file, [agents], 'the second ⌘Z');
+          check(
+            drawn().includes(before),
+            `the page has ${visible(drawn())}, not ${visible(before)}`,
+          );
+          await press('z');
+          await settleHost();
+          isStored(file, [agents], 'one ⌘Z more');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

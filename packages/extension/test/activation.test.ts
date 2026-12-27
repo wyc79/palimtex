@@ -1417,6 +1417,28 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     expect(views.doc.posted.at(-1)).toMatchObject({ type: 'state.update' });
   });
 
+  it('a $ alone typed in the Edit box is a dollar sign, and two are a formula (KF-D144 v9)', async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const at = main.text.indexOf('invented');
+    const sourceOps = [makeOp(main.text, 'main.tex', at, at + 8, 'made-up', 'replace')];
+    proposeRevisions(
+      root,
+      { kind: 'agent', name: 'helper-agent' },
+      { batchName: 'Wording', revisions: [{ sourceOps, explanation: 'Plainer' }] },
+    );
+    const open = () =>
+      [...readCurrentState(root).revisions.values()].find(({ status }) => status === 'pending')!;
+    for (const [typed, stored] of [
+      ['a $5', 'a \\$5'],
+      ['a \\$5 or $x$', 'a \\$5 or $x$'],
+    ]) {
+      const { revisionId } = open();
+      await views.sidebar.send({ type: 'revision.amend', revisionId, replacement: typed! });
+      expect(open().sourceOps[0]!.replacement).toBe(stored);
+    }
+  });
+
   it("accepting from a card or Accept all saves the suggestion's unsaved file first, as Document View's cards did (KF D6)", async () => {
     const { root, main } = sidebarProject();
     const views = await openViews(root, main);

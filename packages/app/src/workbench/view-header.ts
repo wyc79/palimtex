@@ -1,19 +1,21 @@
 /**
  * The middle's header: the Document, PDF and Source switch, what is shown (a dot while it has
  * unsaved changes; a close button on anything that is not a view of the paper; Add to the paper
- * on a .tex file no document reads, KF D83), and the window's two actions, Settings and Send to
- * Agent (KF D55), with how much waits to be sent (KF D87).
+ * on a .tex file no document reads, KF D83), and the window's actions: Refresh, which says what it
+ * found (KF D130), Settings and Send to Agent (KF D55), with how much waits to be sent (KF D87).
  */
 import type { Contributions } from '../shared/contributions.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
-import type { PaperDto } from '../shared/protocol.js';
+import type { PaperDto, RefreshSaysDto } from '../shared/protocol.js';
 import type { CommandService, ContextKeys } from './commands.js';
 import { h, iconButton } from './dom.js';
 import type { OpenView } from './editors.js';
 import { baseName } from './labels.js';
+import { RefreshButton } from './refresh-button.js';
 import {
   buttonLabel,
   headerCommands,
+  REFRESH_COMMAND,
   SEND_COMMAND,
   sendCount,
   sendTitle,
@@ -50,6 +52,7 @@ export class ViewHeader {
   private readonly addButton: HTMLButtonElement;
   private unused: UnusedFile | undefined;
   private readonly actions: HTMLDivElement;
+  private readonly refresh: RefreshButton;
   private shownActions = '';
 
   constructor(
@@ -95,7 +98,11 @@ export class ViewHeader {
       this.addButton,
     );
     this.actions = h('div', { class: 'header-actions' });
-    actions.append(this.actions);
+    this.refresh = new RefreshButton(
+      () => void deps.commands.run(REFRESH_COMMAND),
+      deps.shortcut('cmdorctrl+r'),
+    );
+    actions.append(this.refresh.said, this.actions);
     deps.context.onChange((key) => {
       if (key === UNSENT_KEY || key === TO_CHECK_KEY) this.renderActions();
     });
@@ -138,6 +145,11 @@ export class ViewHeader {
     this.renderActions();
   }
 
+  /** What Refresh does, or found. */
+  refreshSays(says: RefreshSaysDto): void {
+    this.refresh.show(says);
+  }
+
   private renderActions(): void {
     const commands = headerCommands(this.deps.contributions(), this.deps.context.lookup);
     const waiting = this.deps.context.get(UNSENT_KEY);
@@ -151,6 +163,7 @@ export class ViewHeader {
     this.shownActions = key;
     this.actions.replaceChildren(
       ...commands.map(({ command, title }) => {
+        if (command === REFRESH_COMMAND) return this.refresh.button;
         const label = buttonLabel(title);
         const send = command === SEND_COMMAND;
         const said = send ? sendTitle(label, waiting, toCheck) : label;

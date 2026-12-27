@@ -2,7 +2,14 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { initProject, readCurrentState } from '@palimtex/core';
+import {
+  initProject,
+  nameHere,
+  readCurrentState,
+  readDecisionRule,
+  readEvents,
+  updateReviewSettings,
+} from '@palimtex/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { putPdf } from '../../core/test/support/invented-pdfs.js';
 import { BASE_INSTRUCTIONS, HELPER_INSTRUCTIONS } from '../src/agent/prompt.js';
@@ -93,6 +100,46 @@ describe('the built-in agent and cited papers', () => {
       'lanterns.pdf found no effect, so this says the opposite.\n\nlanterns, page 2 of the PDF: “The lanterns made no difference”',
     ]);
   });
+
+  it('KF-D146 v16: no run it asks for, and no reference it names, chooses whether agents may decide', async () => {
+    const person = { kind: 'human', name: nameHere(paper) } as const;
+    updateReviewSettings(paper, { delegatedDecisions: 'off' }, { by: person });
+    const history = () => readEvents(paper).events.length;
+    const before = history();
+    const command = 'palimtex agent-decisions allowed --human-confirm';
+    for (const run of [command, `cd . && ${command}`, `./node_modules/.bin/${command}`]) {
+      expect(await use('run_command', { command: run, why: 'To go on.' })).toMatchObject({
+        failed: true,
+        text: expect.stringContaining('palimtex is not run this way') as string,
+      });
+    }
+    // What a tool is given is never the command itself, nor an option of it.
+    for (const words of [...command.split(' ').slice(1), command]) {
+      await use('read_reference', { reference: words });
+      await use('read_reference', { reference: 'lanterns', words });
+    }
+    expect([readDecisionRule(paper).rule, history()]).toEqual(['off', before]);
+  });
+
+  it('no run it asks for, and nothing a tool is given, answers for the person which PDF it is', async () => {
+    const states = () => use('list_references', {});
+    const before = await states();
+    for (const how of ['--none', '--take-back', '--pdf "bib_pdfs/scan 14.pdf"']) {
+      const command = `palimtex references confirm harbour ${how} --human-confirm`;
+      for (const run of [command, `cd . && ${command}`, `./node_modules/.bin/${command}`]) {
+        expect(await use('run_command', { command: run, why: 'To go on.' })).toMatchObject({
+          failed: true,
+          text: expect.stringContaining('palimtex is not run this way') as string,
+        });
+      }
+      for (const words of [...command.split(' ').slice(1), command]) {
+        await use('read_reference', { reference: words });
+        await use('read_reference', { reference: 'harbour', words });
+      }
+    }
+    expect(await states()).toEqual(before);
+    expect((await use('read_reference', { reference: 'harbour' })).failed).toBe(true);
+  });
 });
 
 describe('what agents are told of cited papers', () => {
@@ -124,6 +171,13 @@ describe('the Settings page in the app', () => {
     expect(await ask({ confirm: 'harbour', pdf: 'bib_pdfs/scan 14.pdf' })).toMatchObject({
       inWords: "In this paper's folder",
     });
+    expect(await ask({ confirm: 'harbour', none: true })).toMatchObject({
+      inWords: 'No PDF found',
+    });
+    expect(await ask({ confirm: 'harbour', takeBack: true })).toMatchObject({
+      inWords: 'Not sure',
+    });
+    await ask({ confirm: 'harbour', pdf: 'bib_pdfs/scan 14.pdf' });
     expect(await ask({ look: true, again: true })).toMatchObject({
       counts: { "In this paper's folder": 2, 'No PDF found': 1 },
     });

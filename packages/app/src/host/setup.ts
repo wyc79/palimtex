@@ -51,7 +51,12 @@ import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
 import { DocumentRegistry, NotSavedError } from './vscode/documents.js';
 import { EditorService } from './vscode/editors.js';
-import { createVscodeApi, registerBuiltinCommands, type ApiServices } from './vscode/index.js';
+import {
+  InFront,
+  createVscodeApi,
+  registerBuiltinCommands,
+  type ApiServices,
+} from './vscode/index.js';
 import { FileMemento } from './vscode/memento.js';
 import { cancelProgress, showMessage } from './vscode/notifications.js';
 import { routeQuickInputEvent } from './vscode/quick-input.js';
@@ -103,6 +108,7 @@ export function setUpHost(
     ),
     folders: init.folders,
     appRoot: init.extensionPath,
+    inFront: new InFront(),
   };
   documents.clients = {
     updates: (params) => workbench.notify(WorkbenchMethods.docUpdates, params),
@@ -145,6 +151,16 @@ export function setUpHost(
     if (event.affectsConfiguration(SIDE_TABS_SETTING))
       workbench.notify(WorkbenchMethods.sideTabs, sideTabs(savedTabs()));
   });
+  // Refresh (the extension's refresh.ts, KF D130): the open files, then the left side's lists,
+  // after what others wrote; and what its button says.
+  services.commands.registerBuiltin('palimtex.app.lookAtFiles', () => documents.lookAtFiles());
+  services.commands.registerBuiltin('palimtex.app.readLists', () =>
+    // No folder is named: figures are not read again.
+    workbench.notify(WorkbenchMethods.filesChanged, { dirs: [] }),
+  );
+  services.commands.registerBuiltin('palimtex.app.refreshSays', (says) =>
+    workbench.notify(WorkbenchMethods.refreshSays, says),
+  );
   const savingByItself = setUpSaving(services, workbench);
   return { services, api, contributions, manifest, savingByItself };
 }

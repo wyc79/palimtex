@@ -19,6 +19,7 @@ import {
   resolvePmPosToSourceOffset,
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
+  palimtexSchema,
 } from '../src/index.js';
 
 const METHODS_TEX_PATH = fileURLToPath(
@@ -387,6 +388,29 @@ describe('selection popover and revision cards (T2.6)', () => {
       pmBold!.to,
     );
     expect(roundTrip?.exactText).toBe('calibrated predictions');
+  });
+
+  it('KF-D145 v15: a comment on a card is on that alone once a paragraph is put in after it', () => {
+    const { nodes, marks } = palimtexSchema;
+    for (const card of ['\\begin{equation}\n  t = 4\n\\end{equation}', '% Counted twice.']) {
+      const source = `One pot.\n\n${card}\n\nTwo cups.\n`;
+      const proj = projectLatexToDoc(source);
+      const [first, shown, last] = proj.doc.children as [PMNode, PMNode, PMNode];
+      const [from, two] = [source.indexOf(card), source.indexOf('Two')];
+      // As it is typed in Editing, and as it stays in Suggesting.
+      for (const mark of [[], [marks.pending_insert!.create({ revisionId: 'R1' })]]) {
+        const typed = nodes.paragraph.create(null, palimtexSchema.text('Now', mark));
+        const doc = proj.doc.type.create(proj.doc.attrs, [first, shown, typed, last]);
+        const [at, end] = [first.nodeSize, first.nodeSize + shown.nodeSize];
+        expect(resolveSourceRangeToPmRange(proj, from, from + card.length, doc)).toEqual({
+          ...{ from: at, to: end, inline: false },
+        });
+        const words = end + typed.nodeSize + 1;
+        expect(resolveSourceRangeToPmRange(proj, two, two + 3, doc)).toEqual({
+          ...{ from: words, to: words + 3, inline: true },
+        });
+      }
+    }
   });
 
   it('maps edits and comments inside figure/table captions to inline ProseMirror caption_block positions', () => {

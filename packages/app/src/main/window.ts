@@ -120,6 +120,10 @@ export class ProjectWindow {
     };
     this.window.on('resized', saveBounds);
     this.window.on('moved', saveBounds);
+    // Moving to another window, app or desktop ends the one's turn and begins the other's.
+    for (const event of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore'] as const) {
+      this.window.on(event as 'focus', () => this.tellInFront());
+    }
     this.window.on('closed', () => {
       this.closing = true;
       this.stopHost();
@@ -158,6 +162,14 @@ export class ProjectWindow {
   /** The page holds the window only until a file is saved, and closes it after that. */
   closeWaits(): void {
     this.isWaiting = true;
+  }
+
+  /** The host looks for changed files by itself only while the window is in front (KF D130). */
+  private tellInFront(): void {
+    const { window } = this;
+    if (window.isDestroyed()) return;
+    const inFront = window.isFocused() && window.isVisible() && !window.isMinimized();
+    this.hostRpc?.notify(HostControlMethods.inFront, { inFront });
   }
 
   /** The page asks for its host connection (at load, and again after a reload). */
@@ -199,6 +211,7 @@ export class ProjectWindow {
       settingDefaults: this.env.settingDefaults,
     };
     host.postMessage({ type: 'init', init }, [port1]);
+    this.tellInFront();
     this.window.webContents.postMessage(IpcChannels.hostPort, null, [port2]);
   }
 

@@ -27,11 +27,14 @@ import {
   updatePdfArchiveSettings,
   type RenderPdfOptions,
 } from '@palimtex/core';
+import { watchFileCalls } from '../../core/test/support/file-calls.js';
+import { atComputer } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { addNativePdfNote, listNativePdfNotes, sha256 } from '@palimtex/core';
 import { EventLogTailer } from '../src/event-watcher.js';
+import { ProjectUpdates } from '../src/project-updates.js';
 import { openSidebar } from './support/sidebar-view.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
@@ -568,6 +571,76 @@ describe('Proposed PDF auto-refresh (P4)', () => {
     }
     expect(vscodeState.errors).toEqual([]);
   }, 15000);
+
+  it('KF-D130 v24: what a look finds is shown, and no PDF is opened, built or cleared away for it', async () => {
+    vscodeState.settings.autoRefreshProposedPdf = true;
+    const root = makeProject();
+    const p1 = publish(root, 'proposed', '2026-11-29T09:00:00.000Z');
+    let builds = 0;
+    const manager = makeManager(root, async () => {
+      builds += 1;
+      throw new Error('nothing is built for a look');
+    });
+    (manager as unknown as { agentSettleMs: number }).agentSettleMs = 0;
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    const updates = new ProjectUpdates({
+      apply: (update) => manager.applyUpdate(update),
+      log: () => undefined,
+    });
+    updates.watch(root);
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    await vi.waitFor(() => expect(panel.last('pdf.versionState').builds).toHaveLength(1));
+
+    // At Ben's computer: his agent suggested something and rendered it.
+    const machine = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-bens-'));
+    tempDirs.push(machine);
+    const p2 = atComputer(machine, () => {
+      const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+      const at = text.indexOf('Text.');
+      proposeRevisions(
+        root,
+        { kind: 'agent', name: 'claude' },
+        {
+          revisions: [
+            {
+              sourceOps: [makeOp(text, 'main.tex', at, at + 5, 'Words.', 'replace')],
+              explanation: 'Plainer.',
+            },
+          ],
+        },
+      );
+      return publish(root, 'proposed', '2026-11-29T10:00:00.000Z');
+    });
+    const files = () =>
+      (fs.readdirSync(root, { recursive: true }) as string[])
+        .map((name) => `${name} ${fs.statSync(path.join(root, name)).mtimeMs}`)
+        .sort();
+    const before = files();
+    const shown = panel.posted.length;
+    const drive = watchFileCalls(root);
+    try {
+      await updates.look(root);
+      await updates.showRest(root, ['main.tex']);
+      await settle(100);
+    } finally {
+      drive.restore();
+      updates.dispose();
+    }
+    const sent = panel.posted.slice(shown).map(({ type }) => type);
+    expect(sent[0]).toBe('pdf.stateUpdate');
+    expect(sent).not.toContain('pdf.load');
+    const state = panel.last('pdf.versionState');
+    expect(state.builds.map(({ buildId }) => buildId)).toContain(p2.buildId);
+    expect(state.displayedBuildId).toBe(p1.buildId);
+    expect(state.status).toMatchObject({ isLatestForStream: false, matchesCurrentSource: false });
+    expect(drive.calls.filter(({ what, file }) => what === 'open' && /\.pdf$/.test(file))).toEqual(
+      [],
+    );
+    expect(files()).toEqual(before);
+    expect(builds).toBe(0);
+    expect(vscodeState.panels).toHaveLength(1);
+  });
 
   it('does not reload the panel when the displayed build is shown again', async () => {
     const root = makeProject();

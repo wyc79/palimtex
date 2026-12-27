@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        caretIn,
+        changeText,
+        drawn,
+        editor,
+        loadDoc,
+        settleHost,
+        visible,
+      } from './suggesting-host.js';
+
+      // What a look (KF D130) brings in Suggesting while a word of an input method is composed over a
+      // chosen formula or card (KF D148). Invented content only.
+      await wait(300);
+      const SHU = '\u4e66';
+      const FORMULA = 'One pot $t = 4$ sang.\n';
+      const CARD = 'One pot.\n\n\\begin{equation}\n  t = 4\n\\end{equation}\n\nTwo cups.\n';
+      const bens = (text) => `Ben adds a line.\n\n${text}`;
+      let docs = 0;
+      /** Open a paper and choose what it has with a key; returned: what is stored for it. */
+      const choose = async (text) => {
+        docs += 1;
+        const relPath = `looked-${docs}.tex`;
+        await loadDoc(relPath, text);
+        const before = text.includes(FORMULA) ? 'One pot ' : 'One pot.';
+        await caretIn(before, before.length);
+        await pressKey(text.includes(FORMULA) ? 'Delete' : 'ArrowDown');
+        await wait(60);
+        const chosen = editor().querySelectorAll('.ProseMirror-selectednode').length;
+        check(chosen === 1, `${chosen} chosen`);
+        return () =>
+          visible(
+            activeOn(relPath).flatMap((rev) =>
+              rev.sourceOps.map(({ from, to, replacement }) => [from, to, replacement]),
+            ),
+          );
+      };
+
+      scenario(
+        'KF-D130 v38: a look while a word is composed over them stores the word where it is by then',
+        async () => {
+          for (const text of [FORMULA, CARD]) {
+            const alone = await choose(bens(text));
+            await composeWord('shu', SHU, 35);
+            await settleHost();
+            const expected = alone();
+            check(expected.includes(SHU), `without a look: ${expected}`);
+            for (const isAtEnd of [false, true]) {
+              const stored = await choose(text);
+              let looked;
+              const look = () => (looked = changeText(bens));
+              if (isAtEnd) window.addEventListener('compositionend', look, { once: true });
+              else setTimeout(look, 40);
+              await composeWord('shu', SHU, 35);
+              await looked;
+              await settleHost();
+              check(stored() === expected, `stored ${stored()}, not ${expected}`);
+              check(drawn().startsWith('Ben adds a line.'), `the page has ${visible(drawn())}`);
+            }
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

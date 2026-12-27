@@ -1,0 +1,202 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app/xterm.css" />
+    <link rel="stylesheet" href="/app/workbench.css" />
+  </head>
+  <body>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="app-window.js"></script>
+    <script type="module" src="app-paper.js"></script>
+    <script type="module" src="app-find-kit.js"></script>
+    <script type="module">
+      // The desktop app's Refresh button (KF-D130) in its real window, with its real views: what it
+      // says, its key in every part, and that what arrives leaves the person where they are.
+      const DOC = 'palimtex.documentView';
+      const REVIEW = 'palimtex.reviewSidebar';
+      const invented = await stationPaper();
+      let answer = () => undefined;
+      await appWindow({
+        ...invented,
+        commands: [
+          { command: 'palimtex.refresh', title: 'PalimTeX: Refresh' },
+          { command: 'palimtex.sendToAgent', title: 'PalimTeX: Send to Agent…' },
+          { command: 'palimtex.openSettings', title: 'PalimTeX: Settings' },
+        ],
+        onCommand: (id) => (id === 'palimtex.refresh' ? answer() : undefined),
+      });
+      const doc = await viewPage(DOC, '.ProseMirror p');
+      const review = await viewPage(REVIEW, '.ptx-sb-card');
+      await settled();
+      const refresh = () => document.querySelector('.header-actions .refresh');
+      const actions = () => [...document.querySelectorAll('.header-actions button')];
+      const status = () => document.querySelector('[role="status"].only-read-out');
+      const asked = () =>
+        window.__asked.filter(
+          ([what, given]) => what === 'commands.execute' && given.id === 'palimtex.refresh',
+        ).length;
+      const says = (short, full = `${short}.`) =>
+        hostTells('refresh.says', { isLooking: false, short, full });
+      const looking = () => hostTells('refresh.says', { isLooking: true, short: '', full: '' });
+      const { snapshot } = invented.views[REVIEW].load[0];
+      const arrived = {
+        ...snapshot.openComments[0],
+        commentId: 'C010',
+        author: 'colleague',
+        body: 'Was the lift counted?',
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+      };
+
+      scenario(
+        'KF-D130 v19: Refresh is beside Send to Agent, which stays where it is',
+        async () => {
+          const labels = actions().map((button) => button.textContent);
+          check(labels.join(', ') === 'Refresh, Send to Agent, Settings', labels.join(', '));
+          const send = placeOf(actions()[1]).x;
+          await clickOn(refresh());
+          check(asked() === 1, `asked ${asked()} times`);
+          looking();
+          await settled();
+          check(refresh().textContent === 'Looking…', refresh().textContent);
+          check(refresh().getAttribute('aria-busy') === 'true', 'not said to be busy');
+          check(status().textContent === '', status().textContent);
+          says('2 new comments', '2 new comments from Ben. main.tex changed.');
+          await settled();
+          check(refresh().textContent === '2 new comments', refresh().textContent);
+          check(status().textContent === refresh().title, status().textContent);
+          check(/from Ben/.test(refresh().title), refresh().title);
+          check(placeOf(actions()[1]).x === send, 'Send to Agent moved');
+          check(document.activeElement === refresh(), 'the button lost the keys');
+          await until(() => refresh().textContent === 'Refresh', 'it never rests');
+          check(status().textContent !== '', 'what was said is gone for who reads it later');
+        },
+      );
+
+      scenario('KF-D130 v20: ⌘R in every part asks once, and types nothing', async () => {
+        const once = async (where) => {
+          const before = asked();
+          await press('r', { mod: true });
+          check(asked() === before + 1, `${where}: asked ${asked() - before} times`);
+        };
+        await clickOn(doc.document.querySelector('.ProseMirror p'));
+        const text = doc.document.querySelector('.ProseMirror').textContent;
+        await once('Document View');
+        check(doc.document.querySelector('.ProseMirror').textContent === text, 'text typed');
+        await clickOn(review.document.querySelector('[data-comment-id="C001"]'));
+        await once('Review');
+        await clickOn(document.querySelector('.paper-sections .row'));
+        await once('the Paper list');
+      });
+
+      scenario(
+        'KF-D130 v21: a co-author’s comment arrives: the reply being typed, its cursor and the chosen card stay',
+        async () => {
+          const page = review.document;
+          const cardOf = (id) => page.querySelector(`[data-comment-id="${id}"]`);
+          await clickOn(cardOf('C001'));
+          const box = () => cardOf('C001').querySelector('textarea');
+          if (!box()) {
+            const open = [...cardOf('C001').querySelectorAll('button')];
+            await clickOn(open.find((button) => /reply/i.test(button.textContent)));
+          }
+          await until(() => box(), 'no box to reply in');
+          await clickOn(box());
+          await typeWords('Ask the foreman');
+          const typed = box();
+          typed.setSelectionRange(4, 4);
+          const list = page.scrollingElement;
+          const top = list.scrollTop;
+          hostTells('webview.post', {
+            id: viewId(REVIEW),
+            message: {
+              type: 'sidebar.snapshot',
+              snapshot: {
+                ...snapshot,
+                openComments: [...snapshot.openComments, arrived],
+                sections: [{ ids: ['C001', 'C002', 'C003', 'C004', 'C010'] }],
+              },
+            },
+          });
+          await until(() => cardOf('C010'), 'the new comment is not listed');
+          check(box()?.value === 'Ask the foreman', `the box has ${box()?.value}`);
+          check(box().selectionStart === 4, `the cursor is at ${box().selectionStart}`);
+          check(page.activeElement === box(), 'the box lost the keys');
+          check(list.scrollTop === top, `the list went from ${top} to ${list.scrollTop}`);
+          await typeWords('!');
+          check(box().value === 'Ask !the foreman', box().value);
+        },
+      );
+
+      scenario(
+        'KF-D130 v22: the text another program changed arrives: the place read stays',
+        async () => {
+          const root = doc.document.querySelector('.ProseMirror');
+          const line = [...root.querySelectorAll('p')].find((p) =>
+            p.textContent.includes('Filler paragraph 30 '),
+          );
+          line.scrollIntoView({ block: 'center' });
+          await settled();
+          const topOf = () =>
+            [...doc.document.querySelectorAll('.ProseMirror p')]
+              .find((p) => p.textContent.includes('Filler paragraph 30 '))
+              .getBoundingClientRect().top;
+          const before = topOf();
+          const [load] = invented.views[DOC].load;
+          hostTells('webview.post', {
+            id: viewId(DOC),
+            message: {
+              ...load,
+              text: load.text.replace(
+                'Filler paragraph 2 ',
+                'Two more lines\n\nand a third.\n\nFiller paragraph 2 ',
+              ),
+              revisions: [],
+            },
+          });
+          await until(
+            () => doc.document.querySelector('.ProseMirror').textContent.includes('and a third'),
+            'the new text does not show',
+          );
+          await settled();
+          check(Math.abs(topOf() - before) < 2, `the line went from ${before} to ${topOf()}`);
+        },
+      );
+
+      scenario(
+        'KF-D130 v23: where the middle is narrow, Refresh is its picture and says it below',
+        async () => {
+          const middle = document.querySelector('.center');
+          middle.style.flex = 'none';
+          middle.style.width = '440px';
+          await settled();
+          const inRow = [
+            ...document.querySelectorAll('.center .view-switch, .header-actions button'),
+          ].filter((part) => part.offsetWidth > 0);
+          const edges = inRow.map((part) => {
+            const { x, width } = placeOf(part);
+            return [Math.round(x), Math.round(x + width)];
+          });
+          for (let i = 1; i < edges.length; i += 1)
+            check(edges[i][0] >= edges[i - 1][1], `over each other: ${JSON.stringify(edges)}`);
+          const { x, width } = placeOf(middle);
+          check(edges.at(-1)[1] <= x + width, 'past the edge');
+          check(refresh().querySelector('svg').getBoundingClientRect().width > 0, 'no picture');
+          check(/Look for new comments/.test(refresh().title), refresh().title);
+          says('Nothing new');
+          await settled();
+          const line = refresh().querySelector('.refresh-label').getBoundingClientRect();
+          check(
+            line.width > 40 && line.top >= refresh().getBoundingClientRect().bottom,
+            'not said',
+          );
+          check(line.right <= x + width, 'cut off');
+          middle.style = '';
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

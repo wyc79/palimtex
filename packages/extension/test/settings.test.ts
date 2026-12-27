@@ -41,10 +41,13 @@ import {
   readProjectConfig,
   recordDailyTextVersions,
   setProjectRoots,
+  setSharedReferenceFolders,
   takeAutomaticCheckpoint,
   updatePdfArchiveSettings,
+  updateReviewSettings,
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
+import { mendeleyFolder, zoteroFolder } from '../../core/src/references/program-folders.js';
 import { authorIn } from '../src/author-name.js';
 import { ownFile } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
@@ -1767,6 +1770,80 @@ describe('Agents’ Decisions on the Settings page (0.2)', () => {
     expect(accept()).toBe('accepted');
   });
 
+  it('KF-D146 v9: the settings and the last choice differ: who chose what and when, and both to choose', async () => {
+    const ON = '\\d{4}-\\d\\d-\\d\\d at \\d\\d:\\d\\d';
+    const FROM =
+      'It can be an older copy, put back by a sync or a backup, or a co-author changed it outside PalimTeX\\.';
+    for (const choice of ['allowed', 'off'] as const) {
+      const { dir, accept } = withSuggestion();
+      const { state, send } = await open(dir);
+      const says = (rule: 'allowed' | 'off') => {
+        const text = fs.readFileSync(settingsFile(dir), 'utf8');
+        fs.writeFileSync(
+          settingsFile(dir),
+          text.replace(/("delegatedDecisions": )"\w+"/, `$1"${rule}"`),
+        );
+        refreshSettingsPanel(dir);
+      };
+      await send({ type: 'settings.agentDecisions', value: 'off' });
+      says('allowed');
+      expect(state().agentDecisions).toEqual({
+        why: expect.stringMatching(
+          new RegExp(
+            `^This paper was last set to Off by \\S+ on ${ON}, but its settings file says Allowed\\. ${FROM} Until you choose, agents decide nothing here\\.$`,
+          ),
+        ) as string,
+      });
+      expect(accept()).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      await send({ type: 'settings.agentDecisions', value: choice });
+      expect(state().agentDecisions).toEqual({ chosen: choice });
+      expect(readProjectConfig(dir)!.review).toEqual({ delegatedDecisions: choice });
+
+      // The other way round: off in the file is off.
+      await send({ type: 'settings.agentDecisions', value: 'allowed' });
+      says('off');
+      expect(state().agentDecisions).toEqual({
+        why: expect.stringMatching(
+          new RegExp(
+            `^This paper was last set to Allowed by \\S+ on ${ON}, but its settings file says Off now\\. ${FROM} The stricter of the two holds\\. Until you choose, agents decide nothing here\\.$`,
+          ),
+        ) as string,
+      });
+      expect(accept()).toBe('DELEGATED_DECISIONS_OFF');
+      // Lost and made again: what was chosen before that is known now.
+      if (choice === 'off') {
+        await send({ type: 'settings.agentDecisions', value: 'allowed' });
+        fs.rmSync(settingsFile(dir));
+        initProject(dir, { rootTex: 'src/article.tex' });
+        refreshSettingsPanel(dir);
+        expect(state().agentDecisions.why).toMatch(
+          new RegExp(
+            `^PalimTeX turned this off by itself: this paper’s settings were lost and had to be made again\\. It was last set to Allowed by \\S+ on ${ON} before that\\. Until you choose`,
+          ),
+        );
+      }
+      await send({ type: 'settings.agentDecisions', value: choice });
+      expect(state().agentDecisions).toEqual({ chosen: choice });
+      expect(accept()).toBe(choice === 'off' ? 'DELEGATED_DECISIONS_OFF' : 'accepted');
+    }
+  });
+
+  it('KF-D146 v15: whoever chose last is called what they are called now, also beside Reference PDFs', async () => {
+    const { dir } = withSuggestion();
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.displayName', name: 'Ann' });
+    // As the page does it for whoever is here.
+    updateReviewSettings(dir, { delegatedDecisions: 'off' });
+    const text = fs.readFileSync(settingsFile(dir), 'utf8');
+    fs.writeFileSync(settingsFile(dir), text.replace('"off"', '"allowed"'));
+    refreshSettingsPanel(dir);
+    expect(state().agentDecisions.why).toContain('was last set to Off by Ann on ');
+    await send({ type: 'settings.displayName', name: 'Anna Berg' });
+    expect(state().agentDecisions.why).toContain('was last set to Off by Anna Berg on ');
+    expect(state().personal.displayName).toBe('Anna Berg');
+    expect(state().references?.sharedFolders).toEqual([]);
+  });
+
   it('settings that cannot be read are said on the page, with what to do, and shown once they can', async () => {
     const { dir, accept } = withSuggestion();
     const whole = fs.readFileSync(settingsFile(dir), 'utf8');
@@ -2474,6 +2551,51 @@ describe('Reference PDFs', () => {
     for (let turn = 0; turn < 20; turn++) await Promise.resolve();
   };
 
+  /** The person's own folder on this computer: an empty one, never that of whoever runs this. */
+  let home: string;
+  beforeEach(() => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-home-')));
+    tempDirs.push(home);
+    for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, home);
+    vi.stubEnv('APPDATA', undefined);
+    vi.stubEnv('XDG_CONFIG_HOME', undefined);
+    expect(os.homedir()).toBe(home);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    setSharedReferenceFolders([]);
+  });
+
+  it('offers the folders of Zotero and Mendeley where they are, and uses one only when asked', async () => {
+    const zotero = zoteroFolder();
+    fs.mkdirSync(zotero, { recursive: true });
+    fs.mkdirSync(mendeleyFolder(), { recursive: true });
+    const { panel } = await open(project());
+    expect(shown(panel)).toEqual({ sharedFolders: [], offers: ['zotero', 'mendeley'] });
+    await panel.send({ type: 'settings.useProgramFolder', program: 'zotero' });
+    expect(shown(panel)).toEqual({ sharedFolders: [zotero], offers: ['mendeley'] });
+    // Of a page drawn before: there is nothing to add twice, nor from a folder that is gone.
+    await panel.send({ type: 'settings.useProgramFolder', program: 'zotero' });
+    fs.rmSync(mendeleyFolder(), { recursive: true });
+    await panel.send({ type: 'settings.useProgramFolder', program: 'mendeley' });
+    expect(shown(panel)).toEqual({ sharedFolders: [zotero] });
+    await panel.send({ type: 'settings.removeReferenceFolder', folder: zotero });
+    expect(shown(panel)).toEqual({ sharedFolders: [], offers: ['zotero'] });
+  });
+
+  it('draws the page without asking the drive a shared folder is on, whatever is offered', async () => {
+    fs.mkdirSync(zoteroFolder(), { recursive: true });
+    fs.mkdirSync(mendeleyFolder(), { recursive: true });
+    const drive = path.join(home, 'Network', 'papers');
+    setSharedReferenceFolders([zoteroFolder(), drive]);
+    const page = await open(project());
+    files.log.length = 0;
+    await page.panel.send({ type: 'settings.ready' });
+    expect(shown(page.panel)).toMatchObject({ offers: ['mendeley'] });
+    expect(files.log.some(({ file }) => file === mendeleyFolder())).toBe(true);
+    expect(files.log.filter(({ file }) => file.startsWith(drive))).toEqual([]);
+  });
+
   it('keeps the shared folders for every paper on this computer, and in VS Code only those', async () => {
     const dir = project();
     const before = fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8');
@@ -2527,6 +2649,16 @@ describe('Reference PDFs', () => {
       { confirm: 'a', pdf: 'bib_pdfs/a.pdf' },
       { look: true, again: false },
       { look: true, again: true },
+    ]);
+    asked.length = 0;
+    for (const more of [{}, { takeBack: true }]) {
+      answers.push({}, answer('No PDF found'));
+      await panel.send({ type: 'settings.confirmReference', key: 'a', ...more });
+      await settledPage();
+    }
+    expect(asked.filter((what) => 'confirm' in what)).toEqual([
+      { confirm: 'a', none: true },
+      { confirm: 'a', takeBack: true },
     ]);
     ui.app.references = () => Promise.reject(new Error('It could not be read.'));
     await panel.send({ type: 'settings.lookForReferences' });

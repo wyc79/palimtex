@@ -384,16 +384,35 @@ function struckAfter(old: readonly WrittenEdit[], op: SourceOp, writer: Writer):
   return joined(struck);
 }
 
+/** The suggestions those with these ids took the place of, and the ones these did. */
+export function madeFrom(revisions: Iterable<Revision>, ids: readonly string[]): Revision[] {
+  const before = new Map<string, Revision[]>();
+  for (const rev of revisions)
+    for (const id of rev.decision?.supersededBy ?? [])
+      before.set(id, [...(before.get(id) ?? []), rev]);
+  const found = new Set<Revision>();
+  const next = [...ids];
+  for (let id = next.pop(); id !== undefined; id = next.pop())
+    for (const rev of before.get(id) ?? []) {
+      if (found.has(rev)) continue;
+      found.add(rev);
+      next.push(rev.revisionId);
+    }
+  return [...found];
+}
+
 /**
  * The edits `ops` that `writer` makes in the place of the edits `old` (in the same texts), by whose
  * each part is: words that were there stay whose they were, what `writer` typed is theirs, and what
  * they took out of another's is kept as that. Each old edit goes on in the one new edit it is most
- * a part of.
+ * a part of. `earlier`: what the old ones were made of; one of these again, as after an undo, is
+ * whose it was (KF D143).
  */
 export function editsAfter(
   old: readonly WrittenEdit[],
   ops: readonly SourceOp[],
   writer: Writer,
+  earlier: readonly WrittenEdit[] = [],
 ): WrittenEdit[] {
   const keyOf = (op: SourceOp) => `${op.from} ${op.to} ${op.relPath} ${op.replacement}`;
   const made = new Map(ops.map((op) => [keyOf(op), op]));
@@ -404,6 +423,10 @@ export function editsAfter(
     if (stays) same.set(stays, edit);
     return !stays;
   });
+  for (const edit of earlier) {
+    const again = made.get(keyOf(edit.op));
+    if (again && !same.has(again)) same.set(again, edit);
+  }
   const fresh = ops.filter((op) => !same.has(op));
   const goesOn = new Map<SourceOp, WrittenEdit[]>();
   for (const edit of changed) {

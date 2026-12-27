@@ -10,7 +10,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { sha256 } from '@palimtex/core';
+import { MACHINE_DIR_ENV, sha256 } from '@palimtex/core';
+import { writeAsAccept } from '../../core/test/support/accepts.js';
 import { ownFile } from '../../core/test/support/history.js';
 
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -233,7 +234,7 @@ describe('palimtex recover', () => {
       // Ended after the first of the files was written.
       dieAccepting(dir, asked, 'assets_copied');
       const intro = read(dir, INTRO).replace('explicit human approval', 'direct human approval');
-      fs.writeFileSync(path.join(dir, INTRO), intro);
+      writeAsAccept(dir, INTRO, intro);
       const record = JSON.parse(fs.readFileSync(recordFile(dir), 'utf8')) as object;
       fs.writeFileSync(recordFile(dir), JSON.stringify({ ...record, begun: [INTRO] }));
       data(cli(dir, 'status'));
@@ -354,6 +355,189 @@ describe('palimtex recover', () => {
   });
 });
 
+describe('KF-D147 words typed again by hand, and an older copy of what PalimTeX keeps', () => {
+  const store = (dir: string, part = '') => path.join(dir, 'palimtex', part);
+  const copyOf = (folder: string) => {
+    const copy = tempDir('palimtex-older-');
+    fs.cpSync(folder, copy, { recursive: true });
+    return () => {
+      fs.rmSync(folder, { recursive: true });
+      fs.cpSync(copy, folder, { recursive: true });
+    };
+  };
+  /** An accept is cut off and undone; before that, `part` of what PalimTeX keeps is copied. */
+  function undone(part = '') {
+    const { dir, ids } = paper();
+    const before = read(dir, INTRO);
+    dieAccepting(dir, ids, 'sources_applied');
+    const accepted = read(dir, INTRO);
+    const older = copyOf(store(dir, part));
+    expect(data(cli(dir, 'recover'))).toMatchObject({ action: 'rolled_back' });
+    expect(read(dir, INTRO)).toBe(before);
+    const typeAgain = () => fs.writeFileSync(path.join(dir, INTRO), accepted);
+    return { dir, ids, older, typeAgain, before, accepted };
+  }
+  /** What `recover` answers, which must leave every file of the paper as it is. */
+  function leftAlone(dir: string) {
+    const now = paperFiles(dir);
+    const answer = data(cli(dir, 'recover'));
+    expect(paperFiles(dir)).toEqual(now);
+    expect(fs.existsSync(recordFile(dir))).toBe(false);
+    return answer;
+  }
+
+  it('v1: the whole folder comes back from before it was undone: the words stay', () => {
+    const { dir, ids, older, typeAgain, accepted } = undone();
+    typeAgain();
+    older();
+    const answer = leftAlone(dir);
+    expect(read(dir, INTRO)).toBe(accepted);
+    expect(answer).toMatchObject({
+      recovered: false,
+      action: 'set_aside',
+      reason: 'undone-before',
+      leftStanding: [INTRO],
+    });
+    expect(answer.message).toMatch(
+      /^The accept of .* was undone before: this record of it is an older copy, put back by a sync or a backup\. Nothing was undone a second time, as that could take away what was written since\. No file of the paper was changed\. Look at the suggestions/,
+    );
+    // Nothing is in the way of what the person does next, as the sentence says.
+    data(cli(dir, 'status'));
+    data(cli(dir, 'revisions', 'close', ids[0]!, '--author', 'sam'));
+    expect(
+      data(cli(dir, 'revisions', 'accept', ids[1]!, '--human-confirm')).acceptedRevisionIds,
+    ).toEqual([ids[1]]);
+    // And again, each time it comes back.
+    older();
+    leftAlone(dir);
+    expect(read(dir, INTRO)).toBe(accepted);
+  });
+
+  it('v2: it comes back before the words are typed again, and once more after', () => {
+    const { dir, older, typeAgain, accepted } = undone();
+    older();
+    leftAlone(dir);
+    typeAgain();
+    leftAlone(dir);
+    older();
+    leftAlone(dir);
+    expect(read(dir, INTRO)).toBe(accepted);
+  });
+
+  it('v3, v4: only the history comes back, or only the folder with the record', () => {
+    for (const part of ['history', 'state']) {
+      const { dir, older, typeAgain, accepted } = undone(part);
+      typeAgain();
+      older();
+      const answer = leftAlone(dir);
+      expect(read(dir, INTRO)).toBe(accepted);
+      if (part === 'history') expect(answer).toEqual({ recovered: false });
+      else expect(answer).toMatchObject({ reason: 'undone-before' });
+    }
+  });
+
+  it('v5: it comes to another computer, which cannot tell: both texts are kept, either can be had', () => {
+    const { dir, older, typeAgain, before, accepted } = undone();
+    typeAgain();
+    older();
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = tempDir('palimtex-other-computer-');
+    try {
+      const answer = leftAlone(dir);
+      expect(answer).toMatchObject({
+        action: 'set_aside',
+        reason: 'may-be-older',
+        leftStanding: [INTRO],
+        keptTexts: [
+          { file: INTRO, whose: 'as it was before an accept' },
+          { file: INTRO, whose: 'as it was after an accept' },
+        ],
+      });
+      const [first, second] = answer.keptTexts as { name: string }[];
+      expect(answer.message).toContain(
+        `What that accept wrote is in ${INTRO}. Nothing was undone, as that could take away words that were typed since. No file of the paper was changed.`,
+      );
+      expect(answer.message).toContain(
+        `${INTRO} from before the accept is kept as “${first!.name}”. ${INTRO} as it is now is kept as “${second!.name}”. To undo the accept after all, put the text from before it back`,
+      );
+      // As it says.
+      data(cli(dir, 'kept-texts', 'put-back', first!.name, '--human-confirm'));
+      expect(read(dir, INTRO)).toBe(before);
+      data(cli(dir, 'kept-texts', 'put-back', second!.name, '--human-confirm'));
+      expect(read(dir, INTRO)).toBe(accepted);
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+
+  it('v6: from the middle of an accept that then came to its end: what was accepted stays', () => {
+    const { dir, ids } = paper();
+    // Copied by a sync service in the moment between the text and the history.
+    const copy = tempDir('palimtex-older-');
+    const script = `
+      import * as fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const [dir, ids, copy] = process.argv.slice(1);
+      const { appendFileSync, openSync } = fs.default;
+      fs.default.openSync = (file, flags, ...more) => {
+        if (flags === 'a' && String(file).includes('history') && !fs.existsSync(copy + '/state')) {
+          fs.cpSync(dir + '/palimtex', copy, { recursive: true });
+        }
+        return openSync(file, flags, ...more);
+      };
+      syncBuiltinESMExports();
+      const { acceptRevisions } = await import(${JSON.stringify(CORE)});
+      acceptRevisions(dir, { kind: 'human', name: 'sam' }, ids.split(','));`;
+    const run = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', script, dir, ids.join(','), copy],
+      { encoding: 'utf8' },
+    );
+    expect([run.status, run.stderr]).toEqual([0, '']);
+    expect(fs.existsSync(path.join(copy, 'state', 'tx-journal.json'))).toBe(true);
+    fs.rmSync(store(dir), { recursive: true });
+    fs.cpSync(copy, store(dir), { recursive: true });
+    const now = paperFiles(dir);
+    const answer = leftAlone(dir);
+    expect(paperFiles(dir)).toEqual(now);
+    expect(read(dir, INTRO)).toContain('direct human approval');
+    expect(answer).toMatchObject({ reason: 'may-be-older', leftStanding: [INTRO, METHODS] });
+  });
+
+  it('v7: never undone, taken out and typed again by hand: what is typed stays, the rest is told', () => {
+    const { dir, ids } = paper();
+    const before = read(dir, INTRO);
+    dieAccepting(dir, ids, 'sources_applied');
+    const accepted = read(dir, INTRO);
+    fs.writeFileSync(path.join(dir, INTRO), before);
+    fs.writeFileSync(path.join(dir, INTRO), accepted);
+    const answer = leftAlone(dir);
+    expect(answer).toMatchObject({ reason: 'written-again', leftStanding: [INTRO, METHODS] });
+    expect(answer.message).toContain(
+      `had stopped half way, and ${INTRO} has just the words it put in, but was written again since, by hand or by a program that saved it. Nothing was undone, as those words can be yours; what the accept wrote into ${METHODS} is still there.`,
+    );
+    expect((answer.keptTexts as { file: string }[]).map(({ file }) => file)).toEqual([
+      ...[INTRO, INTRO],
+      ...[METHODS, METHODS],
+    ]);
+  });
+
+  it('v8: cut off on one computer, looked at on another first: told there, nothing changed', () => {
+    const { dir, ids } = paper();
+    dieAccepting(dir, ids, 'sources_applied');
+    const here = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = tempDir('palimtex-other-computer-');
+    try {
+      expect(leftAlone(dir)).toMatchObject({
+        reason: 'may-be-older',
+        leftStanding: [INTRO, METHODS],
+      });
+    } finally {
+      process.env[MACHINE_DIR_ENV] = here;
+    }
+  });
+});
+
 describe("an agent's decision when the paper's settings cannot be read as they stand", () => {
   const AS_AGENT = [
     ...['--actor-kind', 'agent', '--author', 'review-agent', '--on-behalf-of', 'sam'],
@@ -418,14 +602,100 @@ describe("an agent's decision when the paper's settings cannot be read as they s
       const refused = cli(dir, ...command, ...AS_AGENT);
       expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_UNKNOWN');
       expect(refused.json.error?.message).toContain(
-        'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or writes "review": { "delegatedDecisions": "allowed" } in palimtex/config.json.',
+        'To let agents decide again, a person chooses Allowed under Agents’ Decisions in PalimTeX’s Settings, or runs “palimtex agent-decisions allowed --human-confirm”.',
       );
     }
     expect(paperFiles(dir)).toEqual(now);
-    // As the sentence says.
+    // Written by hand it counts too, in a paper where nobody has chosen yet.
     write({ delegatedDecisions: 'allowed' });
     data(cli(dir, 'batch', 'accept', batchId, ...AS_AGENT));
     expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it('KF-D146 v1: an older copy of the settings that says allowed, after a person turned it off', () => {
+    const { dir, batchId, ids } = paper();
+    const choose = (choice: string) =>
+      data(cli(dir, 'agent-decisions', choice, '--human-confirm', '--author', 'sam'));
+    expect(choose('allowed')).toEqual({ agentsMayDecide: true });
+    const older = fs.readFileSync(settingsFile(dir));
+    expect(choose('off')).toMatchObject({ agentsMayDecide: false });
+    fs.writeFileSync(settingsFile(dir), older);
+    const now = paperFiles(dir);
+    for (const command of [
+      ['batch', 'accept', batchId],
+      ['revisions', 'accept', ids[0]!],
+      ['revisions', 'reject', ids[1]!],
+    ]) {
+      const refused = cli(dir, ...command, ...AS_AGENT);
+      expect([refused.status, refused.json.error?.code]).toEqual([
+        2,
+        'DELEGATED_DECISIONS_UNKNOWN',
+      ]);
+      expect(refused.json.error?.message).toMatch(
+        /its settings \(palimtex\/config\.json\) say “allowed”, but by its history they were turned off \(last set to Off by sam on \d{4}-\d\d-\d\d at \d\d:\d\d\)\. Nothing was changed: sam decides in the review sidebar, or with --human-confirm\. The settings can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX\. To let agents decide again, a person chooses Allowed/,
+      );
+    }
+    expect(paperFiles(dir)).toEqual(now);
+    expect(data(cli(dir, 'agent-decisions'))).toMatchObject({
+      agentsMayDecide: false,
+      lastSetTo: 'off',
+      by: 'sam',
+    });
+    // Neither does the agent choose, nor anybody without saying that they are a person.
+    for (const [options, code] of [
+      [AS_AGENT.slice(0, 4), 'people_only'],
+      [[], 'HUMAN_CONFIRM_REQUIRED'],
+    ] as const) {
+      const refused = cli(dir, 'agent-decisions', 'allowed', ...options);
+      expect([refused.status, refused.json.error?.code]).toEqual([2, code]);
+    }
+    expect(data(cli(dir, 'agent-decisions')).agentsMayDecide).toBe(false);
+    expect(choose('allowed')).toEqual({ agentsMayDecide: true });
+    data(cli(dir, 'batch', 'accept', batchId, ...AS_AGENT));
+    expect(read(dir, INTRO)).toContain('direct human approval');
+  });
+
+  it('KF-D146 v12: all of `palimtex/` from before, where a co-author’s Off had only been read', () => {
+    const work: Record<string, (dir: string) => void> = {
+      'comments, status and verify': (dir) => {
+        for (const body of ['One', 'Two']) {
+          const about = ['--file', INTRO, '--line', '1', '--author', 'kim', '--body', body];
+          data(cli(dir, 'comments', 'add', ...about));
+        }
+        data(cli(dir, 'status'));
+        data(cli(dir, 'verify'));
+      },
+      'status alone': (dir) => void data(cli(dir, 'status')),
+      'a list of comments': (dir) => void data(cli(dir, 'comments', 'list')),
+    };
+    for (const [what, run] of Object.entries(work)) {
+      for (const before of ['allowed', undefined]) {
+        const { dir, ids } = paper();
+        if (before) data(cli(dir, 'agent-decisions', before, '--human-confirm'));
+        const older = tempDir('palimtex-older-');
+        fs.cpSync(path.join(dir, 'palimtex'), older, { recursive: true });
+        data(cli(dir, 'agent-decisions', 'off', '--human-confirm', '--author', 'sam'));
+        // It comes to a second computer, where nobody asks what the rule is.
+        const there = tempDir('palimtex-second-');
+        fs.cpSync(dir, there, { recursive: true });
+        const here = process.env[MACHINE_DIR_ENV];
+        process.env[MACHINE_DIR_ENV] = tempDir('palimtex-other-computer-');
+        try {
+          run(there);
+          fs.rmSync(path.join(there, 'palimtex'), { recursive: true });
+          fs.cpSync(older, path.join(there, 'palimtex'), { recursive: true });
+          const now = paperFiles(there);
+          const refused = cli(there, 'revisions', 'accept', ids[0]!, ...AS_AGENT);
+          expect([what, before, refused.json.error?.code]).toEqual([
+            ...[what, before, 'DELEGATED_DECISIONS_UNKNOWN'],
+          ]);
+          expect(refused.json.error?.message).toContain('last set to Off by sam on');
+          expect(paperFiles(there)).toEqual(now);
+        } finally {
+          process.env[MACHINE_DIR_ENV] = here;
+        }
+      }
+    }
   });
 
   it('settings lost and the history closed: `status` says so, and makes none', () => {

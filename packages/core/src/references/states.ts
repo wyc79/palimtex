@@ -23,6 +23,36 @@ export interface ReferencePdfName {
   name: string;
 }
 
+/**
+ * What of a PDF agrees with a reference's entry. All three make it sure when the entry gives no
+ * DOI or arXiv number and no other PDF agrees as well.
+ */
+export interface ReferenceSigns {
+  /** On lines of its own on the first page. */
+  title: boolean;
+  /** The first author's surname, on the first page or in the file's name. */
+  author: boolean;
+  /** On the first page, in the file's name, or in the PDF's own date. */
+  year: boolean;
+  /** Which agree and which do not, for the person who is asked. */
+  inWords: string;
+}
+
+/** What else a reference's PDF is found by: ways in which the person names it themselves. */
+export const FOUND_BY = {
+  file: 'The .bib file names this PDF',
+  number: 'The DOI or arXiv number agrees',
+  key: 'The PDF is named after the citation key',
+  person: 'You said it is this PDF',
+} as const;
+
+export type FoundBy = keyof typeof FOUND_BY;
+
+/** A PDF that may be a reference's, and what speaks for it. */
+export interface PossibleReferencePdf extends ReferencePdfName {
+  signs: ReferenceSigns;
+}
+
 /** One reference of the paper, and whether it has a PDF. */
 export interface ReferenceRow {
   key: string;
@@ -37,8 +67,14 @@ export interface ReferenceRow {
   inWords: string;
   /** Its PDF, also one without readable text. */
   pdf?: ReferencePdfName;
+  /** What its PDF was found by: its title, first author and year, or else... */
+  signs?: ReferenceSigns;
+  /** ...one of these. */
+  foundBy?: FoundBy;
+  /** The PDFs the person said are not it, of those that would be shown otherwise. */
+  refused?: ReferencePdfName[];
   /** Not sure: the PDFs it may be. */
-  possible?: ReferencePdfName[];
+  possible?: PossibleReferencePdf[];
   /** Why its PDF has no readable text, when it is not a scan. */
   problem?: string;
 }

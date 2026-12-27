@@ -314,6 +314,27 @@ describe('comment drafts kept by the host (KF D21)', () => {
     // Drafts are never review state: nothing about them in the project's files.
     expect(projectStateText(dir)).not.toMatch(/half typed/);
   });
+
+  it('gives Document View what waited there for the other half of a pair again, until it is stored (KF-D144 v13)', async () => {
+    const { dir, file } = docProject();
+    const memento = fakeMemento();
+    const held = {
+      relPath: 'main.tex',
+      source: fs.readFileSync(file, 'utf8'),
+      edits: [{ from: 42, to: 42, replacement: ' {half typed' }],
+      goesOnFrom: [],
+    };
+    const first = await startWindow(dir, file, memento);
+    await first.doc.send({ type: 'held.changed', held: [held] } as never);
+    closeWindow(first.context);
+    const again = await startWindow(dir, file, memento);
+    expect(lastOf(again.doc, 'drafts.load')).toMatchObject({ drafts: [], held: [held] });
+    expect(projectStateText(dir)).not.toMatch(/half typed/);
+    await again.doc.send({ type: 'held.changed', held: [] } as never);
+    closeWindow(again.context);
+    const last = await startWindow(dir, file, memento);
+    expect(lastOf(last.doc, 'drafts.load')).toEqual({ type: 'drafts.load', drafts: [] });
+  });
 });
 
 describe('a comment saved just before its view closes (KF D21 v23, v24)', () => {

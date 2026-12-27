@@ -8,6 +8,7 @@ import {
   applyOps,
   editsAfter,
   isChangingRevision,
+  madeFrom,
   makeOp,
   opsAfter,
   rebaseOp,
@@ -29,6 +30,7 @@ import { expect } from 'vitest';
 import {
   SuggestedText,
   createNativeEditingPlugins,
+  parseHeldTexts,
   palimtexSchema,
   patchRevisionIdsOnMarks,
   rewriteSuggestingTransaction,
@@ -58,7 +60,7 @@ export class Suggesting {
   private readonly texts = new Map<string, string>();
   /** Each decision the view asked for: the suggestion's words, and whether ⌘Z took them back. */
   settled: string[] = [];
-  readonly shown = new SuggestedText();
+  shown = new SuggestedText();
   state: EditorState;
   private clock = 0;
 
@@ -70,7 +72,14 @@ export class Suggesting {
     this.state = this.newState(this.shown.read(this.host())!);
   }
 
-  private host = () => ({ relPath: FILE, source: this.source, revisions: this.revisions });
+  /** Numbers of edits made from the view beside the text, which the host stores for it. */
+  private readonly here = new Set<string>();
+  private host = () => ({
+    relPath: FILE,
+    source: this.source,
+    revisions: this.revisions,
+    isOwn: (op: SourceOp) => this.here.has(op.opId),
+  });
   private newState = (doc: PMNode) =>
     EditorState.create({
       schema: palimtexSchema,
@@ -84,8 +93,18 @@ export class Suggesting {
       this.state = this.state.apply(rewriteSuggestingTransaction(this.state, tr));
       if (tr.docChanged) this.shown.edited(this.state.doc, { typing, at: this.clock });
     });
+    return this.leaves();
+  }
+  /** What the view does once the cursor is in another paragraph, or it lost the keys. */
+  private leaves(hasLeft = false): this {
+    const sign = () => this.shown.dollarSign(this.state, hasLeft);
+    for (let next = sign(); next; next = sign()) {
+      this.state = this.state.apply(next);
+      this.shown.signed(this.state.doc, this.clock);
+    }
     return this;
   }
+  blur = (): this => this.leaves(true);
   private find(words: string): number {
     let at = -1;
     this.state.doc.descendants((node, pos) => {
@@ -98,7 +117,7 @@ export class Suggesting {
   private put(from: number, to = from): this {
     const selection = TextSelection.create(this.state.doc, from, to);
     this.state = this.state.apply(this.state.tr.setSelection(selection));
-    return this;
+    return this.leaves();
   }
   select(words: string): this {
     const at = this.find(words);
@@ -123,6 +142,9 @@ export class Suggesting {
     const { doc } = this.state;
     const $from = TextSelection.near(doc.resolve(at % (doc.content.size + 1))).$from;
     return this.put($from.pos, Math.min($from.pos + length, $from.end()));
+  }
+  at(pos: number): this {
+    return this.put(pos);
   }
   all(): this {
     const { doc, tr } = this.state;
@@ -190,6 +212,26 @@ export class Suggesting {
       dispatch(this.state.tr.delete(from - 1, from));
     });
   }
+  /** The LaTeX of an equation or a figure changed in its box or its card. */
+  beside(latex: string, by: string): this {
+    const from = this.source.indexOf(latex);
+    if (from < 0) throw new Error(`not in the file: ${latex}`);
+    this.shown.changed({ from, to: from + latex.length, replacement: by }, this.state.doc);
+    return this;
+  }
+  /** A figure put in after some words with + Figure: the host makes the suggestion. */
+  figureAfter(words: string, latex: string, picture?: string): this {
+    const at = this.saved.indexOf(words) + words.length;
+    const op = makeOp(this.saved, FILE, at, at, latex, 'figure_insert');
+    this.here.add(op.opId);
+    const revision = this.store([op]);
+    if (picture) {
+      const stagedRelPath = `palimtex/staging/assets/${picture}`;
+      const asset = { assetOpId: 'AST-1', kind: 'import_new' as const, targetRelPath: picture };
+      revision.assetOps = [{ ...asset, stagedRelPath, sha256: '' }] as Revision['assetOps'];
+    }
+    return this.told();
+  }
   private press(step: 'undo' | 'redo'): this {
     const doc = this.shown.changeBack(step, this.state.doc);
     if (doc) this.state = this.newState(doc);
@@ -205,10 +247,13 @@ export class Suggesting {
     by = ANA,
     old: readonly Revision[] = [],
   ): Revision {
+    const ids = old.map((rev) => rev.revisionId);
+    const earlier = madeFrom(this.revisions, ids);
     const edits = editsAfter(
       old.flatMap((rev) => writtenEdits(rev)),
       ops,
       by,
+      earlier.flatMap((rev) => writtenEdits(rev)),
     );
     const revision: Revision = {
       revisionId: id,
@@ -216,7 +261,10 @@ export class Suggesting {
       commentIds: [],
       dependsOnRevisionIds: [],
       sourceOps: ops,
-      writtenBy: recordWriters(edits, [...old.flatMap((rev) => writersOf(rev)), by]),
+      writtenBy: recordWriters(edits, [
+        ...[...old, ...earlier].flatMap((rev) => writersOf(rev)),
+        by,
+      ]),
       assetOps: [],
       status: 'pending',
       explanation: '',
@@ -233,11 +281,33 @@ export class Suggesting {
       rev.revisionId === id ? { ...rev, status } : rev,
     );
   }
+  private supersede(id: string, supersededBy: string[]): void {
+    const decision = { outcome: 'superseded' as const, actor: ANA, at: NOW, supersededBy };
+    this.revisions = this.revisions.map((rev) =>
+      rev.revisionId === id ? { ...rev, status: 'superseded', decision } : rev,
+    );
+  }
+  /** The paper is closed while `meanwhile` happens, and opened again: a view of its own. */
+  away(meanwhile: () => void = () => {}): this {
+    const held = this.shown.heldIn(this.state.doc);
+    const kept = parseHeldTexts(JSON.parse(JSON.stringify(held ? [held] : [])));
+    this.isAway = true;
+    meanwhile();
+    this.isAway = false;
+    this.shown = new SuggestedText();
+    this.shown.me = ANA;
+    this.source = this.saved;
+    this.texts.set(sha256Pure(this.source), this.source);
+    this.state = this.newState(this.shown.read({ ...this.host(), held: kept[0] })!);
+    return this;
+  }
+  private isAway = false;
   /** The view is told what the host has now. */
   private told(reply: { created?: ReadonlySet<string>; refused?: readonly number[] } = {}): this {
+    if (this.isAway) return this;
     const doc = this.shown.read({ ...this.host(), ...reply }, this.state.doc);
     if (doc) this.state = this.newState(doc);
-    const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.toDraw());
+    const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.marked());
     if (patch) this.state = this.state.apply(patch);
     return this;
   }
@@ -266,9 +336,9 @@ export class Suggesting {
       }
       const replaced = item.action === 'supersede' ? item.oldRevisionIds : [];
       const old = this.revisions.filter((rev) => replaced.includes(rev.revisionId));
-      replaced.forEach((id) => this.settle(id, 'superseded'));
-      for (const sourceOps of placed)
-        created.add(this.store(sourceOps!, undefined, ANA, old).revisionId);
+      const made = placed.map((ops) => this.store(ops!, undefined, ANA, old).revisionId);
+      replaced.forEach((id) => this.supersede(id, made));
+      for (const id of made) created.add(id);
     }
     this.refused += refused.length;
     return this.told({ created, refused });
@@ -284,6 +354,19 @@ export class Suggesting {
   arrives(...changes: [string, string][]): this {
     return this.arrivesFrom(CLAUDE, ...changes);
   }
+  /** The same without the words that are there already: a paragraph after one is put in after it. */
+  arrivesOnly(...changes: [string, string][]): this {
+    const ops = changes.map(([words, by]) => {
+      const { from, to } = this.op(words, by);
+      if (by.startsWith(words))
+        return makeOp(this.saved, FILE, to, to, by.slice(words.length), 'insert');
+      if (by.endsWith(words))
+        return makeOp(this.saved, FILE, from, from, by.slice(0, -words.length), 'insert');
+      return this.op(words, by);
+    });
+    this.store(ops, `AGENT-${this.revisions.length + 1}`, CLAUDE);
+    return this.told();
+  }
   /** The same from anybody. */
   arrivesFrom(writer: Writer, ...changes: [string, string][]): this {
     this.store(
@@ -293,13 +376,13 @@ export class Suggesting {
     );
     return this.told();
   }
-  /** An agent suggests words after others. */
-  arrivesAfter(words: string, put: string): this {
+  /** An agent, or `writer`, suggests words after others. */
+  arrivesAfter(words: string, put: string, writer = CLAUDE): this {
     const at = this.saved.indexOf(words) + words.length;
     this.store(
       [makeOp(this.saved, FILE, at, at, put, 'insert')],
-      `AGENT-${this.revisions.length + 1}`,
-      CLAUDE,
+      `${writer.kind === 'agent' ? 'AGENT' : 'OTHER'}-${this.revisions.length + 1}`,
+      writer,
     );
     return this.told();
   }
@@ -320,7 +403,9 @@ export class Suggesting {
     if (status === 'rejected') return this.told();
     // Core carries the others through what it puts in the file.
     const after = applyOps(this.saved, rev.sourceOps);
-    this.move((op) => opsAfter([op], this.saved, after)?.[0]);
+    // One in conflict can have its old place past the file's end.
+    const isIn = (op: SourceOp) => op.to <= this.saved.length;
+    this.move((op) => (isIn(op) ? opsAfter([op], this.saved, after)?.[0] : undefined));
     this.saved = after;
     this.told();
     meanwhile();
@@ -332,15 +417,7 @@ export class Suggesting {
       (one) => isChangingRevision(one) && one.sourceOps[0]!.replacement === replacement,
     )!;
     const { revisionId } = this.store([...rev.sourceOps], undefined, ANA, [rev]);
-    this.revisions = this.revisions.map((one) =>
-      one === rev
-        ? {
-            ...one,
-            status: 'superseded',
-            decision: { outcome: 'superseded', actor: ANA, at: NOW, supersededBy: [revisionId] },
-          }
-        : one,
-    );
+    this.supersede(rev.revisionId, [revisionId]);
     return this.told();
   }
   /** Someone else changes the file; core moves the open suggestions to their words. */

@@ -466,6 +466,8 @@ export const WorkbenchMethods = {
   sideTabs: 'side.tabs',
   /** Saving by itself as the person has it now (`Saving`), when they changed that. */
   saving: 'doc.savingChoice',
+  /** What the Refresh button shows (`RefreshSaysDto`, KF D130). */
+  refreshSays: 'refresh.says',
   filesChanged: 'files.changed',
   agentState: 'agent.state',
   agentItem: 'agent.item',
@@ -473,10 +475,19 @@ export const WorkbenchMethods = {
   hostLog: 'host.log',
 } as const;
 
-/** Main → host requests. */
+/** What the Refresh button shows: that it looks, or what was found, short and in sentences. */
+export interface RefreshSaysDto {
+  isLooking: boolean;
+  short: string;
+  full: string;
+}
+
+/** Main → host requests, and what it tells the host. */
 export const HostControlMethods = {
   /** The window is closed: answered once every file being saved is whole. */
   finish: 'host.finish',
+  /** Told whenever the window comes to the front, or something else does (`{ inFront }`). */
+  inFront: 'host.inFront',
 } as const;
 
 /** Host → main requests (native things only the main process can do). */

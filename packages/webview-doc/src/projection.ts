@@ -715,7 +715,13 @@ export function withBlocksOf(
     return byEntry;
   };
   const [theirs, own] = [blocksOf(shown), blocksOf(next)];
-  const blocks = proj.entries.flatMap((entry) => (keeps(entry) ? theirs : own).get(entry) ?? []);
+  const [first] = proj.entries;
+  // What is put in before the first block of the file is drawn with that one.
+  const before = (first && keeps(first) ? theirs : own).get(undefined) ?? [];
+  const blocks = [
+    ...before,
+    ...proj.entries.flatMap((entry) => (keeps(entry) ? theirs : own).get(entry) ?? []),
+  ];
   return blocks.length > 0 ? next.type.create(next.attrs, blocks) : next;
 }
 
@@ -827,7 +833,18 @@ function keptEntry(
 ): { node: PMNode; entry: ProjectedBlockEntry } {
   const offsetMap: number[] = [];
   const attrs = { ...node.attrs, blockId, sourceFrom: at, sourceTo: to };
-  const placed = node.type.create(attrs, node.content);
+  // A paragraph taken into a list has the ID of another block by now: an item's is its list's.
+  const items = node.children.map((item, i) =>
+    item.type.name === 'list_item'
+      ? item.type.create(
+          item.attrs,
+          item.children.map((words) =>
+            words.type.create({ ...words.attrs, blockId: `${blockId}-li-${i}` }, words.content),
+          ),
+        )
+      : item,
+  );
+  const placed = node.type.create(attrs, items);
   const initialSerialized = serializeBlockNode(node);
   for (let i = at; offsetMap.length < initialSerialized.length; i++) {
     offsetMap.push(i);
@@ -1341,7 +1358,15 @@ export function diffProjectedBlocksToSourceOps(
         prevResult.entries.slice(prevIdx + 1).some((e) => e.blockId === nextIdAttr);
       if (!isUpcomingPrev) {
         const insertPos = prevEntry.contentFrom;
-        const snippet = `${serializeBlockNode(nextNode)}\n\n`;
+        // A paragraph has a blank line before it, too, where the file goes on in the next line.
+        const isFirst = ops.at(-1)?.from !== insertPos;
+        const above = originalSource.slice(0, insertPos);
+        const missing = 2 - lineBreaks(above.slice(above.trimEnd().length));
+        const before =
+          isFirst && nextNode.type.name === 'paragraph' && above.trim() && missing > 0
+            ? '\n'.repeat(missing)
+            : '';
+        const snippet = `${before}${serializeBlockNode(nextNode)}\n\n`;
         const kind: SourceOpKind =
           nextNode.type.name === 'figure_block' ? 'figure_insert' : 'insert';
         ops.push(makeOp(originalSource, relPath, insertPos, insertPos, snippet, kind));
@@ -1396,7 +1421,15 @@ export function diffProjectedBlocksToSourceOps(
         continue;
       }
       const prevBefore = prevResult.entries[prevIdx - 1];
-      const delFrom = prevBefore ? endInFile(prevBefore) : prevEntry.contentFrom;
+      const last = ops.at(-1);
+      const isBeside = last?.to === prevEntry.contentFrom;
+      if (isBeside && last?.from === last?.to) {
+        // A block just put in before it stays, and is the last one now: no blank line comes after.
+        const { from, replacement, kind } = last!;
+        const words = replacement.replace(/\n\n$/, '');
+        ops[ops.length - 1] = makeOp(originalSource, relPath, from, from, words, kind);
+      }
+      const delFrom = prevBefore && !isBeside ? endInFile(prevBefore) : prevEntry.contentFrom;
       deletedRanges.push([delFrom, prevEntry.contentTo]);
       ops.push(makeOp(originalSource, relPath, delFrom, prevEntry.contentTo, '', 'delete'));
       prevIdx += 1;

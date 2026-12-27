@@ -4,7 +4,13 @@
  * order or at once), and the text typed, selected and read as a person does. Load
  * suggesting-host-inbox.js before the bundle: it keeps what the view sends.
  */
-import { editsAfter, recordWriters, writersOf, writtenEdits } from '/core/revisions/writers.js';
+import {
+  editsAfter,
+  madeFrom,
+  recordWriters,
+  writersOf,
+  writtenEdits,
+} from '/core/revisions/writers.js';
 import { opsAfter } from '/core/source/edit-history.js';
 import { rebaseOp, validateOp } from '/core/source/ops.js';
 import { sha256Pure } from '/core/util/sha256-pure.js';
@@ -25,6 +31,8 @@ export const propose = (inputs, batchName, by = PERSON, old = []) =>
   inputs.map((input) => {
     revSeq += 1;
     const id = `REV-${String(revSeq).padStart(3, '0')}`;
+    const replaced = old.map((one) => one.revisionId);
+    const earlier = madeFrom(store.values(), replaced);
     const rev = {
       revisionId: id,
       batchId: `BATCH-${id}`,
@@ -36,10 +44,11 @@ export const propose = (inputs, batchName, by = PERSON, old = []) =>
           old.flatMap((one) => writtenEdits(one)),
           input.sourceOps,
           by,
+          earlier.flatMap((one) => writtenEdits(one)),
         ),
-        [...old.flatMap((one) => writersOf(one)), by],
+        [...[...old, ...earlier].flatMap((one) => writersOf(one)), by],
       ),
-      assetOps: [],
+      assetOps: input.assetOps ?? [],
       status: 'pending',
       explanation: input.explanation ?? batchName,
       citedHistoryIds: [],
@@ -105,7 +114,11 @@ export const applySync = (msg) => {
     const old = item.action === 'supersede' ? item.oldRevisionIds : [];
     for (const id of old) settle(id, 'superseded');
     const replaced = old.flatMap((id) => store.get(id) ?? []);
-    created.push(...propose(revisions, item.batchName, PERSON, replaced));
+    const made = propose(revisions, item.batchName, PERSON, replaced);
+    const supersededBy = made.map((rev) => rev.revisionId);
+    for (const rev of replaced)
+      rev.decision = { outcome: 'superseded', actor: PERSON, at: rev.updatedAt, supersededBy };
+    created.push(...made);
   }
   return {
     ...{ created, settled },
@@ -359,3 +372,40 @@ export const text = [
   'Each station was timed over one week.',
   '',
 ].join('\n');
+/** The open suggestions on a file, by who has words in them: an agent, or whoever types (`me`). */
+export const whose = (relPath) =>
+  activeOn(relPath)
+    .map((rev) => {
+      const who = rev.writtenBy.writers.map(({ kind }) => (kind === 'agent' ? 'agent' : 'me'));
+      const edits = rev.sourceOps.map((op) => `${op.expectedOriginal}>${op.replacement}`);
+      return `${who.join('+')}: ${edits.join(' ; ')}`;
+    })
+    .sort();
+export const isStored = (relPath, expected, when) =>
+  check(
+    JSON.stringify(whose(relPath)) === JSON.stringify([...expected].sort()),
+    `${when}: ${visible(whose(relPath))}, not ${visible(expected)}`,
+  );
+export const enter = async () => {
+  await pressKey('Enter');
+  await wait(60);
+};
+/**
+ * An agent's suggestion on “layout” waits while the person does something elsewhere in `paper`,
+ * which is `mine`, and takes it back with `back` ⌘Z.
+ */
+export const beside = async (relPath, paper, act, mine, back = 1) => {
+  await loadDoc(relPath, paper);
+  const agents = await suggestedByAgent(['layout', 'plan']);
+  await settleHost();
+  const before = drawn();
+  await act();
+  await settleHost();
+  isStored(relPath, ['agent: layout>plan', ...mine.map((edit) => `me: ${edit}`)], 'stored');
+  check(agents.status === 'pending', `the agent’s is ${agents.status}`);
+  for (let i = 0; i < back; i++) await press('z');
+  check(drawn() === before, `after ⌘Z: ${visible(drawn())}, not ${visible(before)}`);
+  await settleHost();
+  isStored(relPath, ['agent: layout>plan'], 'after ⌘Z');
+  check(agents.status === 'pending', `the agent’s is ${agents.status} after ⌘Z`);
+};
