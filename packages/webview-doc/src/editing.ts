@@ -591,10 +591,11 @@ export function percentSigns(
 }
 
 /**
- * The first `$` typed or pasted with no other in its paragraph, written as the sign a reader sees,
- * `\\$` in the file, as a `%` is: once the person has left the paragraph, or the text (`hasLeft`);
- * while they are in it, it can begin a formula (KF D144). `isTyped`: whether the `$` at a place was
- * put in here; one of the paper, or that another program suggests, is left as it is.
+ * The first `$` typed or pasted with no other in its paragraph, or none on its side of a formula,
+ * written as the sign a reader sees, `\\$` in the file, as a `%` is: once the person has left the
+ * paragraph, or the text (`hasLeft`); while they are in it, it can begin a formula (KF D144).
+ * `isTyped`: whether the `$` at a place was put in here; one of the paper, or that another program
+ * suggests, is left as it is.
  */
 export function dollarSign(
   { doc, selection, tr }: EditorState,
@@ -607,15 +608,24 @@ export function dollarSign(
     if (!node.isTextblock) return true;
     const [start, end] = [pos + 1, pos + 1 + node.content.size];
     if (!hasLeft && start <= selection.head && selection.head <= end) return false;
-    let words = '';
-    node.forEach((child) => {
+    // A formula ends and begins between these: a `$` on one side of it has none on the other.
+    const parts = [{ from: start, words: '' }];
+    node.forEach((child, offset) => {
       const isStruck = child.marks.some(({ type }) => type.name === 'pending_delete');
-      words += child.isText && !isStruck ? child.text! : '\ufffc'.repeat(child.nodeSize);
+      const isFormula = child.type.name === 'inline_math' && !isStruck;
+      if (isFormula) parts.push({ from: start + offset + child.nodeSize, words: '' });
+      else
+        parts.at(-1)!.words +=
+          child.isText && !isStruck ? child.text! : '\ufffc'.repeat(child.nodeSize);
     });
-    const alone = loneDollar(words);
-    const at = start + (alone ?? 0);
-    const there = alone === undefined ? null : doc.nodeAt(at);
-    if (there && isTyped(at, there)) tr.replaceWith(at, at + 1, sign.mark(there.marks));
+    for (const { from, words } of parts) {
+      const alone = loneDollar(words);
+      const at = from + (alone ?? 0);
+      const there = alone === undefined ? null : doc.nodeAt(at);
+      if (!there || !isTyped(at, there)) continue;
+      tr.replaceWith(at, at + 1, sign.mark(there.marks));
+      break;
+    }
     return false;
   });
   return tr.docChanged ? tr : undefined;

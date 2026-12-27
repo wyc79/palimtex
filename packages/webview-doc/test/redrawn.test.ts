@@ -5,6 +5,7 @@ import { AllSelection, EditorState, NodeSelection, TextSelection } from 'prosemi
 import { describe, expect, it } from 'vitest';
 import { EditHistory, applyTextChanges, partition, textChanges } from '@palimtex/core/browser';
 import { palimtexSchema, projectLatexToDoc } from '@palimtex/webview-doc';
+import { dollarSign } from '../src/editing.js';
 import {
   changesMade,
   endOfChanges,
@@ -296,6 +297,57 @@ describe('KF-D169: what is around a figure that is taken out', () => {
     expect(last(paste(new Page(paper).select('Quiet tail line.'), copied))).toBe('A kettle.\n');
     const both = [paragraph.create(null, words('One pot.')), copied];
     expect(last(paste(new Page(paper).at('tail'), ...both))).toContain('A kettle. line.');
+  });
+});
+
+describe('KF-D144: a $ typed beside a formula', () => {
+  const PAPER = 'Some words of $t = 4$ pots, and $x$.\n\nTwo cups.\n';
+  const signed = (page: Page) => {
+    for (;;) {
+      const sign = dollarSign(page.state, true, () => true);
+      if (!sign) return page.text;
+      page.state = page.state.apply(sign);
+    }
+  };
+  const formulas = (page: Page) => {
+    const found: string[] = [];
+    page.state.doc.descendants(({ type, attrs }) => {
+      if (type.name === 'inline_math') found.push(String(attrs.raw));
+    });
+    return found;
+  };
+
+  it('never takes the formula’s, whatever comes back between the keys', () => {
+    for (const isSlow of [false, true])
+      for (const [at, typed, written] of [
+        ['words', ' $5', ' \\$5'],
+        ['pots', ' $5 or $6', ' $5 or $6'],
+        ['pots', ' $5', ' \\$5'],
+        ['words', ' {$5}', ' {\\$5}'],
+        // The same formula right before the one there: what follows is typed after it.
+        ['and ', '$x$, a ', '$x$, a '],
+      ] as const) {
+        const page = new Page(PAPER).at(at);
+        for (const letter of typed) {
+          page.type(letter);
+          if (isSlow) page.drawn();
+          expect(formulas(page).slice(-2)).toContain('$x$');
+          expect(formulas(page)).toContain('$t = 4$');
+        }
+        expect(signed(page)).toBe(PAPER.replace(at, () => `${at}${written}`));
+      }
+  });
+
+  it('one on each side of a formula is two signs', () => {
+    const page = new Page(PAPER).at('words').type(' $5').drawn().at('pots').type(' $6').drawn();
+    expect(formulas(page)).toEqual(['$t = 4$', '$x$']);
+    expect(signed(page)).toBe(PAPER.replace('words', 'words \\$5').replace('pots', 'pots \\$6'));
+  });
+
+  it('taken back, the paragraph is as it was', () => {
+    const page = new Page(PAPER).at('words').type(' $5').drawn();
+    expect(page.drawn(PAPER).blocks).toEqual(new Page(PAPER).blocks);
+    expect(formulas(page)).toEqual(['$t = 4$', '$x$']);
   });
 });
 

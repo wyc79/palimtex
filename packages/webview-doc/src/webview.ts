@@ -3091,9 +3091,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const isSuggesting = currentMode === 'suggesting';
     // In Editing it is in the file as `$` already, as it was typed.
     let change: TextChange | undefined;
-    const isTyped = (at: number) => {
+    const isTyped = (at: number, { marks }: PMNode) => {
       const text = sentText ?? currentSource;
-      const { doc } = view.state.tr.replaceWith(at, at + 1, palimtexSchema.text('\\$'));
+      const { doc } = view.state.tr.replaceWith(at, at + 1, palimtexSchema.text('\\$', marks));
       const [sign] = textChanges(text, textOfPage(currentProj, doc));
       if (!sign || hadLoneDollar(textOfOthers, text, sign.from)) return false;
       change = { from: sign.from, removed: '$', inserted: '\\$' };
@@ -3639,7 +3639,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     },
     handleDOMEvents: {
       blur: () => {
-        writeDollarSigns(true);
+        // In the field of a command picked in the text, the person is still in their sentence.
+        if (cmdController.getState().stage !== 'parameterizing') writeDollarSigns(true);
         return false;
       },
       compositionstart: () => {

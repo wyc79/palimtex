@@ -3,7 +3,7 @@
  * sent it back or others changed it (KF-D137): the cursor's place, told block by block, the
  * paragraphs that have no words yet, words that are LaTeX only half written, and what is selected.
  */
-import type { Node as PMNode } from 'prosemirror-model';
+import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import { type EditorState, NodeSelection, type Selection, TextSelection } from 'prosemirror-state';
 import { Transform } from 'prosemirror-transform';
 import {
@@ -25,6 +25,7 @@ import {
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
   inlineRuns,
+  inlineTokensToPMNodes,
   isBlankParagraph,
   missingBreaks,
   placesOf,
@@ -36,6 +37,9 @@ import { palimtexSchema } from './schema.js';
 
 /** Stands in the text a page says where a block's words begin and end, to find that; in no paper. */
 const HERE = '\ue0ff';
+/** Stand for a `$` and a backslash that are text, while the words around them are read; in no paper. */
+const [SIGN, BACKSLASH] = ['\ue0fe', '\ue0fd'];
+const SIGNS = new RegExp(`[${SIGN}${BACKSLASH}]`, 'g');
 
 /** What stands around the words of a block, for each run of them: an item's command, and spaces. */
 const aroundWords = (node: PMNode): string[] =>
@@ -45,7 +49,32 @@ const aroundWords = (node: PMNode): string[] =>
     return `${lead}|${before}|${after}`;
   });
 
-/** Whether the words of a block, read from a file, would be shown as they are, each in its place. */
+/** A block with each run of text and each unit in its words by `change`. */
+const withWords = (block: PMNode, change: (words: PMNode) => PMNode): PMNode =>
+  block.copy(
+    Fragment.fromArray(
+      block.children.map((one) => (one.isInline ? change(one) : withWords(one, change))),
+    ),
+  );
+
+/** A unit written with other LaTeX. */
+const unitWith = (unit: PMNode, raw: string): PMNode =>
+  unit.type.create({ ...unit.attrs, raw }, null, unit.marks);
+
+/** Where the formulas in the words of a block begin, in its LaTeX. */
+function formulasIn(block: PMNode): number[] {
+  const marked = withWords(block, (one) =>
+    one.type.name === 'inline_math' ? unitWith(one, HERE + String(one.attrs.raw)) : one,
+  );
+  let at = 0;
+  const parts = serializeBlockNode(marked).split(HERE);
+  return parts.slice(0, -1).map((latex) => (at += latex.length));
+}
+
+/**
+ * Whether the words of a block, read from a file, would be shown as they are, each in its place,
+ * with every formula there is: a `$` typed before one would begin another that ends in it (KF D144).
+ */
 function readsAsItself(node: PMNode): boolean {
   if (node.type.name === 'caption_block') {
     // A caption is shown without the spaces at its ends.
@@ -55,6 +84,8 @@ function readsAsItself(node: PMNode): boolean {
   const { doc } = projectLatexToDoc(serializeBlockNode(node));
   const read = doc.firstChild!;
   if (doc.childCount !== 1 || read.type !== node.type) return false;
+  const formulas = formulasIn(read);
+  if (!formulasIn(node).every((formula) => formulas.includes(formula))) return false;
   return aroundWords(read).join('\n') === aroundWords(node).join('\n');
 }
 
@@ -162,15 +193,20 @@ function keptBlocks(
   isCursorStaying: boolean,
 ): KeptHere[] {
   const asDrawn = new Set(proj.doc.children);
-  const found: Array<{ node: PMNode; pos: number; cursor?: number | undefined }> = [];
+  const found: Array<{
+    node: PMNode;
+    pos: number;
+    cursor?: number | undefined;
+    isNamed: boolean;
+  }> = [];
   doc.forEach((node, pos) => {
     if (inlineRuns(node).length === 0) return;
     const isKept = proj.entryById.get(String(node.attrs.blockId))?.isKept;
     if (asDrawn.has(node) && !isKept) return;
     const here = cursor > pos && cursor < pos + node.nodeSize ? cursor - pos : undefined;
-    const isDone = here === undefined || !isNaming(doc, cursor);
-    if (!isBlankParagraph(node) && isDone && readsAsItself(node)) return;
-    found.push({ node, pos, cursor: here });
+    const isNamed = here !== undefined && isNaming(doc, cursor);
+    if (!isBlankParagraph(node) && !isNamed && readsAsItself(node)) return;
+    found.push({ node, pos, cursor: here, isNamed });
   });
   if (found.length === 0) return [];
 
@@ -191,12 +227,14 @@ function keptBlocks(
     const after = serializeBlockNode(node).length - runs.at(-1)!.serTo;
     return { from: marks[2 * i]! - runs[0]!.serFrom, to: marks[2 * i + 1]! + after };
   });
-  const written = found.flatMap(({ node, cursor: here }, i): KeptHere[] => {
+  const written = found.flatMap(({ node, cursor: here, isNamed }, i): KeptHere[] => {
     if (isBlankParagraph(node)) return [];
     const at = placesOnceMade(places[i]!.from, changes)[1]!;
     const to = placesOnceMade(places[i]!.to, changes)[0]!;
-    const words = asWritten(node, next.slice(at, to));
-    return words ? [{ at, to, node: words, cursor: here }] : [];
+    const words = asWritten(node, next.slice(at, to), isNamed);
+    // Taken back, or made whole by others: it is read as any other block.
+    if (!words || (words !== node && !isNamed && readsAsItself(words))) return [];
+    return [{ at, to, node: words, cursor: here }];
   });
   for (const block of written)
     if (block.cursor !== undefined || takesInMore(next, written, block)) kept.set(block.at, block);
@@ -218,8 +256,12 @@ function keptBlocks(
   return [...kept.values()].sort((a, b) => a.at - b.at);
 }
 
-/** `node` with `latex` for its own, as text where that is another; undefined when it cannot be. */
-function asWritten(node: PMNode, latex: string): PMNode | undefined {
+/**
+ * `node` with `latex` for its own: with what was a unit still one, and what was typed of another as
+ * the text it was, or all of it as text. `isNamed`: the last letter typed is of a command's name,
+ * which goes on. Undefined when it cannot be.
+ */
+function asWritten(node: PMNode, latex: string, isNamed: boolean): PMNode | undefined {
   const inOneLine = (text: string) => text.replace(/\r\n|\n|\r/g, ' ');
   const isIt = (made: PMNode) => inOneLine(serializeBlockNode(made)) === inOneLine(latex);
   if (isIt(node)) return node;
@@ -227,6 +269,28 @@ function asWritten(node: PMNode, latex: string): PMNode | undefined {
   if (!latex || !run || node.type.name.endsWith('_list')) return undefined;
   const after = serializeBlockNode(node).length - run.serTo;
   const words = inOneLine(latex.slice(run.serFrom, latex.length - after));
+  // A `$` that is text on the page begins no formula, and such a command no unit: a letter stands
+  // in the place of the sign while they are read.
+  const asLetters = (text: string) =>
+    text.replace(/\\[\s\S]|\$/g, (one) => {
+      if (one === '$') return SIGN;
+      return isNamed && /[A-Za-z]/.test(one) ? BACKSLASH + one[1] : one;
+    });
+  const asSigns = (text: string) => text.replaceAll(SIGN, '$').replaceAll(BACKSLASH, '\\');
+  const asText = (text: PMNode, words: string) => palimtexSchema.text(words, text.marks);
+  const typed = withWords(node, (one) => (one.isText ? asText(one, asLetters(one.text!)) : one));
+  const changes = textChanges(serializeBlockNode(node), inOneLine(latex));
+  let masked = words;
+  for (const { index, 0: letter } of serializeBlockNode(typed).matchAll(SIGNS)) {
+    const at = placeAfter(index, changes) - run.serFrom;
+    if (masked[at] === asSigns(letter))
+      masked = masked.slice(0, at) + letter + masked.slice(at + 1);
+  }
+  const { nodes, hasComment } = inlineTokensToPMNodes(masked, 0, [], []);
+  const read = withWords(node.type.create(node.attrs, nodes), (one) =>
+    one.isText ? asText(one, asSigns(one.text!)) : unitWith(one, asSigns(String(one.attrs.raw))),
+  );
+  if (!hasComment && isIt(read)) return read;
   const made = node.type.create(node.attrs, words ? palimtexSchema.text(words) : undefined);
   return isIt(made) ? made : undefined;
 }
