@@ -180,17 +180,13 @@ const splitItem: Command = (state, dispatch, view) =>
     view,
   );
 
-export const safeEnterCommand: Command = chainCommands(
-  blockEnterInCaption,
-  splitItem,
-  baseKeymap['Enter']!,
-);
+const splitHere: Command = chainCommands(blockEnterInCaption, splitItem, baseKeymap['Enter']!);
 
 /**
- * Enter in Editing: a formula, a citation or other unit that Backspace or Delete chose stays, in a
- * list too. The new line is put in before it, and so is what is typed next (KF D145).
+ * Enter: a formula, a citation or other unit that Backspace or Delete chose stays, in a list too.
+ * The new line is put in before it, and so is what is typed next (KF D145, D168).
  */
-export const enterInEditing: Command = (state, dispatch, view) => {
+export const safeEnterCommand: Command = (state, dispatch, view) => {
   const { doc, selection } = state;
   const hasCaption = doc.nodeAt(selection.to)?.type.name === 'caption_block';
   // After a figure's caption, and not between the two; above the first card of a paper as ever.
@@ -202,7 +198,7 @@ export const enterInEditing: Command = (state, dispatch, view) => {
   const from = isUnit
     ? state.apply(state.tr.setSelection(TextSelection.create(doc, selection.from)))
     : state;
-  return safeEnterCommand(from, dispatch, view);
+  return splitHere(from, dispatch, view);
 };
 
 /** Whether a figure's card, a displayed equation, a table or a note is chosen, as a whole. */
@@ -544,8 +540,7 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
       ...baseKeymap,
       Backspace: safeBackspace,
       Delete: safeDelete,
-      Enter: (state, dispatch, view) =>
-        (getMode() === 'editing' ? enterInEditing : safeEnterCommand)(state, dispatch, view),
+      Enter: safeEnterCommand,
       'Mod-b': toggleBoldCommand,
       'Mod-B': toggleBoldCommand,
       'Mod-i': toggleItalicCommand,

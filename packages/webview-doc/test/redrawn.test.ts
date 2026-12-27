@@ -15,8 +15,9 @@ import {
   projectLatexToDoc,
   safeBackspace,
   safeDelete,
+  safeEnterCommand,
 } from '@palimtex/webview-doc';
-import { editAfterCard, enterInEditing, roomForWord } from '../src/editing.js';
+import { editAfterCard, roomForWord } from '../src/editing.js';
 import {
   changesMade,
   drawnAnew,
@@ -84,7 +85,7 @@ class Page {
     return this;
   }
   enter(): this {
-    this.run(enterInEditing);
+    this.run(safeEnterCommand);
     return this;
   }
   backspace(): this {
