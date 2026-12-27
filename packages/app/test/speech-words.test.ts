@@ -5,49 +5,53 @@ import { spaced } from '../src/shared/dictation.js';
 import { OrdinaryWords } from '../src/speech/ordinary-words.js';
 import { closeWritten, putWordsRight, withoutList } from '../src/speech/put-right.js';
 
-const WORDS = [
-  ...['Tidefold', 'Quillon', 'HALDEN-3', 'MRQ', 'Oyelaran', 'Várga', 'Lindqvist'],
-  ...['t-SNE', 'Backup', 'Ama Oyelaran'],
+const TERMS = ['Tidefold', 'Quillon', 'HALDEN-3', 'MRQ', 't-SNE', 'Backup'];
+const PEOPLE = [
+  ...['Oyelaran', 'Várga', 'Lindqvist', 'Ama Oyelaran', 'Newman'],
+  ...['Zhang', 'Liang', 'Hoffmann'],
 ];
+const WORDS = [...TERMS, ...PEOPLE];
 /** Stand in for the computer's word list and for its spelling, which knows other languages too. */
 const LIST = new OrdinaryWords(
   `the and a against beat is of loss data back up report said tide fold opposite but was use
   before ask whether quill quilt million vulgar backup sentence motivation caption please halogen
-  linguist one in on we only test keep`.replaceAll(/\s+/g, '\n'),
+  linguist one in on we only test keep new man good`.replaceAll(/\s+/g, '\n'),
 );
-const SPELLED_RIGHT = new Set(['baseline', 'dataset', 'verga', 'Verga', 'tidefold', 'Oyelerin']);
+const SPELLED_RIGHT = new Set([
+  ...['baseline', 'dataset', 'verga', 'Verga', 'tidefold', 'Oyelerin', 'Vargas'],
+  ...['Zheng', 'Jiang', 'Hoffman', 'Hoffmann', 'Li', 'Ang'],
+]);
 const isOrdinary = LIST.test(SPELLED_RIGHT);
 const right = (text: string, words = WORDS, written: string[] = []) =>
-  putWordsRight(text, { words, written, isOrdinary });
+  putWordsRight(text, { words, people: PEOPLE, written, isOrdinary });
+/** With words the person listed in Settings. */
+const withOwn = (text: string, own: string[]) =>
+  putWordsRight(text, { words: [...own, ...WORDS], people: PEOPLE, own, written: [], isOrdinary });
 
 describe('the paper’s words put right in what was said', () => {
   it.each([
     // As a model wrote them from sound files.
     ['Tide fold beats the Quillan loss.', 'Tidefold beats the Quillon loss.'],
     [
-      'Ask Oyelerin whether thequillin loss was used',
+      'Ask Oyelaran whether thequillin loss was used',
       'Ask Oyelaran whether the Quillon loss was used',
     ],
-    ['but Verga report the opposite', 'but Várga report the opposite'],
     // By sound.
     ['the Kwillon loss', 'the Quillon loss'],
-    ['Lindkvist said', 'Lindqvist said'],
     // Capitals, hyphens and accents of a word it got right.
     ['tidefold on halden3 and tsne', 'Tidefold on HALDEN-3 and t-SNE'],
     ['ama oyelaran said', 'Ama Oyelaran said'],
     ['the mrq is', 'the MRQ is'],
+    ['but Varga report the opposite', 'but Várga report the opposite'],
     // More than one, and whose.
-    ['two Quillins and Vargas data', 'two Quillons and Vargas data'],
-    ['Oyelaren’s data', 'Oyelaran’s data'],
-    // A name nobody has heard, heard as two.
-    ['loss, but Oy Elerin said', 'loss, but Oyelaran said'],
+    ['two Quillins of data', 'two Quillons of data'],
+    ['oyelaran’s data', 'Oyelaran’s data'],
     // With its number, which has to be the same.
     ['the loss on Haldin 3, but', 'the loss on HALDEN-3, but'],
     // In the middle of Chinese.
     ['这一段的quillan loss不够清楚', '这一段的Quillon loss不够清楚'],
   ])('%s', (said, meant) => {
-    // "Vargas" is Várga with an s: accents are the paper's.
-    expect(right(said)).toBe(meant.replace('Vargas', 'Várgas'));
+    expect(right(said)).toBe(meant);
   });
 
   it.each([
@@ -72,28 +76,86 @@ describe('the paper’s words put right in what was said', () => {
     'against the Elerin loss',
     'the loss on Haldin 4, but',
     'as Holm 3 said',
-    // Two letters off in a short name.
-    'but Vagar said',
+    // Two known words that only together are a name of the paper.
+    'the new man is, and Li Ang said',
     '12 of 30',
     '',
   ])('leaves alone: %s', (said) => {
     expect(right(said)).toBe(said);
   });
 
+  it.each([
+    // The review's replay: both names were said, and written, as they stand here.
+    'We should also cite Zheng here, and compare with Jiang.',
+    'but Verga report the opposite, and Vargas too',
+    'as Hoffman said',
+    // Slips, as far as anybody can tell; or people nobody has heard of.
+    'Ask Oyelaren and Oyalaran, or Oyelerin',
+    'loss, but Oy Elerin said',
+    'but Lindkvist said',
+  ])('never makes one person another: %s', (said) => {
+    expect(right(said)).toBe(said);
+  });
+
+  it('never makes one person another, whoever they are (as a property)', () => {
+    const part = fc.constantFrom(
+      ...[
+        'zh',
+        'ang',
+        'eng',
+        'ong',
+        'hal',
+        'ber',
+        'sen',
+        'son',
+        'sson',
+        'mann',
+        'man',
+        'ova',
+        'ow',
+      ],
+      ...['ko', 'vic', 'vich', 'ola', 'ayo', 'ran', 'ren', 'qvist', 'kvist', 'berg', 'ei', 'ie'],
+    );
+    const name = fc
+      .array(part, { minLength: 2, maxLength: 4 })
+      .map((parts) => parts.join(''))
+      .map((word) => word[0]!.toUpperCase() + word.slice(1));
+    fc.assert(
+      fc.property(fc.array(name, { minLength: 1, maxLength: 15 }), name, (people, said) => {
+        const asked = { words: [...TERMS, ...people], people, written: [] };
+        const isKnown = () => false; // the least a dictionary can say for them
+        const text = `We should also cite ${said} here`;
+        expect(putWordsRight(text, { ...asked, isOrdinary: isKnown })).toBe(text);
+      }),
+    );
+  });
+
+  it('takes more for a slip of a word the person listed, but nobody’s known name', () => {
+    expect(withOwn('Ask Oyelaren here', ['Oyelaran'])).toBe('Ask Oyelaran here');
+    expect(withOwn('loss, but Oy Elaren said', ['Ama Oyelaran'])).toBe('loss, but Oyelaran said');
+    expect(withOwn('loss, but Ama Oyelaren said', ['Oyelaran'])).toBe(
+      'loss, but Ama Oyelaran said',
+    );
+    expect(withOwn('the Tidefolt', ['Tidefold'])).toBe('the Tidefolt');
+    expect(withOwn('a sinkhorm step', ['sinkhorn'])).toBe('a sinkhorn step');
+    for (const said of ['as Zheng said', 'as Hoffman said', 'Ask Oyelerin here', 'we verga here'])
+      expect(withOwn(said, ['Zhang', 'Hoffmann', 'Oyelaran', 'Varga'])).toBe(said);
+  });
+
   it('leaves a word between two of them, and one the paper writes itself', () => {
     expect(right('the Marlem test', ['Marlen', 'Marler'])).toBe('the Marlem test');
     expect(right('as Quillan has it')).toBe('as Quillon has it');
     expect(right('as Quillan has it', WORDS, ['Quillan'])).toBe('as Quillan has it');
-    expect(closeWritten(WORDS, ['Quillan', 'Quillon', 'harbour', 'Vargo', 'fold'])).toEqual([
-      'Quillan',
-      'Vargo',
-    ]);
+    const written = ['Quillan', 'Quillon', 'harbour', 'Vargo', 'Varga', 'fold'];
+    // Vargo is taken for nobody; a Varga in the paper is not its Várga.
+    expect(closeWritten({ words: WORDS, people: PEOPLE, written })).toEqual(['Quillan', 'Varga']);
   });
 
   it('goes by the spelling alone where the computer has no word list', () => {
     const put = (text: string) =>
       putWordsRight(text, {
         words: WORDS,
+        people: PEOPLE,
         written: [],
         isOrdinary: new OrdinaryWords().test(SPELLED_RIGHT),
       });
@@ -132,7 +194,7 @@ describe('the paper’s words put right in what was said', () => {
 });
 
 describe('a model that writes the list it was given', () => {
-  const list = WORDS.slice(0, 7);
+  const list = ['Tidefold', 'Quillon', 'HALDEN-3', 'MRQ', 'Oyelaran', 'Várga', 'Lindqvist'];
   it('has it taken out, wherever it is, and what was said is kept', () => {
     const said = 'Ask Oyelaran whether the Quillon loss was used.';
     expect(withoutList(`${said} ${list.join(' ')}`, list)).toBe(said);

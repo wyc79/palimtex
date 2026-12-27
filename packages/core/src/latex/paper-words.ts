@@ -7,6 +7,12 @@ import { stripCommentsFromText } from '../project/strip-comments.js';
 import { type BibEntry, findBalanced, peopleIn, skipWs, surname } from './commands.js';
 import { documentTitle, latexToPlainText, wordMacros } from './outline.js';
 
+export interface PaperWord {
+  word: string;
+  /** A person's: an author, somebody cited, who commented. One letter more or less is another. */
+  isName: boolean;
+}
+
 export interface PaperWordsAsked {
   /** The document's files in reading order. */
   files: readonly { relPath: string; text: string }[];
@@ -78,12 +84,24 @@ function declared(texts: readonly string[], macros: ReadonlyMap<string, string>)
   return found;
 }
 
-/** A name or a term by its look: a capital inside, a digit, or never written small. */
-function standsOut(word: string, small: ReadonlySet<string>): boolean {
+/** A name or a term by its look: a capital inside, a digit, or a capital that `counts`. */
+function standsOut(word: string, counts: (word: string) => boolean): boolean {
   const letters = word.replace(/[^\p{L}]/gu, '');
   if (letters.length < 2) return false;
   if (/\p{N}/u.test(word) || /\p{L}.*\p{Lu}/u.test(word)) return true;
-  return /^\p{Lu}/u.test(word) && !small.has(word.toLowerCase());
+  return /^\p{Lu}/u.test(word) && counts(word);
+}
+
+/** What has capitals for its looks: a title, headings, a list of keywords. */
+const CAPITALS =
+  /\\(?:title|(?:sub)*section|(?:sub)?paragraph|chapter|part|keywords|IEEEkeywords|kwd)\*?(?=\s*[[{])/g;
+
+/** Words written with a capital inside a sentence of the text, where it says that it is a name. */
+function namedInSentences(text: string): string[] {
+  let prose = text.replace(KEYWORDS_AROUND, ' ');
+  for (const { args } of argumentsOf(prose, CAPITALS))
+    for (const arg of args) if (arg) prose = prose.replace(arg, '');
+  return [...prose.matchAll(/(?<=\p{Ll}[,;]?\s+)\p{Lu}[\p{L}\p{N}-]*/gu)].map(([word]) => word);
 }
 
 const ACCENT_MARKS: Record<string, string> = {
@@ -152,7 +170,7 @@ function authorsOf(texts: readonly string[]): string[] {
  * The paper's own words, nearest to the passage first and at most `limit`. Cited authors fill at
  * most half of them while there are others.
  */
-export function paperWords(asked: PaperWordsAsked): string[] {
+export function paperWords(asked: PaperWordsAsked): PaperWord[] {
   const { near, limit = LIMIT } = asked;
   const texts = asked.files.map(({ text }) => stripCommentsFromText(text));
   const macros = wordMacros(texts);
@@ -191,46 +209,56 @@ export function paperWords(asked: PaperWordsAsked): string[] {
     return Math.min(...list.map((at) => (at < from ? from - at : at > to ? at - to : 0)));
   };
 
-  const words = new Map<string, { away: number; isCited: boolean }>();
-  const add = (word: string, away: number, isCited = false) => {
+  const words = new Map<string, { away: number; isName: boolean; isCited: boolean }>();
+  const add = (word: string, away: number, of: 'term' | 'person' | 'cited' = 'term') => {
     const known = words.get(word);
-    if (!known) words.set(word, { away: Math.min(away, distance(word)), isCited });
-    else words.set(word, { away: Math.min(away, known.away), isCited: isCited && known.isCited });
+    words.set(word, {
+      away: Math.min(away, known?.away ?? distance(word)),
+      // A method named after somebody is a name all the same.
+      isName: of !== 'term' || known?.isName === true,
+      isCited: of === 'cited' && known?.isCited !== false,
+    });
   };
+  const neverSmall = (word: string) => !small.has(word.toLowerCase());
 
   for (const { written, usedAs } of declared(texts, macros)) {
     const inWords = wordsIn(latexToPlainText(written, macros));
     // A name of up to three words, not a phrase kept for its wording or its layout.
     if (/[$\\]/.test(latexToPlainText(written)) || inWords.length > 3) continue;
     const away = usedAs.startsWith('\\') ? distance(usedAs) : distance(`{${usedAs}}`);
-    for (const word of inWords) if (standsOut(word, small)) add(word, away);
+    for (const word of inWords) if (standsOut(word, neverSmall)) add(word, away);
   }
   const keywords = texts.flatMap((text) => [
     ...[...argumentsOf(text, KEYWORDS)].map(({ args }) => args[0] ?? ''),
     ...[...text.matchAll(KEYWORDS_AROUND)].map((match) => match[2]!),
   ]);
-  for (const written of [documentTitle(texts) ?? '', ...keywords]) {
-    for (const word of wordsIn(latexToPlainText(written.replace(/\\(?:sep|and)\b/g, ','), macros)))
-      if (standsOut(word, small)) add(word, Infinity);
+  // "Online Dataset Pruning" makes no name of "online": its capital counts once the text writes it
+  // so within a sentence, or where the keywords beside it are small.
+  const named = new Set(texts.flatMap(namedInSentences));
+  for (const [i, written] of [documentTitle(texts) ?? '', ...keywords].entries()) {
+    const said = wordsIn(latexToPlainText(written.replace(/\\(?:sep|and)\b/g, ','), macros));
+    const areSmall = i > 0 && said.filter((word) => /^\p{Ll}/u.test(word)).length > said.length / 2;
+    const counts = (word: string) => neverSmall(word) && (areSmall || named.has(word));
+    for (const word of said) if (standsOut(word, counts)) add(word, Infinity);
   }
   for (const name of [...authorsOf(texts), ...(asked.people ?? []).flatMap(namesOf)])
-    add(name, Infinity);
+    add(name, Infinity, 'person');
   for (const { key, author } of asked.bibEntries) {
     const away = distance(`{${key}}`);
     for (const person of peopleIn(author).slice(0, AUTHORS_SAID)) {
       const [name] = namesOf(surname(person)).slice(-1);
-      if (name && person.toLowerCase() !== 'others') add(name, away, true);
+      if (name && person.toLowerCase() !== 'others') add(name, away, 'cited');
     }
   }
 
   const nearest = [...words]
-    .map(([word, { away, isCited }], order) => ({ word, away, isCited, order }))
+    .map(([word, found], order) => ({ word, ...found, order }))
     .sort((a, b) => (a.away === b.away ? a.order - b.order : a.away - b.away));
   const own = nearest.filter(({ isCited }) => !isCited);
   const cited = nearest.filter(({ isCited }) => isCited);
   const forCited = Math.max(Math.floor(limit / 2), limit - own.length);
   const taken = new Set([...cited.slice(0, forCited), ...own].slice(0, limit));
-  return nearest.filter((one) => taken.has(one)).map(({ word }) => word);
+  return nearest.filter((one) => taken.has(one)).map(({ word, isName }) => ({ word, isName }));
 }
 
 /** Every word a paper writes, its cited authors' names too: none of them is a slip. */

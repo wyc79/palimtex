@@ -468,7 +468,8 @@ The \loss{} loss on \gls{halden} follows \citet{varga2031} closely, and folding 
   ];
 
   it('are what it declares, its authors, cited authors and who commented', () => {
-    const words = paperWords({ files, bibEntries, people: ['Rosalind Achterberg'] });
+    const found = paperWords({ files, bibEntries, people: ['Rosalind Achterberg'] });
+    const words = found.map(({ word }) => word);
     for (const word of [
       ...['Tidefold', 'Quillon', 'SFT', 'HALDEN-3', 'MRQ', 'Ripplet'],
       ...['Oyelaran', 'Ji-woo', 'Han', 'Achterberg'],
@@ -479,6 +480,12 @@ The \loss{} loss on \gls{halden} follows \citet{varga2031} closely, and folding 
     for (const word of ['Brackwater', 'frac', 'textbf', 'Quay', 'Harbour', 'harbours', 'Third'])
       expect(words, word).not.toContain(word);
     expect(words).not.toContain('others');
+    // Who is a person: a name one letter apart is another one's.
+    const people = found.flatMap(({ word, isName }) => (isName ? [word] : []));
+    for (const name of ['Oyelaran', 'Han', 'Achterberg', 'Müller', 'Petit'])
+      expect(people, name).toContain(name);
+    for (const term of ['Tidefold', 'Quillon', 'HALDEN-3', 'MRQ', 'Ripplet'])
+      expect(people, term).not.toContain(term);
   });
 
   it('come nearest to the passage first', () => {
@@ -487,14 +494,15 @@ The \loss{} loss on \gls{halden} follows \citet{varga2031} closely, and folding 
       offset: files.find((file) => file.relPath === relPath)!.text.indexOf(words),
     });
     const at = (passage: ReturnType<typeof near>) =>
-      paperWords({ files, bibEntries, near: passage });
+      paperWords({ files, bibEntries, near: passage }).map(({ word }) => word);
     const end = at(near('sections/results.tex', 'is reported by'));
     expect(end[0]).toBe('MRQ');
     expect(end.slice(1, 4).sort()).toEqual(['Lindqvist', 'Ostrow', 'Petit']);
     const start = at(near('main.tex', 'Harbours are studied'));
     expect(start.indexOf('Tidefold')).toBeLessThan(start.indexOf('MRQ'));
     // A file without a place in it: what is used in that file.
-    const inFile = paperWords({ files, bibEntries, near: { relPath: 'sections/results.tex' } });
+    const results = { relPath: 'sections/results.tex' };
+    const inFile = paperWords({ files, bibEntries, near: results }).map(({ word }) => word);
     expect(inFile.indexOf('Quillon')).toBeLessThan(inFile.indexOf('Tidefold'));
   });
 
@@ -508,11 +516,30 @@ The \loss{} loss on \gls{halden} follows \citet{varga2031} closely, and folding 
       files: [files[0]!, { relPath: 'sections/results.tex', text }],
       bibEntries: many,
       near: { relPath: 'sections/results.tex' },
-    });
+    }).map(({ word }) => word);
     expect(words).toHaveLength(30);
     for (const word of ['Tidefold', 'Quillon', 'SFT', 'HALDEN-3', 'MRQ'])
       expect(words, word).toContain(word);
     expect(paperWords({ files, bibEntries, limit: 5 })).toHaveLength(5);
+  });
+
+  it('are no ordinary words that a title or a list of keywords writes large', () => {
+    const paper = (body: string) =>
+      paperWords({
+        files: [
+          {
+            relPath: 'main.tex',
+            text: String.raw`\title{Online Dataset Pruning with Feedback: Benchmarks for Ripplet}
+\keywords{Workflow, Tokenizer, Pruning}
+\section{Online Pruning with Ripplet}
+${body}`,
+          },
+        ],
+        bibEntries: [],
+      }).map(({ word }) => word);
+    expect(paper('Online methods prune. Benchmarks help.')).toEqual([]);
+    // Within a sentence a capital says that it is a name.
+    expect(paper('We compare it with Ripplet here.')).toEqual(['Ripplet']);
   });
 
   it('give nothing for an empty or broken paper, and know every word it writes', () => {

@@ -33,7 +33,7 @@ import {
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { OrdinaryWords } from '../speech/ordinary-words.js';
 import { putWordsRight } from '../speech/put-right.js';
-import { PaperWordsReader, type WordsHere } from './paper-words.js';
+import { PaperWordsReader, onlyOwn, type WordsHere } from './paper-words.js';
 import type { ApiServices } from './vscode/index.js';
 import { showMessage, withProgress } from './vscode/notifications.js';
 import { hostLog } from './vscode/runtime.js';
@@ -190,7 +190,7 @@ export class HostDictation {
   }
 
   private gather(own: readonly string[], at?: DictationPlace): Promise<WordsHere> {
-    const none = { words: [...own], written: [] };
+    const none = onlyOwn(own);
     if (!this.paper) return Promise.resolve(none);
     return this.paper.read(own, at).catch((error: unknown) => {
       // Without the paper's words, what was said is still written down.
@@ -206,12 +206,8 @@ export class HostDictation {
   private async said({ text, spelledRight }: DictationSaid): Promise<string> {
     if (!this.choice().putsRight) return text;
     this.ordinary ??= ordinaryWords();
-    const [{ words, written }, ordinary] = await Promise.all([this.wordsHere(), this.ordinary]);
-    return putWordsRight(text, {
-      words,
-      written,
-      isOrdinary: ordinary.test(new Set(spelledRight)),
-    });
+    const [words, ordinary] = await Promise.all([this.wordsHere(), this.ordinary]);
+    return putWordsRight(text, { ...words, isOrdinary: ordinary.test(new Set(spelledRight)) });
   }
 
   // ---------------------------------------------------------------------------------------------

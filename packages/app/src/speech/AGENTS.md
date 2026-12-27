@@ -14,7 +14,7 @@ Owns what turns a recording into words, without a window. The list of models, th
 - `worker.ts`: that process: transcribe.cpp through `transcribe-cpp`, the model kept ready, one recording at a time, in parts; never the network. Bundled by ../../scripts/speech-bundle.mjs
 - `pauses.ts`: `speechParts`: silence left out (a model writes words into it) and long speech cut at pauses into parts of 28 s; `SOUND_RATE`
 - `models.ts`: `ModelStore`: each model in a folder of its own: downloaded on the person's word from a fixed revision into a `.part` file that a later try goes on with, used only once its SHA-256 is the one in the app, deleted whole; why not, in words (`DownloadError`)
-- `put-right.ts`: `putWordsRight`: near-misses of the paper's words in what was written, by spelling and sound; in any doubt nothing; `closeWritten`: words the paper writes itself that would be taken for one; `withoutList`: the words a model was given, when it writes them into the text
+- `put-right.ts`: `putWordsRight`: near-misses of the paper's terms in what was written, by spelling and sound; in any doubt nothing; the paper's people only letter for letter (accents, capitals), as one letter more or less is somebody else; a name the person listed only for a word no dictionary knows; `closeWritten`: words the paper writes itself that would be taken for one; `withoutList`: the words a model was given, when it writes them into the text
 - `ordinary-words.ts`: `OrdinaryWords`: whether a word is an ordinary one, by an English list and the system's spelling, which knows too many
 
 ## Depends on / used by
@@ -30,4 +30,4 @@ Owns what turns a recording into words, without a window. The list of models, th
 - A model is added in `SPEECH_MODELS` with its revision, size and SHA-256 from the source's own page, after it has written test sentences here; nothing else names a model.
 - Raise `transcribe-cpp` only with the same sentences tried again: it is young and changes.
 - What was said is never logged, kept or sent.
-- A word is changed only when it is close to one of the paper's and is no ordinary word; add a case to the tests before loosening that.
+- A word is changed only when it is close to one of the paper's and is no ordinary word; add a case to the tests before loosening that. A right name must never become another (0.2, review of speech): any change to names is measured on many surnames, related ones among them.

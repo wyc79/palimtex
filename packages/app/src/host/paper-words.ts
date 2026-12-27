@@ -20,9 +20,20 @@ import { projectDocuments } from './setup.js';
 export interface WordsHere {
   /** The person's own first, then the paper's, nearest to the place first. */
   words: string[];
+  /** Those of them that are the paper's people, and those the person listed themselves. */
+  people: string[];
+  own: string[];
   /** Words the paper writes itself that are close to one of those: no slips. */
   written: string[];
 }
+
+/** Without a paper to read. */
+export const onlyOwn = (own: readonly string[]): WordsHere => ({
+  words: [...own],
+  people: [],
+  own: [...own],
+  written: [],
+});
 
 /** The person's own words and the paper's together, unless they have more of their own. */
 const WORDS_IN_ALL = 30;
@@ -46,7 +57,7 @@ export class PaperWordsReader {
       inFolder && /\.tex$/i.test(inFolder) && isContained(this.folder, inFolder)
         ? inFolder
         : await first();
-    if (!file) return { words: [...own], written: [] };
+    if (!file) return onlyOwn(own);
     const projectRoot = projectRootIn(this.folder, file);
     const state = await stateOf(projectRoot);
     const people = [...state.comments.values()]
@@ -66,13 +77,15 @@ export class PaperWordsReader {
           ? { relPath: toPosix(path.relative(projectRoot, file)), offset: place?.offset }
           : undefined;
       const limit = Math.max(0, WORDS_IN_ALL - own.length);
-      const words = [
-        ...new Set([
-          ...own,
-          ...paperWords({ ...asked, people: [...new Set(people)], near, limit }),
-        ]),
-      ];
-      return { words, written: closeWritten(words, writtenWords(asked)) };
+      const ofPaper = paperWords({ ...asked, people: [...new Set(people)], near, limit });
+      const terms = new Set(ofPaper.flatMap(({ word, isName }) => (isName ? [] : [word])));
+      const words = {
+        words: [...new Set([...own, ...ofPaper.map(({ word }) => word)])],
+        people: ofPaper.flatMap(({ word, isName }) => (isName ? [word] : [])),
+        // One the paper declares as a term is no name, whatever it looks like.
+        own: own.filter((word) => !terms.has(word)),
+      };
+      return { ...words, written: closeWritten({ ...words, written: writtenWords(asked) }) };
     });
   }
 }

@@ -93,8 +93,17 @@
           check(dictateIn(review).textContent === 'Dictate', dictateIn(review).textContent);
           check(review.document.activeElement === box(), 'the box lost the cursor');
           check(posted('comment.reply') === 0, 'it was sent');
+          // One step back is what the model wrote, with nothing selected that a key would type over.
           await press('z', { mod: true });
-          check(box().value === 'See and more', `after ⌘Z: ${box().value}`);
+          check(box().value === 'See the quillin loss and more', `after ⌘Z: ${box().value}`);
+          const { selectionStart, selectionEnd } = box();
+          check(
+            selectionStart === 'See the quillin loss'.length && selectionEnd === selectionStart,
+            `the cursor after ⌘Z: ${selectionStart} to ${selectionEnd}`,
+          );
+          await press('z', { mod: true });
+          check(box().value === 'See and more', `after ⌘Z twice: ${box().value}`);
+          await press('z', { mod: true, shift: true });
           await press('z', { mod: true, shift: true });
           check(box().value === 'See the Quillon loss and more', `after ⇧⌘Z: ${box().value}`);
         },
@@ -194,7 +203,18 @@
         );
         check(asked.length === 0, 'it was sent to the agent');
         await press('z', { mod: true });
-        check(box.value === 'Look at', `after ⌘Z: ${box.value}`);
+        check(box.value === 'Look at the quillin loss', `after ⌘Z: ${box.value}`);
+        await press('z', { mod: true });
+        check(box.value === 'Look at', `after ⌘Z twice: ${box.value}`);
+        // Nothing was put right: one step takes it all out.
+        said.text = 'the first table';
+        await clickOn(button);
+        await until(() => isListening(button), 'it does not listen');
+        await press('Escape');
+        await until(() => box.value === 'Look at the first table', `in the box: ${box.value}`);
+        await press('z', { mod: true });
+        check(box.value === 'Look at', `after one ⌘Z: ${box.value}`);
+        said.text = 'the quillin loss';
         // Gone from sight, nobody could stop it.
         await clickOn(button);
         await until(() => isListening(button), 'it does not listen again');

@@ -48,13 +48,15 @@ function box() {
   const one = {
     shown,
     said: [] as string[],
+    heard: [] as string[],
     inSight: true,
     isThere: true,
     isInSight: () => one.inSight,
     show: (now: DictationShown) => void shown.push(now),
-    put: (said: string) => {
+    put: (said: string, heard: string) => {
       shown.push('off');
       if (one.isThere) one.said.push(said);
+      one.heard.push(heard);
       return Promise.resolve(one.isThere);
     },
   };
@@ -101,6 +103,8 @@ describe('speaking into a box', () => {
     expect(mic.isOn).toBe(false);
     expect(comment.shown).toEqual(['listening', 'writing', 'off']);
     expect(comment.said).toEqual(['the Quillon loss']);
+    // What ⌘Z brings back first.
+    expect(comment.heard).toEqual(['the quillin loss']);
     expect(told).toEqual([]);
     expect(dictation.isListening).toBe(false);
   });
@@ -527,13 +531,19 @@ describe('the words of the paper in the window', () => {
         body: 'See',
       });
     const reader = new PaperWordsReader(paper);
-    const { words, written } = await reader.read(['Quillon'], { file: 'results.tex' });
+    const { words, written, people, own } = await reader.read(['Quillon', 'QLN'], {
+      file: 'results.tex',
+    });
     expect(words[0]).toBe('Quillon');
     for (const word of ['Tidefold', 'QLN', 'Oyelaran', 'Achterberg']) expect(words).toContain(word);
     expect(words).not.toContain('Helperbot');
     expect(words.length).toBeLessThanOrEqual(30);
     // The paper writes this one itself.
     expect(written).toContain('Quillan');
+    // Who is a person, and what of the person's own list is not declared by the paper.
+    for (const name of ['Ama', 'Oyelaran', 'Achterberg']) expect(people).toContain(name);
+    for (const term of ['Tidefold', 'QLN']) expect(people).not.toContain(term);
+    expect(own).toEqual(['Quillon']);
   });
 
   it('are used on what was said, unless the person turned that off', async () => {
@@ -543,7 +553,10 @@ describe('the words of the paper in the window', () => {
     await begin({ file: 'main.tex' });
     const say = (text: string) =>
       window.request<string>(HostMethods.dictationSaid, { text, spelledRight: ['the', 'loss'] });
-    expect(await say('the Quillin loss by oyelaren')).toBe('the Quillon loss by Oyelaran');
+    // The person's own word, a term of the paper, and a person: only their very letters.
+    expect(await say('the Quillin loss of tidefolt by oyelaran and Oyelaren')).toBe(
+      'the Quillon loss of Tidefold by Oyelaran and Oyelaren',
+    );
     const given = () => window.request<string[]>(HostMethods.dictationWords);
     expect((await given()).slice(0, 2)).toEqual(['Quillon', 'Tidefold']);
     await choose({ use: 'own', words: ['Quillon'], putsRight: false });

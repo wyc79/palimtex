@@ -286,9 +286,9 @@ export class AgentView implements SidePage {
       showOnButton(this.dictate, shown);
       sayAloud(document, shown === 'off' ? '' : DICTATE_TITLES[shown]);
     },
-    put: (said) => {
+    put: (said, heard) => {
       this.box.show('off');
-      return Promise.resolve(putSaid(this.input, said));
+      return Promise.resolve(putSaid(this.input, said, heard));
     },
   };
 

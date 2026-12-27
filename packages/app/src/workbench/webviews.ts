@@ -269,7 +269,7 @@ export class WebviewFrames {
     return {
       isInSight: () => this.frames.get(id)?.visible === true,
       show: (shown) => ask({ shown }),
-      put: (said) =>
+      put: (said, heard) =>
         new Promise((resolve) => {
           if (!this.frames.has(id)) {
             resolve(false);
@@ -278,7 +278,7 @@ export class WebviewFrames {
           mine.placed = resolve;
           // A page loaded again meanwhile never answers.
           setTimeout(() => resolve(false), PLACED_WITHIN_MS);
-          ask({ shown: 'off', said });
+          ask({ shown: 'off', said, heard });
         }),
     };
   }

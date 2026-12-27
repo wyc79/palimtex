@@ -12,6 +12,8 @@ export interface DictationRequest {
   shown: DictationShown;
   /** With `off`: what was said, for the box. */
   said?: string;
+  /** The same before words were put right. */
+  heard?: string;
 }
 
 export type DictationAnswer =
@@ -70,7 +72,7 @@ export function dictationInView(
   };
 
   return {
-    ask({ shown, said }) {
+    ask({ shown, said, heard }) {
       if (shown === 'off') {
         page.clearInterval(looking);
         const box = boxNow();
@@ -79,7 +81,7 @@ export function dictationInView(
         if (current) sayAloud(document, said ? 'Written' : '');
         current = undefined;
         if (said !== undefined)
-          tell({ type: 'dictationPlaced', placed: box !== undefined && putSaid(box, said) });
+          tell({ type: 'dictationPlaced', placed: box !== undefined && putSaid(box, said, heard) });
         return;
       }
       if (!current) {

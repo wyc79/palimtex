@@ -17,8 +17,11 @@ import type {
 export interface DictationBox {
   isInSight(): boolean;
   show(shown: DictationShown): void;
-  /** Type it in at the cursor, and show that it is over; false when the box is gone. */
-  put(said: string): Promise<boolean>;
+  /**
+   * Type it in at the cursor, and show that it is over; false when the box is gone. `heard`: as
+   * the model wrote it, before the paper's words were put right.
+   */
+  put(said: string, heard: string): Promise<boolean>;
 }
 
 export interface Recording {
@@ -139,7 +142,7 @@ export class Dictation {
         .putRight({ text, spelledRight: this.deps.spelledRight(text) })
         .catch(() => text);
       this.session = undefined;
-      if (!(await box.put(said))) this.deps.unplaced(said);
+      if (!(await box.put(said, text))) this.deps.unplaced(said);
     } catch (error) {
       if (this.session !== session) return;
       this.close(session);

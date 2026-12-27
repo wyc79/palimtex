@@ -5,22 +5,49 @@
 import { DICTATE_LABELS, DICTATE_TITLES, spaced, type DictationShown } from './dictation.js';
 import type { TextBox } from './edit-keys.js';
 
+/** What a box had when the words a model heard stood in it as it wrote them, and the end of them. */
+const heardIn = new WeakMap<TextBox, { value: string; end: number }>();
+
+/** ⌘Z brings the model's own words back selected, and the next key would type over them. */
+function keepUnselected(box: TextBox): void {
+  if (heardIn.has(box)) return;
+  box.addEventListener('input', (event) => {
+    const heard = heardIn.get(box);
+    if ((event as InputEvent).inputType !== 'historyUndo' || box.value !== heard?.value) return;
+    // The browser selects them once this is over.
+    setTimeout(() => {
+      if (box.value === heard.value) box.setSelectionRange(heard.end, heard.end);
+    });
+  });
+}
+
 /**
- * Put what was said in at the cursor of a box, as typing would: ⌘Z takes it back. False when the
- * box takes nothing now.
+ * Put what was said in at the cursor of a box, as typing would: ⌘Z takes it back. Where words the
+ * model `heard` were put right, the first ⌘Z brings those back and the next takes all of it out.
+ * False when the box takes nothing now.
  */
-export function putSaid(box: TextBox, said: string): boolean {
+export function putSaid(box: TextBox, said: string, heard = said): boolean {
   if (!box.isConnected || box.readOnly || box.disabled) return false;
   const start = box.selectionStart ?? box.value.length;
   const end = box.selectionEnd ?? start;
-  const text = spaced(box.value.slice(0, start), said, box.value.slice(end));
+  const [before, after] = [box.value.slice(0, start), box.value.slice(end)];
+  const [first, text] = [spaced(before, heard, after), spaced(before, said, after)];
   if (!text) return true;
   const page = box.ownerDocument;
-  const before = box.value;
   // The browser's own way of typing keeps its undo; it works in the box the page's cursor is in.
-  if (page.activeElement === box) page.execCommand('insertText', false, text);
-  if (box.value === before) {
-    box.setRangeText(text, start, end, 'end');
+  const type = (words: string) => {
+    if (page.activeElement === box) page.execCommand('insertText', false, words);
+    return box.value === before + words + after;
+  };
+  if (type(first) && first !== text) {
+    keepUnselected(box);
+    heardIn.set(box, { value: box.value, end: start + first.length });
+    box.setSelectionRange(start, start + first.length);
+    type(text);
+  }
+  if (box.value !== before + text + after) {
+    box.value = before + text + after;
+    box.setSelectionRange(start + text.length, start + text.length);
     const { Event } = page.defaultView!;
     box.dispatchEvent(new Event('input', { bubbles: true }));
   }
