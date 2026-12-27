@@ -1884,7 +1884,7 @@ export function createProgram(): Command {
   referencesCmd
     .command('confirm <key>')
     .description(
-      "The person's answer about a reference: which PDF it is when that is Not sure, or that a PDF is not the paper (--none), also one that was found by its title, first author and year. An agent asks the person and never answers for them",
+      "The person's answer about a reference: which PDF it is when that is Not sure, or that a PDF is not the paper (--none), also one that was found by what is on its first page. An agent asks the person and never answers for them",
     )
     .option('--pdf <path>', 'The PDF it is; needed when several are possible')
     .option('--none', 'None of the possible PDFs is this reference, nor the one found', false)

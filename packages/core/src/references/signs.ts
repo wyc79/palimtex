@@ -27,12 +27,13 @@ const HEADING = /^(\d|[ivx])*(abstract|summary|introduction)$/;
 const RUN_IN_HEADING = /^(abstract|key ?words?|index terms)\b/;
 /** Lines above a title, or right below it, that make the page a supplement's or about that paper. */
 const NOT_THE_PAPER = [
-  /^(\w+ )?(supplement(s|al|ary)?|appendi(x|ces))( [a-z]+){0,4}$/,
+  // Not "Supplement article": a paper printed in a journal's supplement.
+  /^(\w+ )?(supplement(s|al|ary)?(?! articles?$)|appendi(x|ces))( [a-z]+){0,4}$/,
   /^supporting (information|materials?|text|data)( [a-z]+){0,3}$/,
-  /^(\w+ )?(errat(um|a)|corrigend(um|a)|corrections?|retraction)( (notice|note))?$/,
-  /^(\w+ )?(rejoinder|reply|response|comments?|commentary|discussion)$/,
+  /^(\w+ )?(errat(um|a)|corrigend(um|a)|addend(um|a)|corrections?|retraction|expression of concern)( (notice|note))?( open access)?$/,
+  /^(\w+ )?(rejoinder|reply|response|comments?|commentary|discussion)( open access)?$/,
   /^book reviews?$|^reviewed by /,
-  /\b(reply|response|comments?|commentary|review|discussion|corrections?|corrigendum|erratum|note) (to|on|of|for)$/,
+  /\b(reply|response|comments?|commentary|review|discussion|corrections?|corrigendum|erratum|addendum|retraction|notice|note) (to|on|of|for)$/,
 ];
 
 /** A file named by an id, as Mendeley does: nothing in it is a year or a name. */
@@ -86,6 +87,26 @@ function topOf(start: readonly string[], title: string): readonly string[] {
   return start.slice(0, at < 0 ? TOP_LINES : at);
 }
 
+/** What on a page says that it is not the paper whose title is on these lines; undefined: nothing. */
+const sayingOther = (
+  lines: readonly string[],
+  [first, last]: [first: number, last: number],
+): string | undefined =>
+  [...lines.slice(0, first), ...lines.slice(last + 1, last + 2)].find((line) =>
+    NOT_THE_PAPER.some((kind) => kind.test(line)),
+  );
+
+/**
+ * Whether a page that names an entry's number is that paper's: its title is there on lines of its
+ * own, wherever a publisher's own column lets it stand, and nothing says that the page is an
+ * erratum's, a reply's or a supplement's, which print the number and the title too.
+ */
+export function isUnderItsTitle(entry: BibEntry, start: readonly string[]): boolean {
+  const before = beforeReferences(start);
+  const at = linesOf(before, titleOf(entry));
+  return at !== undefined && sayingOther(before, at) === undefined;
+}
+
 /** Why the title is not the PDF's own; undefined when it is. */
 function titleProblem(entry: BibEntry, start: readonly string[]): string | undefined {
   const title = titleOf(entry);
@@ -93,9 +114,7 @@ function titleProblem(entry: BibEntry, start: readonly string[]): string | undef
   const before = beforeReferences(start);
   const at = linesOf(topOf(before, title), title);
   if (at) {
-    const other = [...before.slice(0, at[0]), ...before.slice(at[1] + 1, at[1] + 2)].find((line) =>
-      NOT_THE_PAPER.some((kind) => kind.test(line)),
-    );
+    const other = sayingOther(before, at);
     return other && `the first page also says “${other}”, so it may not be the paper itself`;
   }
   if (isInLines(start, title)) return 'the title is on the first page, but not at its top';

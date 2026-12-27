@@ -755,6 +755,33 @@
         },
       );
 
+      scenario(
+        'KF-D162 v4: a PDF whose first page only names the DOI can be said not to be the paper',
+        async () => {
+          clearPosted();
+          const byNumber = (key, more) => ({
+            ...references.list.references[0],
+            ...{ key, title: `The ${key} paper`, foundBy: 'number', ...more },
+            pdf: { path: `/z/${key}.pdf`, name: `${key}.pdf` },
+          });
+          const rows = [byNumber('names', { onlyNamed: true }), byNumber('owns')];
+          const list = { ...references.list, references: rows };
+          show({ ...baseState(), references: { ...references, list } });
+          for (const group of referencePart().querySelectorAll('details')) group.open = true;
+          const [names, owns] = ['names', 'owns'].map((key) =>
+            [...referencePart().querySelectorAll('details .ptx-row')].find((row) =>
+              row.innerText.includes(`${key} `),
+            ),
+          );
+          const NOT_IT = 'This is not the paper';
+          check(names.innerText.includes('The DOI or arXiv number agrees'), names.innerText);
+          check(!button(owns, NOT_IT), 'a button that does nothing');
+          button(names, NOT_IT).click();
+          const said = posted('settings.confirmReference');
+          check(said.length === 1 && said[0].key === 'names' && !said[0].pdf, JSON.stringify(said));
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();

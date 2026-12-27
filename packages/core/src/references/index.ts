@@ -33,6 +33,7 @@ import {
   FOUND_BY,
   REFERENCE_STATES,
   STILL_LOOKING,
+  canBeRefused,
   type ReferenceList,
   type ReferencePdfName,
   type ReferenceRow,
@@ -157,8 +158,9 @@ async function look(
   const kept = keptAnswers(root);
   if (!options.again && kept?.bib === stamp && kept.places === placesStamp) return kept;
 
+  const refused = (key: string) => confirmed[key]?.not ?? [];
   const looks: PlaceLook[] = [];
-  for (const place of places) looks.push(await place.look(entries, options));
+  for (const place of places) looks.push(await place.look(entries, { ...options, refused }));
   const read = looks.reduce((sum, one) => sum + one.read, 0);
   const of = looks.reduce((sum, one) => sum + one.of, 0);
   const finished = read === of;
@@ -196,7 +198,7 @@ export const referencesAsLastSeen = (projectRoot: string): ReferenceList | undef
 /** A reference's PDF, how it was found, and in which place. */
 interface Found {
   pdf: PlacePdf;
-  how: Pick<ReferenceRow, 'signs' | 'foundBy'>;
+  how: Pick<ReferenceRow, 'signs' | 'foundBy' | 'onlyNamed'>;
   state: FolderPlace['state'];
 }
 
@@ -214,7 +216,7 @@ function row(
   const isRefused = (pdf: PlacePdf) => confirmed.not?.includes(contentOf(pdf)) === true;
   const inState = (
     state: ReferenceState,
-    more: Pick<ReferenceRow, 'signs' | 'foundBy' | 'possible' | 'problem'> = {},
+    more: Partial<Found['how']> & Pick<ReferenceRow, 'possible' | 'problem'> = {},
     pdf?: PlacePdf,
   ): ReferenceRow => {
     const refused = new Map(
@@ -232,9 +234,13 @@ function row(
   };
   const chosen = confirmed.pdf && confirmedPdf(root, places, confirmed.pdf);
   // A PDF the person names themselves is believed, whatever they said of it before.
-  const named = answers.flatMap(({ sure: pdf }, index) =>
-    pdf ? [{ pdf, how: { foundBy: pdf.foundBy }, state: places[index]!.state }] : [],
-  );
+  const named = answers.flatMap(({ sure }, index) => {
+    if (!sure) return [];
+    const { foundBy, onlyNamed, ...pdf } = sure;
+    return [
+      { pdf, how: { foundBy, ...(onlyNamed && { onlyNamed }) }, state: places[index]!.state },
+    ];
+  });
   const agreeing = answers
     .flatMap((answer, index) =>
       answer.agreeing.map((pdf) => ({
@@ -308,7 +314,7 @@ const pdfName = (root: string, id: string): ReferencePdfName => ({
  * A person's answer about a reference: of one that is not sure, the PDF that is its own (`pdf`,
  * needed when several are possible) or `none` of them; of one that has a PDF, that it is not the
  * paper (`none`); `takeBack`, that what they said is not the paper may be it after all. A No holds
- * against what is worked out from a title, not against a PDF they name themselves.
+ * against what is worked out from a page, not against a PDF they name themselves.
  */
 export async function confirmReference(
   projectRoot: string,
@@ -317,7 +323,7 @@ export async function confirmReference(
 ): Promise<ReferenceRow> {
   const root = path.resolve(projectRoot);
   const { reference } = await answerFor(root, key);
-  const { pdf: found, signs, foundBy, inWords } = reference;
+  const { pdf: found, foundBy, inWords } = reference;
   if (answer.takeBack) {
     if (!reference.refused) {
       throw new ReferencePdfError(
@@ -328,9 +334,8 @@ export async function confirmReference(
     keepConfirmed(root, key, ({ pdf }) => (pdf ? { pdf } : {}));
     return (await answerFor(root, key)).reference;
   }
-  const mayBeWrong = found && (signs || foundBy === 'person');
   const possible: ReferencePdfName[] =
-    reference.possible ?? (answer.none && mayBeWrong ? [found] : []);
+    reference.possible ?? (answer.none && found && canBeRefused(reference) ? [found] : []);
   if (possible.length === 0) {
     throw new ReferencePdfError(
       'NOTHING_TO_CONFIRM',

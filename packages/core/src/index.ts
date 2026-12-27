@@ -1110,6 +1110,7 @@ export { programFoldersToOffer, type ReferenceProgram } from './references/progr
 export {
   FOUND_BY,
   REFERENCE_STATES,
+  canBeRefused,
   type ReferenceFolder,
   type ReferenceList,
   type ReferencePdfName,

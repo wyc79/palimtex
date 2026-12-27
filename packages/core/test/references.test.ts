@@ -1181,6 +1181,92 @@ describe('a reference without a DOI or arXiv number', () => {
   });
 });
 
+describe('KF-D162 an erratum, a reply or a comment that prints the cited paper’s DOI', () => {
+  const DOI = '10.5555/harbour.1';
+  const bib = entry('x', HARBOUR, `  doi = {${DOI}},\n`);
+  const authors = 'Ada Holm and Bo Rivers, 2031';
+  const about = (...first: string[]): InventedPdf => ({
+    pages: [[...first, HARBOUR, authors, `https://doi.org/${DOI}`, 'The third clock was slow.']],
+  });
+  const share = async (pdfs: Record<string, InventedPdf>) => {
+    for (const [name, pdf] of Object.entries(pdfs)) await putPdf(library, name, pdf);
+    paperWith(bib);
+    setSharedReferenceFolders([library]);
+  };
+  const at = (name: string) => path.join(library, name);
+
+  it.each([
+    ...['Erratum to', 'ERRATUM', 'Erratum  Open Access', 'Corrigendum to', 'Author Correction'],
+    ...['Reply to', 'Comment on', 'Commentary', 'Retraction notice to', 'Addendum'],
+    ...['Expression of Concern', 'Supplementary Material for'],
+  ])(
+    'v1: is not surely the paper with “%s” above the title, and no quote from it is taken',
+    async (line) => {
+      await share({ 'a.pdf': about('Harbour Studies 12', line) });
+      const { inWords, possible } = await row('x');
+      expect([inWords, possible?.map((one) => one.path)]).toEqual(['Not sure', [at('a.pdf')]]);
+      const said = line.toLowerCase().replace(/\s+/g, ' ');
+      expect(possible![0]!.signs.inWords).toContain(
+        `the first page also says “${said}”, so it may not be the paper itself`,
+      );
+      await expect(
+        checkCitedQuote(paper, { key: 'x', page: 1, words: 'The third clock was slow.' }),
+      ).rejects.toMatchObject({ code: 'PDF_NOT_CONFIRMED' });
+    },
+  );
+
+  it('v2: is surely the paper when nothing on the page speaks against its title', async () => {
+    for (const first of [
+      [],
+      ['Original article'],
+      ['Supplement Article'],
+      ['Edited by', 'Reviewed by'],
+    ]) {
+      await share({ 'a.pdf': about('Harbour Studies 12 (2031)', ...first) });
+      expect(await row('x'), String(first)).toMatchObject({
+        inWords: 'In the shared folder',
+        foundBy: 'number',
+        onlyNamed: true,
+      });
+    }
+    // One that gives the DOI as its own is the paper, whatever stands above its title.
+    await share({ 'a.pdf': { ...about('Commentary'), doi: DOI } });
+    expect(await row('x')).toMatchObject({ inWords: 'In the shared folder', foundBy: 'number' });
+    expect(await row('x')).not.toHaveProperty('onlyNamed');
+  });
+
+  it('v3: can be said not to be the paper where nothing told it apart, and that taken back', async () => {
+    // An editorial: no such word above the title.
+    const editorial = about('On waiting', 'Mo Tide', 'We thank the authors of');
+    await share({ 'a.pdf': editorial });
+    const pdf = { path: at('a.pdf'), name: 'a.pdf' };
+    expect(await row('x')).toMatchObject({ pdf, foundBy: 'number', onlyNamed: true });
+    const no = await confirmReference(paper, 'x', { none: true });
+    expect(no).toMatchObject({ inWords: 'No PDF found', refused: [pdf] });
+    await expect(
+      checkCitedQuote(paper, { key: 'x', page: 1, words: 'The third clock was slow.' }),
+    ).rejects.toMatchObject({ code: 'NO_PDF' });
+    expect(await confirmReference(paper, 'x', { takeBack: true })).toMatchObject({ pdf });
+
+    // The paper itself was hidden behind it: now it is asked about, and found when it says so.
+    await putPdf(library, 'b.pdf', { pages: [[HARBOUR, authors, 'Tidewater Press']] });
+    expect(await row('x')).toMatchObject({ pdf });
+    expect(await confirmReference(paper, 'x', { none: true })).toMatchObject({
+      possible: [{ path: at('b.pdf') }],
+      refused: [pdf],
+    });
+    await putPdf(library, 'b.pdf', { pages: [['The paper as it was printed']], doi: DOI });
+    expect(await row('x')).toMatchObject({ pdf: { path: at('b.pdf') }, foundBy: 'number' });
+  });
+
+  it('v5: cannot be said of a PDF that gives the DOI as its own: the way out is said', async () => {
+    await share({ 'a.pdf': { ...about(), doi: DOI } });
+    await expect(confirmReference(paper, 'x', { none: true })).rejects.toThrow(
+      /stays the PDF of x: the DOI or arXiv number agrees/,
+    );
+  });
+});
+
 describe('one paper downloaded more than once', () => {
   const HARBOUR_DOI = 'https://doi.org/10.5555/harbour.1';
   const harbour = { pages: [[HARBOUR, 'Ada Holm', HARBOUR_DOI], ['The clocks were slow.']] };

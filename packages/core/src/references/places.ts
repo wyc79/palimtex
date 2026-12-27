@@ -22,7 +22,7 @@ export interface PlacePdf {
 /** What a place has for one reference. */
 export interface PlaceAnswer {
   /** Its PDF, found by a way that leaves no doubt. */
-  sure?: PlacePdf & { foundBy: FoundBy };
+  sure?: PlacePdf & { foundBy: FoundBy; onlyNamed?: true };
   /** Those that agree in title, first author and year: one alone, in all places, is sure as well. */
   agreeing: Array<PlacePdf & { signs: ReferenceSigns }>;
   /** PDFs that may be it. */
@@ -34,6 +34,8 @@ export interface LookOptions {
   again?: boolean;
   /** Asked between PDFs: when true, the look ends unfinished and what was read is kept. */
   timeIsUp?: () => boolean;
+  /** What the person said is not an entry's paper, by the entry's key ({@link PlacePdf.words}). */
+  refused?: (key: string) => readonly string[];
 }
 
 export interface PlaceLook {
