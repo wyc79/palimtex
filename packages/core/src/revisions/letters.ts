@@ -4,6 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { diffArrays } from 'diff';
 import { type DocumentTexts, type InputEncoding, documentTexts } from '../project/encodings.js';
 import { FileNotReadYet } from '../project/index.js';
 import { LOCAL_SUPPORT_EXTENSIONS, isTextInputFile } from '../snapshots/index.js';
@@ -115,31 +116,64 @@ export const textChange = (op: SourceOp): TextChange => ({
 });
 
 const signsIn = (text: string): number => text.split(UNREAD).length - 1;
-const BROKEN_WORD_RE = /[\p{L}\p{M}\p{N}\uFFFD]*\uFFFD[\p{L}\p{M}\p{N}\uFFFD]*/gu;
+const WORD_RE = /[\p{L}\p{M}\p{N}\uFFFD]+/gu;
+const wordsOf = (text: string): string[] => text.match(WORD_RE) ?? [];
+const isBroken = (word: string): boolean => word.includes(UNREAD);
 const brokenWords = (text: string): string[] =>
-  text.includes(UNREAD) ? (text.match(BROKEN_WORD_RE) ?? []) : [];
+  isBroken(text) ? wordsOf(text).filter(isBroken) : [];
 
-/** Whether `word` is the broken word `was` with some of its lost letters put right, and no more. */
+/**
+ * Whether `word` is the broken word `was` with some or all of its lost letters put right, and no
+ * more: its other letters are there in order, and one letter at most for each that was lost.
+ */
 function isPutRight(was: string, word: string): boolean {
   if (signsIn(word) >= signsIn(was)) return false;
-  const kept = was.split(/\uFFFD+/);
-  const [first, last] = [kept.shift()!, kept.pop()!];
-  let from = first.length;
-  const to = word.length - last.length;
-  if (from > to || !word.startsWith(first) || !word.endsWith(last)) return false;
-  for (const letters of kept) {
-    const at = word.indexOf(letters, from);
-    if (at < 0 || at + letters.length > to) return false;
-    from = at + letters.length;
+  const letters = Array.from(word.normalize('NFC'));
+  /** How far into `word` the letters of `was` so far can reach. */
+  let ends = new Set([0]);
+  for (const letter of was.normalize('NFC')) {
+    const next = new Set<number>();
+    for (const at of ends) {
+      if (letter === UNREAD) next.add(at);
+      if (at < letters.length && (letter === UNREAD || letters[at] === letter)) next.add(at + 1);
+    }
+    ends = next;
   }
-  return true;
+  return ends.has(letters.length);
+}
+
+/** The words of one stretch in which two texts differ: those gone, and those in their place. */
+interface Stretch {
+  gone: string[];
+  come: string[];
+}
+/** So many words may differ for that to be told; past it, all of a text is one stretch. */
+const MOST_COMPARED = 4000;
+
+function stretchesOf(before: string, after: string): Stretch[] {
+  const [gone, come] = [wordsOf(before), wordsOf(after)];
+  const parts = diffArrays(gone, come, { maxEditLength: MOST_COMPARED });
+  if (!parts) return [{ gone, come }];
+  const stretches: Stretch[] = [];
+  let last: Stretch | undefined;
+  for (const { added, removed, value } of parts) {
+    if (!added && !removed) {
+      last = undefined;
+      continue;
+    }
+    if (!last) stretches.push((last = { gone: [], come: [] }));
+    (added ? last.come : last.gone).push(...value);
+  }
+  return stretches;
 }
 
 /**
  * Refuse changes that put in a word with a letter that could not be read, as one copied from a
  * file read in the wrong encoding has. One already in the paper may stay, move or go: as often as
  * the changes take it out, or keep it in the words they are about, they may put it in. So may an
- * edit put in a broken word of its own with some of its letters put right.
+ * edit put in a broken word of its own with some of its letters put right: where that word was, or
+ * known by the letters it has left, but once only, and never in the place of a word that was whole
+ * (KF D161: a word with no letter left could be any).
  */
 function assertNoBrokenWords(
   changes: readonly TextChange[],
@@ -156,17 +190,37 @@ function assertNoBrokenWords(
     return at >= 0;
   };
   const others = changes.flatMap(({ relPath, before, after }) => {
-    const own = new Set(brokenWords(before));
-    return brokenWords(after)
-      .filter((word) => !makesRoom((was) => was === word))
-      .map((word) => ({ relPath, word, own }));
+    const words = brokenWords(after).filter((word) => !makesRoom((was) => was === word));
+    return words.length > 0
+      ? [{ relPath, before, words, stretches: stretchesOf(before, after) }]
+      : [];
   });
-  for (const { relPath, word, own } of others) {
-    if (makesRoom((was) => own.has(was) && isPutRight(was, word))) continue;
-    throw new ReviewError(
-      'LETTER_NOT_READABLE',
-      `The new text for ${relPath} has “${word}”. “${UNREAD}” stands for a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
-    );
+  /** One of `these` is what `word` was, rather one with as many letters. */
+  const comesFrom = (word: string, these: readonly string[]): boolean => {
+    const isIt = (was: string) => these.includes(was) && isPutRight(was, word);
+    return makesRoom((was) => was.length === word.length && isIt(was)) || makesRoom(isIt);
+  };
+  // First those with all their letters again: what they were makes room for no other.
+  for (const { gone, come } of others.flatMap(({ stretches }) => stretches)) {
+    for (const word of come) if (!isBroken(word)) comesFrom(word, gone);
+  }
+  for (const { relPath, before, words, stretches } of others) {
+    const come = new Set(stretches.flatMap((stretch) => stretch.come));
+    const whole = stretches
+      .flatMap(({ gone }) => gone)
+      .filter((word) => !isBroken(word) && !come.has(word));
+    const known = brokenWords(before).filter((word) => /[^\uFFFD]/.test(word));
+    for (const word of words) {
+      const there = stretches.flatMap((stretch) =>
+        stretch.come.includes(word) ? stretch.gone : [],
+      );
+      const wasWhole = whole.some((it) => isPutRight(word, it));
+      if (!wasWhole && (comesFrom(word, there) || comesFrom(word, known))) continue;
+      throw new ReviewError(
+        'LETTER_NOT_READABLE',
+        `The new text for ${relPath} has “${word}”. “${UNREAD}” stands for a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
+      );
+    }
   }
 }
 
