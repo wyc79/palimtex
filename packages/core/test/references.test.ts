@@ -925,6 +925,50 @@ describe('a reference without a DOI or arXiv number', () => {
     }
   });
 
+  it.each([
+    'pp. 2015–2031',
+    'Harbour Studies 12, 2031–2044',
+    'Harbour Studies 12, p. 2031',
+    'ISSN 2031-4417, telephone 555-2031',
+    'https://doi.org/10.5555/harbour-2031-4',
+    'Downloaded on 3 March 2031 by Bo Rivers',
+    'Accessed at the Harbour Office, 3 March 2031',
+    'sheet 64f2031ab7',
+  ])('takes no year from “%s”', async (line) => {
+    const pdf = { pages: [[HARBOUR, 'Ada Holm', line]] };
+    const why = 'The title and the first author agree; the year 2031 is not on the first page';
+    expect(await found(HOLM, { 'a.pdf': pdf })).toEqual(['Not sure', ['a.pdf', why]]);
+  });
+
+  it.each([
+    'pp. 12–20, 2031',
+    '© 2031 Tidewater Press',
+    'Received 2031-01-04',
+    'NTC2031, Harbour Hall',
+    '3/2031',
+  ])('takes the year from “%s”', async (line) => {
+    const pdf = { pages: [[HARBOUR, 'Ada Holm', line]] };
+    expect(await found(HOLM, { 'a.pdf': pdf })).toEqual([shared, ['a.pdf', ALL]]);
+  });
+
+  it('takes no year and no name from a file name that is an id', async () => {
+    const page = { pages: [[HARBOUR, 'We ask how long a tide can wait.']] };
+    const neither =
+      'The title agrees; the first author is neither on the first page nor in the file name; the year 2031 is not on the first page';
+    // `Dade` is a surname and a group of an id; a shorter id has the year among its digits.
+    const dade = HOLM.replace('Holm, Ada', 'Dade, Ada');
+    for (const [bib, name] of [
+      [dade, '0a1b2c3d-dade-2031-8a9b-0c1d2e3f4a5b.pdf'],
+      [dade, '0a1b2c3d-dade-2031-8a9b-0c1d2e3f4a5b (1).pdf'],
+      [HOLM, '64f2031ab7c9d2e5f6a7b8c9.pdf'],
+    ]) {
+      expect(await found(bib!, { [name!]: page }), name).toEqual(['Not sure', [name, neither]]);
+    }
+    for (const name of ['holm2031.pdf', 'Holm_2031_1.pdf']) {
+      expect((await found(HOLM, { [name]: page }))[0], name).toBe(shared);
+    }
+  });
+
   it('takes a title that begins as a heading does for the title', async () => {
     const title = 'Abstract Tides and Other Clocks';
     const pdf = { pages: [[title, 'Ada Holm, 2031', 'Abstract. The clocks were slow.']] };

@@ -85,10 +85,23 @@ export const wordsOfName = (name: string): string =>
       .replace(/\\[cvuHtdbkr]\s*/g, ''),
   );
 
-/** The years in a text: not a part of a longer number, a DOI or an arXiv number. */
-export const yearsIn = (text: string): string[] => [
-  ...new Set(text.match(/(?<![\d.])(?:1[5-9]|2[01])\d{2}(?!\d|\.\d)/g)),
+/** What has digits that are not a paper's year. */
+const NO_YEARS = [
+  // When this copy was fetched; such a line can go on with "on 3 March 2031" on the next.
+  /^.*\b(?:downloaded|accessed|retrieved)\b.*(?:\n(?:on|at|by)\b.*)?$/gim,
+  // A link, a DOI.
+  /(?:https?:\/\/|\b10\.\d{4,}\/)\S+/gi,
+  // Pages, and other numbers in pairs, such as an ISSN.
+  /\b(?:pp?|pages?)\b\.?\s*\d+(?:\s*[-‐‑–—]{1,2}\s*\d+)?/gi,
+  /\d{3,}(?:-{1,2}|\s*[‐‑–—]\s*)\d{3,}/g,
 ];
+
+/** The years in a text, each a number of its own: not in a longer one, nor in an id. */
+export function yearsIn(text: string): string[] {
+  const rest = NO_YEARS.reduce((left, kind) => left.replace(kind, ' '), text);
+  const years = rest.match(/(?<![\d.]|\d[A-Za-z]+)(?:1[5-9]|2[01])\d{2}(?!\d|\.\d|[A-Za-z]+\d)/g);
+  return [...new Set(years)];
+}
 
 /** A page's lines up to its list of references, when a short paper has it there already. */
 export function beforeReferences(lines: readonly string[]): readonly string[] {

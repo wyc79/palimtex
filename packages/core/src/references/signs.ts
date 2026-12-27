@@ -35,8 +35,8 @@ const NOT_THE_PAPER = [
   /\b(reply|response|comments?|commentary|review|discussion|corrections?|corrigendum|erratum|note) (to|on|of|for)$/,
 ];
 
-/** A file named by a number drawn at random, as Mendeley does: digits in it are no year. */
-const DRAWN_NAME = /^[\da-f-]{32,}$/i;
+/** A file named by an id, as Mendeley does: nothing in it is a year or a name. */
+const IS_ID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\b|^[\da-f]{16,}\b/i;
 
 const NUMBERS: Record<string, string> = { doi: 'DOI', arxiv: 'arXiv number' };
 const kindOf = (number: string) => number.split(':')[0]!;
@@ -116,11 +116,11 @@ export function signsOf(
   { relPath, facts }: { relPath: string; facts?: PdfFacts },
 ): ReferenceSigns {
   const name = path.posix.basename(relPath).replace(/\.pdf$/i, '');
-  const fileName = DRAWN_NAME.test(name) ? '' : name;
+  const fileName = IS_ID.test(name) ? '' : name;
   const start = beforeReferences(facts?.start ?? []);
   const noTitle = titleProblem(entry, facts?.start ?? []);
   const surname = wordsOfName(firstSurname(entry.author));
-  const [year] = yearsIn(entry.year);
+  const year = /\d{4}/.exec(entry.year)?.[0];
   const inName = yearsIn(fileName);
   const signs = {
     title: noTitle === undefined,
