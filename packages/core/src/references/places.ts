@@ -12,6 +12,8 @@ export interface PlacePdf {
   id: string;
   /** Changes when another PDF, or another version, is put in its place. */
   stamp: string;
+  /** The same in every copy of the paper; none when it has no words to go by. */
+  words?: string;
   /** Whether any of it can be read as text, and why not when it is not a scan. */
   readable: boolean;
   problem?: string;

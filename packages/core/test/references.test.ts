@@ -42,7 +42,7 @@ import {
 import { lettersOf, lettersOfLatex } from '../src/references/pdf-facts.js';
 import { findWords, passagesWith } from '../src/references/quote.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
-import { putPdf } from './support/invented-pdfs.js';
+import { type InventedPdf, putPdf } from './support/invented-pdfs.js';
 
 /** How a cloud drive or another program meets the reading of a PDF, by the file's name. */
 const drive = vi.hoisted(() => ({
@@ -665,6 +665,83 @@ describe('remembering', () => {
     fs.renameSync(file, path.join(own, 'renamed.pdf'));
     expect(await told('lanterns')).toEqual(["In this paper's folder", 'bib_pdfs/renamed.pdf']);
     expect((await told('harbour'))[0]).toBe('No PDF found');
+  });
+});
+
+describe('one paper downloaded more than once', () => {
+  const HARBOUR_DOI = 'https://doi.org/10.5555/harbour.1';
+  const harbour = { pages: [[HARBOUR, 'Ada Holm', HARBOUR_DOI], ['The clocks were slow.']] };
+  /** Puts a PDF in the folder as Mendeley names them, some bytes longer, with the time it came. */
+  const download = async (
+    name: string,
+    day: number,
+    pdf: InventedPdf = harbour,
+    into = library,
+  ) => {
+    const file = await putPdf(into, `${name}.pdf`, pdf);
+    fs.appendFileSync(file, `\n%${'x'.repeat(day)}\n`);
+    const came = new Date(Date.UTC(2031, 0, day));
+    fs.utimesSync(file, came, came);
+    return file;
+  };
+
+  it('is one PDF: the newest, of equally new ones the first by name', async () => {
+    paperWith(
+      [
+        entry('sure', HARBOUR, '  doi = {10.5555/harbour.1},\n'),
+        entry('unsure', HARBOUR),
+        entry('two', LANTERNS),
+      ].join('\n'),
+    );
+    const old = await download('91b2-77aa', 4);
+    const newest = await download('c04d-1f3e', 9);
+    await download('02ff-5c6b', 7);
+    // Another version is another PDF: more pages, or other words on the first.
+    const version = await download('55d1-0b2c', 2, { pages: [[LANTERNS], ['One page more.']] });
+    const accepted = await download('66e2-1c3d', 3, { pages: [[LANTERNS, 'Accepted version']] });
+    const printed = await download('77f3-2d4e', 3, { pages: [[LANTERNS]] });
+    setSharedReferenceFolders([library]);
+    expect(await told('sure')).toEqual(['In the shared folder', newest]);
+    expect(await told('unsure')).toEqual(['Not sure', [newest]]);
+    expect(await told('two')).toEqual(['Not sure', [version, accepted, printed]]);
+
+    fs.utimesSync(old, new Date(), fs.statSync(newest).mtime);
+    expect(await told('sure')).toEqual(['In the shared folder', old]);
+  });
+
+  it('is asked about once, whatever becomes of the copy that was shown', async () => {
+    paperWith([entry('yes', HARBOUR), entry('no', LANTERNS)].join('\n'));
+    const lanterns = { pages: [[LANTERNS, 'a review of it']] };
+    const other = folder('refs-second-library');
+    const copy = await download('0a1b', 4);
+    const shown = await download('2c3d', 9);
+    await download('4e5f', 4, lanterns);
+    const refused = await download('6a7b', 9, lanterns);
+    await download('8c9d', 5, lanterns, other);
+    setSharedReferenceFolders([library, other]);
+    expect(await confirmReference(paper, 'yes', {})).toMatchObject({ pdf: { path: shown } });
+    expect((await confirmReference(paper, 'no', { none: true })).inWords).toBe('No PDF found');
+    fs.rmSync(shown);
+    fs.rmSync(refused);
+    expect(await told('yes')).toEqual(['In the shared folder', copy]);
+    expect((await told('no'))[0]).toBe('No PDF found');
+    // Another PDF in its place was never refused.
+    const later = await download('6a7b', 11, { pages: [[LANTERNS, 'Ada Holm']] });
+    expect(await told('no')).toEqual(['Not sure', [later]]);
+  });
+
+  it('is known by its bytes where nothing in it can be read', async () => {
+    paperWith([entry('scan', HARBOUR), entry('scans', LANTERNS)].join('\n'));
+    const scan = await putPdf(library, 'A/scan.pdf', { scannedPages: 2 });
+    fs.mkdirSync(path.join(library, 'B'));
+    fs.copyFileSync(scan, path.join(library, 'B/scan.pdf'));
+    const scans = [
+      await putPdf(library, 'A/scans.pdf', { scannedPages: 1 }),
+      await putPdf(library, 'B/scans.pdf', { scannedPages: 1, doi: '10.5555/other.1' }),
+    ];
+    setSharedReferenceFolders([library]);
+    expect((await told('scan'))[0]).toBe('PDF without readable text');
+    expect(await told('scans')).toEqual(['Not sure', scans]);
   });
 });
 

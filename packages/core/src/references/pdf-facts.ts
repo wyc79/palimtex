@@ -2,6 +2,7 @@
 import { arxivNumbersIn, arxivStamp, doisIn, plainDoi } from '../latex/identifiers.js';
 import { PdfNotReadError, openPdf } from '../pdf/page-text.js';
 import { expandLigatures } from '../pdf/text-utils.js';
+import { sha256 } from '../util/hash.js';
 import type { PdfFacts } from './kept.js';
 
 /** A page with fewer letters than this has no text to speak of. */
@@ -58,12 +59,21 @@ export const lettersOfLatex = (title: string): string =>
       ),
   );
 
+/** Of a PDF that was not read, or has no words. */
+export const NOTHING_READ = {
+  readable: false,
+  pages: 0,
+  own: [],
+  named: [],
+  start: [],
+  text: '',
+} satisfies Omit<PdfFacts, 'size' | 'mtimeMs'>;
+
 /** Reads what matching needs of a PDF; fails when nothing here reads PDFs. `file`: its bytes' own. */
 export async function readPdfFacts(
   bytes: Uint8Array,
   file: string,
 ): Promise<Omit<PdfFacts, 'size' | 'mtimeMs'>> {
-  const nothing = { readable: false, pages: 0, own: [], named: [], start: [] };
   try {
     const pdf = await openPdf(bytes, file);
     try {
@@ -78,16 +88,17 @@ export async function readPdfFacts(
           own: [...new Set([...own, ...(stamp ? [`arxiv:${stamp}`] : [])])],
           named: numbersNamed(text),
           start: text.slice(0, START_CHARACTERS).split('\n').map(lettersOf).filter(Boolean),
+          text: sha256(text.replace(/\s+/g, ' ').trim()),
         };
       }
-      return { ...nothing, pages: pdf.pageCount, own };
+      return { ...NOTHING_READ, pages: pdf.pageCount, own };
     } finally {
       await pdf.close();
     }
   } catch (error) {
     const why = error instanceof PdfNotReadError ? error.why : 'damaged';
     if (why === 'no-reader') throw error;
-    return { ...nothing, problem: why };
+    return { ...NOTHING_READ, problem: why };
   }
 }
 

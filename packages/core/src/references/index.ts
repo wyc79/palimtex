@@ -224,8 +224,8 @@ function row(
   const possible = answers
     .map((answer) =>
       answer.possible
-        .map(({ id }) => pdfName(root, id))
-        .filter(({ path: shown }) => !confirmed.not?.includes(shown)),
+        .filter(({ id, words }) => !confirmed.not?.includes(words ?? shownPath(root, id)))
+        .map(({ id }) => pdfName(root, id)),
     )
     .find((ofPlace) => ofPlace.length > 0);
   return [possible ? inState('not_sure', { possible }) : inState('no_pdf')];
@@ -284,9 +284,14 @@ export async function confirmReference(
   }
   const names = listed(possible.map((pdf) => pdf.path));
   if (answer.none) {
+    // Of what they hold: a copy is not asked about again, another PDF in the same place is.
+    const refused = possible.map(({ path: shown }) => {
+      const id = fromShownPath(root, shown);
+      return placeOf(root, id)?.wordsOf(id) ?? shown;
+    });
     keepConfirmed(root, key, (earlier) => ({
       ...earlier,
-      not: [...new Set([...(earlier.not ?? []), ...possible.map((pdf) => pdf.path)])],
+      not: [...new Set([...(earlier.not ?? []), ...refused])],
     }));
   } else {
     const chosen =

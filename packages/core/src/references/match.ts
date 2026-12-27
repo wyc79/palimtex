@@ -13,6 +13,7 @@ import { lettersOfLatex } from './pdf-facts.js';
 /** A PDF of a folder: its path there, with `/`, and what was read in it. */
 export interface FolderPdf {
   relPath: string;
+  mtimeMs: number;
   facts?: PdfFacts;
 }
 
@@ -27,6 +28,10 @@ const LONG_TITLE_LETTERS = 20;
 /** Lines a title may be broken over. */
 const TITLE_LINES = 6;
 
+/** Which of several copies of a paper is shown and read. */
+export const newestFirst = (a: FolderPdf, b: FolderPdf): number =>
+  b.mtimeMs - a.mtimeMs || (a.relPath < b.relPath ? -1 : 1);
+
 /** Finds references' PDFs among one folder's. */
 export class PdfMatcher<T extends FolderPdf> {
   private readonly byStem = new Map<string, T[]>();
@@ -35,7 +40,7 @@ export class PdfMatcher<T extends FolderPdf> {
   /** Each first page's letters in one piece: titles are looked for in all of them. */
   private readonly starts = new Map<T, string>();
 
-  /** `folder` is where the PDFs are; `same` tells whether two of them have the same contents. */
+  /** `folder` is where the PDFs are; `same` tells whether two of them are copies of one paper. */
   constructor(
     private readonly folder: string,
     private readonly pdfs: readonly T[],
@@ -76,9 +81,15 @@ export class PdfMatcher<T extends FolderPdf> {
     return { possible: this.each([...new Set(possible)]) };
   }
 
-  /** Copies of one PDF count once. */
+  /** Copies of one paper count once, as the newest of them. */
   private each(pdfs: readonly T[]): T[] {
-    return pdfs.filter((pdf, index) => !pdfs.slice(0, index).some((one) => this.same(one, pdf)));
+    const papers: T[][] = [];
+    for (const pdf of pdfs) {
+      const copies = papers.find(([one]) => this.same(one!, pdf));
+      if (copies) copies.push(pdf);
+      else papers.push([pdf]);
+    }
+    return papers.map((copies) => copies.sort(newestFirst)[0]!);
   }
 
   /**
