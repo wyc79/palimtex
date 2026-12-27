@@ -675,7 +675,7 @@ function withBlocksDrawn(
       ),
   }));
   const { doc: words } = hydrateInlineRevisionsIntoDoc(text, ops[0]!.relPath, made, others);
-  const drawn = withEditsMarked(made, words, edits, contentFrom);
+  const drawn = withEditsMarked(proj, made, words, edits, contentFrom);
   // Paragraphs with nothing in them yet are no blocks of the file.
   const empty = (breaks: RegExp) =>
     Array.from({ length: (breaks.exec(text)?.[0].length ?? 0) / PARAGRAPH_END.length }, () =>
@@ -707,11 +707,78 @@ const changeOf = (op: SourceOp, from: number): TextChange => ({
   inserted: op.replacement,
 });
 
+/** One letter, or a thing shown as one unit, and how it is shown; or where a paragraph ends. */
+interface Place {
+  at: number;
+  how: string;
+  letter: string;
+  /** It alone; none where a paragraph ends. */
+  node?: PMNode;
+}
+
+/** The words of `doc` between two places, letter by letter, but for those suggestions put in. */
+function placesIn(doc: PMNode, from: number, to: number): Place[] {
+  const places: Place[] = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    const last = places.at(-1);
+    if (node.isTextblock && last) places.push({ at: last.at + 1, how: '', letter: '\n' });
+    if (!node.isInline || node.marks.some(isPendingMark)) return;
+    const how = JSON.stringify([node.attrs.raw, getFormatMarks(node.marks)]);
+    for (let at = Math.max(from, pos); at < Math.min(to, pos + node.nodeSize); at++) {
+      const letter = node.isText ? node.cut(at - pos, at - pos + 1) : node;
+      places.push({ at, how, letter: letter.text ?? '\ufffc', node: letter });
+    }
+  });
+  return places;
+}
+
+/** What is in the place of what: other words, or the same in other formats. */
+interface Difference {
+  was: Place[];
+  now: Place[];
+  /** Where it is in the text now. */
+  at: number;
+}
+
+/** The places that differ between some words of the file and what an edit makes of them. */
+function placesThatDiffer(
+  was: readonly Place[],
+  now: readonly Place[],
+  start: number,
+): Difference[] {
+  const all: Difference[] = [];
+  let [i, j] = [0, 0];
+  let isInOne = false;
+  const pass = (removed: number, inserted: number, isSame: boolean) => {
+    if (!isSame && !isInOne) {
+      const before = now[j - 1];
+      all.push({ was: [], now: [], at: now[j]?.at ?? (before ? before.at + 1 : start) });
+    }
+    if (!isSame) {
+      all.at(-1)!.was.push(...was.slice(i, i + removed));
+      all.at(-1)!.now.push(...now.slice(j, j + inserted));
+    }
+    isInOne = !isSame;
+    [i, j] = [i + removed, j + inserted];
+  };
+  const passUpTo = (end: number) => {
+    while (i < end) pass(1, 1, was[i]!.how === now[j]!.how);
+  };
+  const letters = (places: readonly Place[]) => places.map(({ letter }) => letter).join('');
+  for (const { from, removed, inserted } of textChanges(letters(was), letters(now))) {
+    passUpTo(from);
+    pass(removed.length, inserted.length, false);
+  }
+  passUpTo(was.length);
+  return all;
+}
+
 /**
- * `doc`, the blocks `edits` of the text from `start` on made, with the words they put in marked and
- * those they take out struck. Words of the file in an edit are neither, joined to others or not.
+ * `doc`, the blocks `edits` of the file's text from `start` on made, with what they put in marked
+ * and what they take out struck, as typing gives it. The file's own words in them are neither.
  */
 function withEditsMarked(
+  proj: ProjectionResult,
   made: ProjectionResult,
   doc: PMNode,
   edits: EditedBlocks['edits'],
@@ -721,27 +788,32 @@ function withEditsMarked(
   const struck: Array<{ at: number; words: PMNode[] }> = [];
   let grown = 0;
   for (const { op, revisionId } of edits) {
+    const from = op.from - start + grown;
+    grown += op.replacement.length - op.expectedOriginal.length;
+    const old = resolveSourceRangeToPmRange(proj, op.from, op.to);
+    const put = resolveSourceRangeToPmRange(made, from, from + op.replacement.length, doc);
+    if (!old || !put) continue;
     const putIn = palimtexSchema.marks.pending_insert.create({ revisionId, kind: 'insert' });
     const takenOut = palimtexSchema.marks.pending_delete.create({ revisionId, kind: 'delete' });
-    let at = op.from - start + grown;
-    grown += op.replacement.length - op.expectedOriginal.length;
-    const before = op.expectedOriginal.replace(/\n[ \t]*\r?\n/g, '');
-    for (const { from, removed, inserted } of textChanges(before, op.replacement)) {
-      const put = resolveSourceRangeToPmRange(made, at + from, at + from + inserted.length, doc);
-      at += inserted.length - removed.length;
-      if (!put) continue;
-      const $put = doc.resolve(put.from);
-      const isWords = removed.trim() && !/\n/.test(removed) && withPairs(removed) === removed;
-      if (isWords && $put.parent.inlineContent) {
-        const marks = takenOut.addToSet(getFormatMarks($put.marks()));
-        const { nodes } = inlineTokensToPMNodes(removed, 0, [], []);
-        struck.push({ at: put.from, words: nodes.map((node) => node.mark(marks)) });
+    const was = placesIn(proj.doc, old.from, old.to);
+    const now = placesIn(doc, put.from, put.to);
+    // Where paragraphs end is no word: it counts only where more words are the same by it.
+    const isWord = ({ node }: Place) => node !== undefined;
+    const byWords = placesThatDiffer(was.filter(isWord), now.filter(isWord), put.from);
+    const byParagraphs = placesThatDiffer(was, now, put.from);
+    const size = (all: readonly Difference[]) =>
+      all.flatMap((one) => [...one.was, ...one.now]).filter(isWord).length;
+    for (const one of size(byWords) <= size(byParagraphs) ? byWords : byParagraphs) {
+      const runs: Array<{ from: number; to: number }> = [];
+      for (const { at } of one.now.filter(isWord)) {
+        const last = runs.at(-1);
+        if (last?.to === at) last.to += 1;
+        else runs.push({ from: at, to: at + 1 });
       }
-      doc.nodesBetween(put.from, put.to, (node, pos) => {
-        // What another puts in beside it stays the other's.
-        if (!node.isInline || node.marks.some(isPendingMark)) return;
-        tr.addMark(Math.max(put.from, pos), Math.min(put.to, pos + node.nodeSize), putIn);
-      });
+      for (const { from, to } of runs) tr.addMark(from, to, putIn);
+      const words = one.was.flatMap(({ node }) => node?.mark(takenOut.addToSet(node.marks)) ?? []);
+      if (words.length > 0 && doc.resolve(one.at).parent.inlineContent)
+        struck.push({ at: one.at, words });
     }
   }
   for (const { at, words } of struck.reverse()) tr.insert(at, words);
@@ -1782,9 +1854,9 @@ function changesAround(whole: SourceOp, others: readonly SourceOp[]): TextChange
 }
 
 /**
- * An edit that goes over `stored`, a change of blocks that stands: that one, and what else is
- * changed, each by itself. The edit as it is where it changes something of that one, or cuts what
- * that one joined.
+ * An edit that goes over `stored`, a change of blocks that stands: that one, and one edit on each
+ * side of it with what else is changed there. The edit as it is where it changes something of that
+ * one, cuts what that one joined, or puts something around it.
  */
 export function besideStored(source: string, edit: SourceOp, stored: SourceOp): SourceOp[] {
   // Of two put in at one place it could not be told which is first.
@@ -1798,12 +1870,30 @@ export function besideStored(source: string, edit: SourceOp, stored: SourceOp): 
   };
   const others = changesAfter(textChanges(was, edit.replacement), [back]);
   if (!others || others.some(({ inserted }) => inserted.includes('\n'))) return [edit];
-  const beside = others.map(({ from, removed, inserted }) => {
-    const [start, end] = [edit.from + from, edit.from + from + removed.length];
-    const kind = !removed ? 'insert' : inserted ? 'replace' : 'delete';
-    return makeOp(source, edit.relPath, start, end, inserted, kind);
-  });
-  return [stored, ...beside].sort((a, b) => a.from - b.from || a.to - b.to);
+  const isBefore = ({ from, removed }: TextChange) => from + removed.length <= back.from;
+  const sides = [others.filter(isBefore), others.filter((one) => !isBefore(one))]
+    .filter((side) => side.length > 0)
+    .map((side) => asWordsGive(source, editOf(source, edit.relPath, edit.from, side)));
+  if (sides.some((side) => leavesHalf(source, [side]))) return [edit];
+  return [stored, ...sides].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+/** `changes` of the text from `from` on, with what is between them, as one edit. */
+function editOf(
+  source: string,
+  relPath: string,
+  from: number,
+  changes: readonly TextChange[],
+): SourceOp {
+  const { from: start } = changes[0]!;
+  const end = changes.at(-1)!.from + changes.at(-1)!.removed.length;
+  const removed = source.slice(from + start, from + end);
+  const put = applyTextChanges(
+    removed,
+    changes.map((change) => ({ ...change, from: change.from - start })),
+  );
+  const kind = start === end ? 'insert' : put ? 'replace' : 'delete';
+  return makeOp(source, relPath, from + start, from + end, put, kind);
 }
 
 /**
@@ -1817,23 +1907,14 @@ export function apartFrom(
 ): { sides: SourceOp[]; touched: SourceOp[] } {
   const [first, last] = [ops[0], ops.at(-1)];
   if (!first || !last) return { sides: [], touched: [] };
-  const editOf = (from: number, changes: readonly TextChange[]): SourceOp => {
-    const { from: start } = changes[0]!;
-    const end = changes.at(-1)!.from + changes.at(-1)!.removed.length;
-    const removed = source.slice(from + start, from + end);
-    const put = applyTextChanges(
-      removed,
-      changes.map((change) => ({ ...change, from: change.from - start })),
-    );
-    const kind = start === end ? 'insert' : put ? 'replace' : 'delete';
-    return makeOp(source, first.relPath, from + start, from + end, put, kind);
-  };
   const whole = editOf(
+    source,
+    first.relPath,
     0,
     ops.map((op) => changeOf(op, 0)),
   );
   const changes = changesAround(whole, others)
-    .map((change) => editOf(whole.from, [change]))
+    .map((change) => editOf(source, first.relPath, whole.from, [change]))
     .map((change, i, all) =>
       awayFrom(source, change, others, [all[i - 1]?.to ?? 0, all[i + 1]?.from ?? source.length]),
     );
@@ -1847,6 +1928,8 @@ export function apartFrom(
     asWordsGive(
       source,
       editOf(
+        source,
+        first.relPath,
         0,
         some.map((op) => changeOf(op, 0)),
       ),

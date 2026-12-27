@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        backspace,
+        caretIn,
+        drawn,
+        isStored,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // A word made bold in two paragraphs joined in Suggesting, and ⌘Z (KF D143). Real keys.
+      // Invented content only.
+      await wait(300);
+      const PAPER =
+        'The first \\textbf{layout} cut the wait in half.\n\nEach station was timed \\emph{over} one week.\n\nNobody saw it.\n';
+      scenario(
+        'KF-D143 v29: ⌘B on a word of a joined paragraph that has a letter typed before is stored, shown as bold again after ⌘Z of what is typed next, and taken back',
+        async () => {
+          const relPath = 'd143-v29.tex';
+          await loadDoc(relPath, PAPER);
+          await caretIn('The first', 0);
+          await type('Q');
+          await settleHost();
+          await caretIn('Each ', 0);
+          await backspace();
+          await settleHost();
+          await select('station');
+          await press('b');
+          await settleHost();
+          const bold = ['me: >Q', 'me: \n\n>', 'me: station>\\textbf{station}'];
+          isStored(relPath, bold, '⌘B');
+          await caretIn('Q', 0);
+          await type('Now ');
+          await settleHost();
+          await press('z');
+          await settleHost();
+          isStored(relPath, bold, '⌘Z of what was typed');
+          const page = 'half.Each [-station-]{+station+} was timed over one week.';
+          check(drawn().includes(page), `after ⌘Z: ${visible(drawn())}`);
+          check(
+            [...document.querySelectorAll('.ProseMirror strong')].some(
+              (el) => el.textContent === 'station',
+            ),
+            'the word is not bold',
+          );
+          await press('z');
+          await settleHost();
+          isStored(relPath, ['me: >Q', 'me: \n\n>'], '⌘Z of ⌘B');
+          check(drawn().includes('half.Each station was'), `then: ${visible(drawn())}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

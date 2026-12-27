@@ -1312,6 +1312,16 @@ export function diffProjectedBlocksToSourceOps(
         !prevNext.blockId.endsWith('-cap') &&
         (!afterMerged || String(afterMerged.attrs.blockId ?? '') !== prevNext.blockId)
       ) {
+        // Paragraphs joined to it one after another are one change: each alone would lose words.
+        const following = prevResult.entries.slice(prevIdx + 2);
+        const stays = following.findIndex(
+          ({ block, blockId }) =>
+            block.kind !== 'paragraph' ||
+            blockId.endsWith('-cap') ||
+            nextNodes.some((node) => node.attrs.blockId === blockId),
+        );
+        const joined = stays < 0 ? following.length : stays;
+        const last = following[joined - 1] ?? prevNext;
         const words = serializeBlockNode(nextNode);
         // A blank one the file has no line for leaves its neighbours apart as they were.
         const breaksAt = (entry: ProjectedBlockEntry, at: number) =>
@@ -1319,18 +1329,18 @@ export function diffProjectedBlocksToSourceOps(
             ? missingBreaks(originalSource, prevResult.blocks, at)
             : undefined;
         const before = breaksAt(prevEntry, prevEntry.contentFrom)?.before ?? '';
-        const after = breaksAt(prevNext, prevNext.contentTo)?.after ?? '';
+        const after = breaksAt(last, last.contentTo)?.after ?? '';
         ops.push(
           makeOp(
             originalSource,
             relPath,
             prevEntry.contentFrom,
-            prevNext.contentTo,
+            last.contentTo,
             before + words + after,
             'paragraph_merge',
           ),
         );
-        prevIdx += 2;
+        prevIdx += 2 + joined;
         nextIdx += 1;
         continue;
       }
