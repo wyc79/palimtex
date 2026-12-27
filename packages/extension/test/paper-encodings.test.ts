@@ -481,6 +481,35 @@ describe('Send to Agent with suggestions that cannot be accepted', () => {
     expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending']);
   });
 
+  it('KF-D158 v18: says so too where a picture was changed after its replacement was suggested', async () => {
+    const { dir } = paper('utf8');
+    const photo = path.join(dir, 'photo.png');
+    const drawn = path.join(dir, 'drawn.png');
+    fs.writeFileSync(photo, 'the picture at first');
+    fs.writeFileSync(drawn, 'by the agent');
+    const text = fs.readFileSync(path.join(dir, 'plain.tex'), 'utf8');
+    const { revisions } = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [makeOp(text, 'plain.tex', 0, 0, '% See the new photo.\n', 'insert')],
+          assetOps: [stageAsset(dir, drawn, 'photo.png', 'replace_asset')],
+          explanation: 'Larger labels',
+        },
+      ],
+    });
+    fs.writeFileSync(photo, 'drawn again by the person');
+    const items = [{ commentId: commentOn(dir, 'plain.tex') }];
+    vscodeState.warnings.length = 0;
+    vscodeState.warningDetails.length = 0;
+    expect(await acceptBeforeSending(dir, person, { items })).toBe(false);
+    expect(vscodeState.warnings).toEqual([
+      expect.stringMatching(/cannot be accepted before sending\. Send without deciding them\?$/),
+    ]);
+    expect(vscodeState.warningDetails[0]).toMatch(/^photo\.png was changed after its replacement/);
+    expect(statusOf(dir, revisions[0]!.revisionId)).toBe('pending');
+    expect(fs.readFileSync(photo, 'utf8')).toBe('drawn again by the person');
+  });
+
   it('accepts none when one document’s cannot be, though the other’s could', async () => {
     const { dir, ids } = paper('utf8');
     const second = '\\documentclass{article}\\begin{document}\nA second text.\n\\end{document}\n';
