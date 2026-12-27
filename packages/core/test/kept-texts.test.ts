@@ -285,6 +285,19 @@ describe('a kept text is put back', () => {
     }
   });
 
+  it('into the file a link leads to, which keeps its rights (KF-D157)', async () => {
+    const dir = paper();
+    const intro = path.join(dir, INTRO);
+    fs.mkdirSync(path.join(dir, 'src/common'));
+    fs.renameSync(intro, path.join(dir, 'src/common/shared.tex'));
+    fs.symlinkSync('../common/shared.tex', intro);
+    fs.chmodSync(intro, 0o664);
+    await putKeptTextBack(dir, PERSON, await keep(dir, INTRO, 'Their words.\n'));
+    expect(fs.lstatSync(intro).isSymbolicLink()).toBe(true);
+    expect(textOf(dir, 'src/common/shared.tex')).toBe('Their words.\n');
+    expect(fs.statSync(intro).mode & 0o777).toBe(0o664);
+  });
+
   it('by an agent only on the person’s quoted words, recorded as the agent’s on their behalf', async () => {
     const dir = paper();
     const before = bytesOf(dir, INTRO);
@@ -352,6 +365,12 @@ describe('a kept text is put back', () => {
         (dir) => fs.writeFileSync(path.join(dir, 'palimtex/state/tx-journal.json'), '{}'),
         'INCOMPLETE_TRANSACTION',
         /An earlier accept was cut off/,
+      ],
+      [
+        'the file is locked (KF-D157)',
+        (_dir, file) => fs.chmodSync(file, 0o444),
+        'FILE_LOCKED',
+        /introduction\.tex is locked: it can be read, but not changed\. .*then put the text back/,
       ],
     ];
     for (const [what, before, code, words] of cases) {

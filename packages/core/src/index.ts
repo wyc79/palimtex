@@ -92,7 +92,7 @@ export {
 } from './util/paper-text.js';
 export { comparableLetters } from './util/encoding.js';
 export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
-export { renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
+export { copyWhole, renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
 export {
   oneLook,
   readTextLook,

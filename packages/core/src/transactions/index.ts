@@ -565,9 +565,28 @@ export function stampOf(file: string): string {
   return stat ? `${stat.ino} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}` : '';
 }
 
+/** Where a file of the paper is: of a link, the file it leads to, which other files may read too. */
+export function placeOf(root: string, relPath: string): string {
+  const file = resolveInsideRoot(root, relPath);
+  return fs.existsSync(file) ? fs.realpathSync(file) : file;
+}
+
+/** Why nobody may write in a file, though another could be put in its place; none when one may. */
+export function whyLocked(root: string, relPath: string): string | undefined {
+  try {
+    fs.accessSync(placeOf(root, relPath), fs.constants.W_OK);
+  } catch (error) {
+    if (['EACCES', 'EPERM'].includes(String((error as NodeJS.ErrnoException).code))) {
+      return `${relPath} is locked: it can be read, but not changed. Allow changes to it (on a Mac in the Finder’s Get Info, on Windows under Properties), or ask whoever it belongs to`;
+    }
+  }
+  return undefined;
+}
+
 /**
- * Change a file of the paper that holds `expected`: new contents, or none. Refuses when another
- * program has changed it meanwhile, or when it cannot be written, naming the file.
+ * Change a file of the paper that holds `expected`: new contents, or none. A link stays one, and a
+ * file keeps its rights. Refuses when another program has changed it meanwhile, or when it cannot
+ * be written, naming the file.
  */
 export function changePaperFile(
   root: string,
@@ -577,7 +596,9 @@ export function changePaperFile(
   /** Told of the new file right before it takes the place of the other. */
   onWritten?: (written: string) => void,
 ): void {
-  const file = resolveInsideRoot(root, relPath);
+  const locked = whyLocked(root, relPath);
+  if (locked) throw new TransactionError('FILE_LOCKED', `${locked}.`);
+  const file = placeOf(root, relPath);
   const assertUnchanged = () => {
     if (stillHolds(file, expected)) return;
     throw new TransactionError(
@@ -589,10 +610,11 @@ export function changePaperFile(
     assertUnchanged();
     if (data === null) fs.rmSync(file, { force: true });
     else {
-      writeFileAtomicSync(file, data, (written) => {
+      const lastLook = (written: string) => {
         onWritten?.(written);
         assertUnchanged();
-      });
+      };
+      writeFileAtomicSync(file, data, lastLook, { isLikeOld: true });
     }
   } catch (error) {
     if (error instanceof TransactionError) throw error;
@@ -821,7 +843,41 @@ function planAcceptance(root: string, actor: EventActor, revisionIds: string[]):
     }
   }
 
-  return { ...patched, expandedRevisions, alreadyApplied, planned, assetOpsToCopy };
+  const written = [...patched.patchedByFile.keys(), ...plannedTargetAssets];
+  const locked = written.map((relPath) => whyLocked(root, relPath)).find(Boolean);
+  if (locked) {
+    throw new TransactionError('FILE_LOCKED', `${locked}, then accept again. Nothing was changed.`);
+  }
+  const plan = { ...patched, expandedRevisions, alreadyApplied, planned, assetOpsToCopy };
+  writeOnce(root, plan);
+  return plan;
+}
+
+/**
+ * Two names of one file, as one is a link to the other: the same change under both is made once,
+ * and two different ones are refused, as the second would be made in a text it was not made for.
+ */
+function writeOnce(root: string, plan: AcceptancePlan): void {
+  const first = new Map<string, { relPath: string; sha256: string }>();
+  /** Whether the file has that very change under another name already. */
+  const isThere = (relPath: string, contents: string | Buffer): boolean => {
+    const place = placeOf(root, relPath);
+    const now = { relPath, sha256: sha256(contents) };
+    const before = first.get(place);
+    if (!before) first.set(place, now);
+    if (!before || before.relPath === relPath) return false;
+    if (before.sha256 === now.sha256) return true;
+    throw new TransactionError(
+      'SAME_FILE_TWICE',
+      `${before.relPath} and ${relPath} are one file under two names, as one is a link to the other, and these suggestions change it in two ways. Nothing was changed. Accept them one after the other, and look at the second once the first is in the file.`,
+    );
+  };
+  plan.assetOpsToCopy = plan.assetOpsToCopy.filter(
+    ({ targetRelPath, stagedAbs }) => !isThere(targetRelPath, fs.readFileSync(stagedAbs)),
+  );
+  for (const [relPath, text] of plan.patchedByFile) {
+    if (isThere(relPath, text)) plan.patchedByFile.delete(relPath);
+  }
 }
 
 /**
@@ -953,9 +1009,11 @@ function acceptHoldingLocks(
 
   // Step 3: apply patched .tex / .bib files
   const textBefore = new Map<string, string>();
-  for (const [relPath, nextText] of patchedByFile.entries()) {
+  for (const relPath of stepsByFile.keys()) {
     const target = resolveInsideRoot(root, relPath);
     textBefore.set(relPath, fs.existsSync(target) ? readPaperText(target) : '');
+  }
+  for (const [relPath, nextText] of patchedByFile.entries()) {
     const bytes = encodePaperText(nextText, markedFiles.has(relPath));
     write(relPath, bytes, planned.get(relPath) ?? null);
   }

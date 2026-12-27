@@ -43,6 +43,7 @@ import {
   stampOf,
   journalPath,
   noteLeftBehind,
+  placeOf,
   removeStagedCopies,
   withAcceptLock,
   writeJournal,
@@ -865,7 +866,13 @@ function putAway(
  */
 function unfinishedWrites(root: string, journal: TxJournal): string[] {
   const writers = [journal.pid, ...(journal.undo?.by ?? [])].filter((pid) => pid !== undefined);
-  return [...filesOf(journal)].sort().flatMap((relPath) => {
+  const realRoot = fs.realpathSync(root);
+  // Of a link, beside the file it leads to.
+  const places = [...filesOf(journal)].map((relPath) => {
+    const place = placeOf(root, relPath);
+    return fs.existsSync(place) ? toPosix(path.relative(realRoot, place)) : relPath;
+  });
+  return places.sort().flatMap((relPath) => {
     const isLeft = (name: string) =>
       writers.some((pid) => {
         const start = `${path.posix.basename(relPath)}.tmp-${pid}-`;

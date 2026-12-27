@@ -1979,6 +1979,190 @@ describe('an accept that cannot come to its end leaves the paper as it was', () 
   });
 });
 
+describe('KF-D157 what an accept writes into is still the file it was', () => {
+  const COMMON = 'common/shared-introduction.tex';
+  const PLOT = 'common/plot.png';
+  const rightsOf = (dir: string, rel: string) => fs.statSync(path.join(dir, rel)).mode & 0o777;
+  const isLink = (dir: string, rel: string) => fs.lstatSync(path.join(dir, rel)).isSymbolicLink();
+  /** The introduction and a picture are links to files in another folder of the paper. */
+  const linked = (dir: string) => {
+    fs.mkdirSync(path.join(dir, 'common'));
+    for (const [rel, to] of [
+      [INTRO, COMMON],
+      [OLD_PICTURE, PLOT],
+    ] as const) {
+      fs.renameSync(path.join(dir, rel), path.join(dir, to));
+      fs.symlinkSync(path.join('..', to), path.join(dir, rel));
+    }
+  };
+
+  it('original: of a link, the file it leads to gets the words, and it stays a link', () => {
+    const { dir, ids } = newPaper(linked);
+    expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+    expect([INTRO, OLD_PICTURE].map((rel) => isLink(dir, rel))).toEqual([true, true]);
+    expect(read(dir, COMMON)).toContain('direct human approval');
+    expect(read(dir, PLOT)).toBe('the picture drawn again');
+    expect(fs.readdirSync(path.join(dir, 'common')).sort()).toEqual([
+      'plot.png',
+      'shared-introduction.tex',
+    ]);
+  });
+
+  it('v1: a file keeps its rights, its group and, on a Mac, its tags and the day it was made', () => {
+    const mac = process.platform === 'darwin';
+    const TAG = 'com.apple.metadata:_kMDItemUserTags';
+    const made = new Date(2025, 2, 3, 10);
+    for (const rights of [0o664, 0o600, 0o755]) {
+      const { dir, ids } = newPaper();
+      const files = [INTRO, OLD_PICTURE].map((rel) => path.join(dir, rel));
+      // Another group of the person's own, as a folder that several people share has.
+      const group = process.getgroups!().find((gid) => gid !== fs.statSync(files[0]!).gid);
+      for (const file of files) {
+        if (group !== undefined) fs.chownSync(file, process.getuid!(), group);
+        fs.chmodSync(file, rights);
+        if (mac) spawnSync('xattr', ['-w', TAG, 'Green', file]);
+        fs.utimesSync(file, made, made);
+      }
+      const day = fs.statSync(files[0]!).birthtime;
+      const sinceBefore = Date.now() - 1000;
+      acceptRevisions(dir, PERSON, ids);
+      expect(read(dir, INTRO)).toContain('direct human approval');
+      for (const file of files) {
+        const now = fs.statSync(file);
+        expect((now.mode & 0o777).toString(8)).toBe(rights.toString(8));
+        if (group !== undefined) expect(now.gid).toBe(group);
+        expect(now.mtimeMs).toBeGreaterThan(sinceBefore);
+        if (mac) {
+          expect(spawnSync('xattr', ['-p', TAG, file]).stdout.toString().trim()).toBe('Green');
+          expect(now.birthtime).toEqual(day);
+        }
+      }
+    }
+  });
+
+  it('v2: a locked file is not written over: said before anything changes, with what to do', () => {
+    for (const rel of [INTRO, OLD_PICTURE]) {
+      const { dir, ids } = newPaper();
+      const before = paperFiles(dir);
+      fs.chmodSync(path.join(dir, rel), 0o444);
+      const refused = failure(() => acceptRevisions(dir, PERSON, ids));
+      expect(refused.code).toBe('FILE_LOCKED');
+      expect(refused.message).toMatch(
+        new RegExp(
+          `^${rel} is locked: it can be read, but not changed\\. .*Get Info.*accept again`,
+        ),
+      );
+      expect(refused.message).toMatch(/Nothing was changed\.$/);
+      expect(paperFiles(dir)).toEqual(before);
+      expect(rightsOf(dir, rel)).toBe(0o444);
+      expect(fs.existsSync(recordFile(dir))).toBe(false);
+      expect(ids.map((id) => statusOf(dir, id))).toEqual(['pending', 'pending', 'pending']);
+      fs.chmodSync(path.join(dir, rel), 0o644);
+      expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+    }
+  });
+
+  it('v3: the link leads to a locked file, or to one with rights of its own', () => {
+    const { dir, ids } = newPaper(linked);
+    fs.chmodSync(path.join(dir, COMMON), 0o444);
+    expect(failure(() => acceptRevisions(dir, PERSON, ids)).code).toBe('FILE_LOCKED');
+    expect(read(dir, COMMON)).toContain('explicit human approval');
+    fs.chmodSync(path.join(dir, COMMON), 0o664);
+    acceptRevisions(dir, PERSON, ids);
+    expect(rightsOf(dir, COMMON)).toBe(0o664);
+  });
+
+  it('v4: undone, by itself or by `recover`: the files are as they were, links and rights too', () => {
+    for (const step of UNDONE_AT) {
+      const { dir, ids } = newPaper((at) => {
+        linked(at);
+        fs.chmodSync(path.join(at, COMMON), 0o664);
+      });
+      const before = paperFiles(dir);
+      stopAccept(dir, ids, step);
+      const { pid } = readRecord(dir);
+      // The half-written copy of one that was stopped is beside the file, not beside the link.
+      const half = `${COMMON}.tmp-${String(pid)}-0a1b2c3d`;
+      fs.writeFileSync(path.join(dir, half), 'half of a fi');
+      expect(recoverIncompleteTransaction(dir)).toMatchObject({
+        action: 'rolled_back',
+        removedTemporaryFiles: [half],
+      });
+      expect(paperFiles(dir)).toEqual(before);
+      expect([INTRO, OLD_PICTURE].map((rel) => isLink(dir, rel))).toEqual([true, true]);
+      expect(rightsOf(dir, COMMON)).toBe(0o664);
+
+      // Its folder takes no new file: what was written before is put back at once.
+      fs.chmodSync(path.join(dir, 'sections'), 0o555);
+      expect(failure(() => acceptRevisions(dir, PERSON, ids)).code).toBe('FILE_NOT_WRITTEN');
+      fs.chmodSync(path.join(dir, 'sections'), 0o755);
+      expect(paperFiles(dir)).toEqual(before);
+      expect([INTRO, OLD_PICTURE].map((rel) => isLink(dir, rel))).toEqual([true, true]);
+      expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+    }
+  });
+
+  it('v6: on a Mac, a file that nobody may replace: refused as before, and no copy of it is left', () => {
+    if (process.platform !== 'darwin') return;
+    const { dir, ids } = newPaper();
+    const before = paperFiles(dir);
+    spawnSync('chmod', ['+a', 'everyone deny delete', path.join(dir, INTRO)]);
+    const refused = failure(() => acceptRevisions(dir, PERSON, ids));
+    spawnSync('chmod', ['-R', '-N', dir]);
+    expect(refused.message).toBe(
+      `${INTRO} could not be written: permission denied. Nothing was accepted, and the accept has changed nothing in the paper.`,
+    );
+    expect(paperFiles(dir)).toEqual(before);
+    expect(acceptRevisions(dir, PERSON, ids).acceptedRevisionIds).toEqual(ids);
+  });
+
+  it('v5: the same change under both names of one file is made once; two others are not guessed', () => {
+    const under = (dir: string, rel: string, by: string) =>
+      replaceOp(dir, rel, 'explicit human approval', by);
+    const both = (dir: string, first: string, second: string) =>
+      proposeRevisions(dir, AGENT, {
+        revisions: [under(dir, INTRO, first), under(dir, COMMON, second)].map((op) => ({
+          sourceOps: [op],
+          explanation: 'Plainer',
+        })),
+      }).revisions.map(({ revisionId }) => revisionId);
+    const paper = () => {
+      const { dir, ids } = newPaper(linked);
+      rejectRevision(dir, PERSON, ids[0]!);
+      const { commentId } = createComment(dir, PERSON, {
+        body: 'Whose?',
+        anchor: { relPath: COMMON, ...placeOf(dir, COMMON, 'human approval') },
+      });
+      return { dir, commentId };
+    };
+    const placeOf = (dir: string, rel: string, words: string) => {
+      const from = read(dir, rel).indexOf(words);
+      return { from, to: from + words.length };
+    };
+
+    const { dir, commentId } = paper();
+    const same = both(dir, 'direct human approval', 'direct human approval');
+    expect(acceptRevisions(dir, PERSON, same).acceptedRevisionIds).toEqual(same);
+    expect(isLink(dir, INTRO)).toBe(true);
+    expect(read(dir, COMMON).split('direct human approval')).toHaveLength(2);
+    expect(readCurrentState(dir).comments.get(commentId)!.anchor.current).toMatchObject(
+      placeOf(dir, COMMON, 'human approval'),
+    );
+
+    const other = paper().dir;
+    const before = paperFiles(other);
+    const two = both(other, 'direct human approval', 'a person’s approval');
+    const refused = failure(() => acceptRevisions(other, PERSON, two));
+    expect(refused.code).toBe('SAME_FILE_TWICE');
+    expect(refused.message).toMatch(
+      /are one file under two names.*Nothing was changed\. Accept them one after the other/,
+    );
+    expect(paperFiles(other)).toEqual(before);
+    acceptRevisions(other, PERSON, [two[0]!]);
+    expect(read(other, COMMON)).toContain('direct human approval');
+  });
+});
+
 describe('suggestions after an undo, with others at work on the paper', () => {
   /** The history file started elsewhere is synced to this folder. */
   function arrivesFrom(elsewhere: string, dir: string): void {

@@ -23,6 +23,7 @@ import {
   checkUnsavedBuffers,
   journalPath,
   noteLeftBehind,
+  whyLocked,
   withAcceptLock,
 } from './index.js';
 
@@ -61,6 +62,8 @@ function assertFree(root: string, file: string): void {
       `${file} has changes in an open editor that are not saved yet. Save it there, then put the text back. ${noteLeftBehind('it')}`,
     );
   }
+  const locked = whyLocked(root, file);
+  if (locked) throw refused('FILE_LOCKED', `${locked}, then put the text back.`);
 }
 
 /** The file's bytes now, and with the kept text in it: its byte-order mark and line ends stay. */
