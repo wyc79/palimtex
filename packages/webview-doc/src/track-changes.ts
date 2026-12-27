@@ -1756,7 +1756,7 @@ export function planSuggestingSync(
     suggested?: readonly SourceOp[];
     dropped?: ReadonlyMap<string, SettledHow>;
     /** What those not wanted any more took the place of: there again, it is as it was, whose it was. */
-    earlier?: ReadonlyMap<string, readonly SourceOp[]>;
+    earlier?: ReadonlyMap<string, readonly (readonly SourceOp[])[]>;
     /** Those this view had stored; when it is not said, all are. */
     own?: ReadonlySet<string>;
     runs?: readonly ExtractedTrackedRun[];
@@ -1815,7 +1815,13 @@ export function planSuggestingSync(
 
   /** Whether an edit takes the place of a suggestion, or of one of its changes. */
   const replaces = (run: ExtractedTrackedRun, { revisionId, sourceOps }: Revision): boolean => {
-    if (beside.earlier?.get(revisionId)?.some((op) => isSameEdit(op, run.op))) return true;
+    if (
+      beside.earlier
+        ?.get(revisionId)
+        ?.flat()
+        .some((op) => isSameEdit(op, run.op))
+    )
+      return true;
     if (run.touchedRevisionIds.includes(revisionId)) {
       // Of several with its words, the one that is made where it is: whose they are goes on there.
       const isWhereItIs = ({ op: { from, to } }: ExtractedTrackedRun) =>
@@ -1883,6 +1889,15 @@ export function planSuggestingSync(
             else suggestions.push([other]);
           }
         }
+      }
+    // Those that are all of an earlier suggestion again are that one, not one with others.
+    for (const ops of matches.flatMap((rev) => beside.earlier?.get(rev.revisionId) ?? []))
+      for (const runs of suggestions) {
+        const its = runs.filter((one) => ops.some((op) => isSameEdit(op, one.op)));
+        if (its.length !== ops.length || its.length === runs.length) continue;
+        runs.splice(0, runs.length, ...runs.filter((one) => !its.includes(one)));
+        suggestions.push(its);
+        break;
       }
     toStore.push({ suggestions, matches });
   }

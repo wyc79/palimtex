@@ -467,6 +467,34 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
     },
   );
 
+  it('v4: Enter at the start of a paragraph with an agent’s words and a bold one is taken back', () => {
+    const view = new Suggesting(PAPER).arrives(['Every station', 'Lena said so. Every station']);
+    view.selectFrom('was timed', 3).bold();
+    const before = view.paragraphs;
+    view.before('Every').enter().stored().undo();
+    expect(view.paragraphs).toEqual(before);
+    expect(view.undo().stored().open()).toEqual(['Every station > Lena said so. Every station']);
+  });
+
+  it('v4: typing in an agent’s words, struck and brought back with ⌘Z, is in the agent’s suggestion again', () => {
+    const view = new Suggesting(PAPER).arrives(['noon.', 'dusk.\n\nNobody saw it.']);
+    view.after('dusk').type('ish').selectFrom('ish', 3).cut().undo().stored();
+    expect(whose(view)).toEqual(['claude+ana: noon. > duskish.\n\nNobody saw it.']);
+    const before = new Suggesting(PAPER).arrives(['noon.', 'noon.\n\nNobody saw it.']);
+    before.selectFrom('noon.', 2).type('x').selectFrom('x', 1).cut().undo().stored();
+    expect(whose(before)).toEqual(['claude+ana: noon. > xnoon.\n\nNobody saw it.']);
+  });
+
+  it('v4: two agents’ suggestions joined are each its own again after ⌘Z, also one of several changes', () => {
+    const view = new Suggesting(PAPER);
+    view.arrives(['slow', 'old'], ['noon.', 'noon.\n\nNobody saw it at all.'], ['cold', 'warm']);
+    view.arrives(['Every station', 'Lena said so.\n\nEvery station']);
+    const agents = whose(view);
+    view.before('Every').backspace().stored();
+    expect(whose(view)).toHaveLength(1);
+    expect(whose(view.undo().stored()).sort()).toEqual([...agents].sort());
+  });
+
   /** Suggestions at what is selected, or, when a block is joined to one of another kind, in both. */
   const touchedBy = (view: Suggesting, act: string): string[] => {
     const { doc, selection } = view.state;
@@ -544,6 +572,27 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
       to: fc.nat(10),
       isAtEdge: fc.boolean(),
     });
+    type Step = { act: 'type' | 'cut' | 'bold' | 'enter' | 'back' | 'undo' | 'store' } & {
+      at: number;
+      to: number;
+      isAtEdge: boolean;
+    };
+    const step = (act: Step['act'], at: number, to: number): Step => ({
+      act,
+      at,
+      to,
+      isAtEdge: true,
+    });
+    /** Words struck up to an agent's sentence that ends with a full stop as theirs do. */
+    const strike: [([string, string][] | null)[], Step[]] = [
+      [suggestions[0]![1]!, suggestions[1]![0]!, suggestions[2]![0]!, suggestions[3]![0]!],
+      [
+        step('bold', 2135609448, 3),
+        step('enter', 336732662, 1),
+        step('store', 0, 0),
+        { ...step('cut', 1009600804, 9), isAtEdge: false },
+      ],
+    ];
     fc.assert(
       fc.property(
         fc.tuple(...suggestions.map((there) => fc.option(fc.constantFrom(...there)))),
@@ -551,13 +600,7 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
         (first, steps) => {
           const view = new Suggesting(PAPER);
           for (const changes of first) if (changes) view.arrives(...changes);
-          /** Each change, whose it is; one that agents made together with others may be told apart. */
-          const changes = () =>
-            whose(view).flatMap((all) => {
-              const [writers, edits] = all.split(/: (.*)/s);
-              return edits!.split(' ; ').map((edit) => `${writers}: ${edit}`);
-            });
-          const shown = () => [view.colored, changes().sort()];
+          const shown = () => [view.colored, whose(view).sort()];
           const agents = shown();
           let isMoved = false;
           for (const { act, at, to, isAtEdge } of steps) {
@@ -597,7 +640,7 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
           expect(shown()).toEqual(agents);
         },
       ),
-      { numRuns: 300 },
+      { numRuns: 300, examples: [strike] },
     );
   });
 

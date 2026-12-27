@@ -358,8 +358,8 @@ export class SuggestedText {
 
   /**
    * A change with the words of a paragraph someone else suggested beside it: the two were joined.
-   * It goes on in that suggestion, over the paragraph's end between them, so its words stay theirs
-   * (KF D143), with what else was changed there. By where that was suggested first, or the change
+   * It goes on in that suggestion, over the paragraph's end between them, or the full stop both
+   * sentences end with, so its words stay theirs (KF D143), with what else was changed there. By where that was suggested first, or the change
    * would be read in another way once it is stored, and ⌘Z lose its step.
    */
   private joinWithGone(runs: readonly ReadRun[]): void {
@@ -367,10 +367,8 @@ export class SuggestedText {
       const ops = runs.flatMap((run) => run.ops);
       const isBeside = (op: SourceOp) => {
         const [first, second] = op.from < own.from ? [op, own] : [own, op];
-        return (
-          this.source.slice(first.to, Math.max(first.to, second.from)).split(PARAGRAPH_ENDS)
-            .length === 2
-        );
+        const between = this.source.slice(first.to, Math.max(first.to, second.from));
+        return between !== '' && between.split(PARAGRAPH_ENDS).length <= 2;
       };
       const joined = ops.find((op) => isBeside(op) && hasWordsOf(op.replacement, own));
       if (!joined) continue;
@@ -388,7 +386,10 @@ export class SuggestedText {
     }
   }
 
-  /** Paragraphs others suggested that no change on the page is, also before they were stored anew. */
+  /**
+   * Paragraphs and sentences others suggested that no change on the page is, also before they were
+   * stored anew. Of fewer words, the same can stand beside them by chance.
+   */
   private goneFrom(ops: readonly SourceOp[]): SourceOp[] {
     const old = this.stored();
     if (old.every((rev) => this.isIn(rev, ops))) return [];
@@ -397,7 +398,7 @@ export class SuggestedText {
       .filter(
         ({ op, put }) =>
           op.relPath === this.relPath &&
-          PARAGRAPH_ENDS.test(op.replacement) &&
+          (PARAGRAPH_ENDS.test(op.replacement) || (op.replacement.match(WORDS)?.length ?? 0) > 3) &&
           put.some(({ by, takenOutBy }) => !takenOutBy && !isSameWriter(by, this.me)) &&
           !ops.some((other) => isSameEdit(other, op)),
       )
@@ -569,7 +570,10 @@ export class SuggestedText {
       for (const edit of some) {
         if (same.has(keyOf(edit))) continue;
         const [first, last] = this.blocksOf(edit);
-        mark(first - 1, last);
+        // A paragraph put in at a block's end can be drawn with the block after it.
+        const isAfter =
+          edit.to === entries[last]?.contentTo && PARAGRAPH_ENDS.test(edit.replacement);
+        mark(first - 1, isAfter ? last + 1 : last);
       }
     }
     const over = [...before, ...edits]
@@ -1123,7 +1127,8 @@ export class SuggestedText {
       const [first, last] = this.blocksOf(op);
       const isHere = ([from, to]: [number, number]) => from <= last && first <= to;
       const has = (edit: SuggestedEdit) =>
-        edit.replacement.includes(words) && isHere(this.blocksOf(edit));
+        (edit.replacement.includes(words) || hasWordsOf(edit.replacement, op)) &&
+        isHere(this.blocksOf(edit));
       return words !== '' && edits.some(has);
     });
   }
@@ -1164,8 +1169,8 @@ export class SuggestedText {
           // It was stored without what waits, and with that all of it is taken back.
           else if (step === 'undo' && isGoneOnFrom(rev) && !to.edits.some(isAt(rev)))
             this.dropped.set(rev.revisionId, 'undone');
-        } else if (step === 'redo')
-          this.dropped.set(rev.revisionId, this.isTaken(rev, to.edits) ? 'taken' : 'edited');
+        } else if (this.isTaken(rev, to.edits)) this.dropped.set(rev.revisionId, 'taken');
+        else if (step === 'redo') this.dropped.set(rev.revisionId, 'edited');
         else if (this.own.has(rev.revisionId)) this.dropped.set(rev.revisionId, 'undone');
         // Another's suggestion of the same words stays.
         else if (!this.dropped.has(rev.revisionId)) others.push(...this.opsOf(rev));
@@ -1199,10 +1204,7 @@ export class SuggestedText {
         earlier: new Map(
           this.stored()
             .filter((rev) => this.dropped.has(rev.revisionId))
-            .map((rev) => [
-              rev.revisionId,
-              this.earlierThan([rev]).flatMap((was) => this.opsOf(was)),
-            ]),
+            .map((rev) => [rev.revisionId, this.earlierThan([rev]).map((was) => this.opsOf(was))]),
         ),
         own: this.own,
       },
