@@ -139,16 +139,34 @@
         await isFile(START.replace('noon.', 'noon.\\footnote{Twice.}'), 'the footnote');
       });
 
-      scenario('KF-D167 v4: a co-author changes the text: the menu closes', async () => {
-        await open();
-        await select('noon.', { after: true });
-        await type(' Hot\\foot', 20);
-        await settled();
-        await others((text) => text.replace('timed', 'counted'));
-        check(!isOpen(), 'the menu is open');
-        check(typedCommand() === undefined, `the page shows ${typedCommand()}`);
-        await isFile(now('').replace('timed', 'counted'), 'nothing of the command');
-      });
+      scenario(
+        'KF-D167 v4: a co-author changes the text: the command stays in its menu, where it was typed',
+        async () => {
+          for (const [of, by] of [
+            ['timed', 'counted'],
+            ['slow', 'old and noisy'],
+          ])
+            for (const isPicked of [false, true]) {
+              await open();
+              await select('noon.', { after: true });
+              await type(' Hot\\foot', 20);
+              await settled();
+              await others((text) => text.replace(of, by));
+              check(isOpen(), `${by}: the menu closed`);
+              check(typedCommand() === '\\foot', `${by}: the page shows ${typedCommand()}`);
+              if (isPicked) {
+                await type('note', 20);
+                await pressKey('Enter');
+                await wait(60);
+                await inField('Twice.');
+                await isFile(now('\\footnote{Twice.}').replace(of, by), `${by}, picked`);
+              } else {
+                await type('note and on.', 20);
+                await isFile(now('\\footnote and on.').replace(of, by), `${by}, typed on`);
+              }
+            }
+        },
+      );
 
       const LATEX = 'We use \\LaTeX to write it.\n\nOne line\\\\ and two.\n';
       /** The cursor right before some words. */

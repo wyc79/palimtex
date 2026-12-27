@@ -88,6 +88,7 @@ import {
   editAfterCard,
   isCardChosen,
   isEndChosen,
+  paragraphAfterCard,
   percentSigns,
   roomForWord,
   toggleBoldCommand,
@@ -1922,6 +1923,23 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
+  /**
+   * The command half typed in the menu ends, and is in the text as it was typed: nothing of it is
+   * lost, whatever the person does next (KF D167). Over words selected only `isTypedOn` puts it in
+   * their place. Whether anything was put in.
+   */
+  const endCommand = (isTypedOn = false): boolean => {
+    const { stage, anchor, query } = cmdController.getState();
+    if (stage !== 'composing' || !anchor) return false;
+    cancelCommandComposition();
+    const isOverWords = !view.state.selection.empty && !isCardChosen(view.state);
+    if (!isTypedOn && (query === '' || isOverWords)) return false;
+    const room = paragraphAfterCard(view.state);
+    if (room) view.dispatch(room);
+    view.dispatch(view.state.tr.insertText(`\\${query}`).scrollIntoView());
+    return true;
+  };
+
   // Editing mode (KF D133). `currentSource` is the text the page was drawn from; `sentText` the
   // same with the person's edits since, all sent to the host and not all back from it yet.
   let editHistory = new EditHistory();
@@ -2676,12 +2694,56 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
-  window.addEventListener('mousedown', (ev) => {
-    const t = ev.target as HTMLElement | null;
-    if (cmdController.getState().stage === 'composing' && !t?.closest('.palimtex-cmd-menu')) {
-      cancelCommandComposition();
-    }
-  });
+  // Before the press moves the cursor: the command goes where it was typed.
+  window.addEventListener(
+    'mousedown',
+    (ev) => {
+      const t = ev.target as HTMLElement | null;
+      if (!t?.closest('.palimtex-cmd-menu')) endCommand();
+    },
+    true,
+  );
+
+  /** The menu of commands for a backslash typed at a place, or over what is selected. */
+  const startCommand = (at: { from: number; to: number }) => {
+    hidePopover();
+    parameterPicker.close();
+    const { from, to } = drawTyped() ? view.state.selection : at;
+    const snap = buildCompositionSnapshot(
+      view,
+      from,
+      to,
+      currentProj,
+      currentSource,
+      currentRelPath,
+      currentBaseSha256,
+    );
+    cmdController.updateContext({
+      mode: currentMode,
+      packages: currentLatexIndex.packages,
+      allowBlockCommands: true,
+    });
+    cmdTarget = { kind: 'main' };
+    cmdController.start(snap);
+    setCommandCompositionPreedit(view, { active: true, pmFrom: from, query: '' });
+    const { left, right, top, bottom } = view.coordsAtPos(from);
+    renderCommandMenu({ left, right, top, bottom }, cmdTarget);
+    vscode?.postMessage({ type: 'latex.requestIndex' });
+  };
+
+  /**
+   * The command half typed in the menu, taken out of it while others' change is drawn: what is
+   * given puts it back where the cursor is then, and the person types on (KF D167).
+   */
+  const pauseCommand = (): (() => void) | undefined => {
+    const { stage, query } = cmdController.getState();
+    if (stage !== 'composing') return undefined;
+    cancelCommandComposition();
+    return () => {
+      startCommand(view.state.selection);
+      handleCommandKeyEvent('type', query);
+    };
+  };
 
   const createPlugins = () => [
     new Plugin({
@@ -2705,35 +2767,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
       isActive: () => cmdTarget?.kind === 'main' && cmdController.getState().stage === 'composing',
-      onTrigger: ({ view: triggerView, ...at }) => {
-        hidePopover();
-        parameterPicker.close();
-        const { from, to } = drawTyped() ? triggerView.state.selection : at;
-        const snap = buildCompositionSnapshot(
-          triggerView,
-          from,
-          to,
-          currentProj,
-          currentSource,
-          currentRelPath,
-          currentBaseSha256,
-        );
-        cmdController.updateContext({
-          mode: currentMode,
-          packages: currentLatexIndex.packages,
-          allowBlockCommands: true,
-        });
-        cmdTarget = { kind: 'main' };
-        cmdController.start(snap);
-        setCommandCompositionPreedit(triggerView, { active: true, pmFrom: from, query: '' });
-        const coords = triggerView.coordsAtPos(from);
-        renderCommandMenu(
-          { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
-          cmdTarget,
-        );
-        vscode?.postMessage({ type: 'latex.requestIndex' });
-      },
+      onTrigger: startCommand,
+      isKnown: () => cmdController.getState().candidates.length > 0,
       onKeyCommand: handleCommandKeyEvent,
+      onEnd: endCommand,
     }),
     // Undo and redo are always this view's: with nothing to take back the key goes no further.
     keymap(historyKeys),
@@ -3155,6 +3192,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     modeToCome = null;
     modeSelect.value = mode;
     if (mode === currentMode) return;
+    endCommand();
     flushSuggestingNow();
     if (currentMode !== 'suggesting' || !vscode) {
       setMode(mode);
@@ -3665,6 +3703,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         return false;
       },
       compositionstart: () => {
+        endCommand(true);
         composedIn ??= view.state;
         ime.start();
         const isAfterCard = isCardChosen(view.state);
@@ -4292,9 +4331,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
           currentLatexIndex = msg.latexIndex;
         }
         cmdController.updateContext({ mode: currentMode, packages: currentLatexIndex.packages });
-        // The person's own words coming back close no menu: they go on typing the command (KF D167).
-        const isOthers = !sameFile || theirs.length > 0;
-        if (isOthers && cmdController.getState().stage === 'composing') cancelCommandComposition();
+        // The person's own words coming back leave a command half typed in its menu.
+        const goOnWithCommand = !sameFile || theirs.length > 0 ? pauseCommand() : undefined;
         if (msg.renderOutputDir) {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }
@@ -4323,6 +4361,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           makeEdit(typedAfter, true);
           drawSentText(typedAfter);
         }
+        if (sameFile && currentMode !== 'reviewing') goOnWithCommand?.();
         if (stillOn && stillOn.from < stillOn.to) {
           const place = `[${stillOn.from}:${stillOn.to}]`;
           popPreview.textContent = popPreview.textContent.replace(/\[\d+:\d+\]/, place);
