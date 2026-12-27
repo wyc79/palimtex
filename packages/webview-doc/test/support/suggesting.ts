@@ -353,6 +353,19 @@ export class Suggesting {
   arrives(...changes: [string, string][]): this {
     return this.arrivesFrom(CLAUDE, ...changes);
   }
+  /** The same without the words that are there already: a paragraph after one is put in after it. */
+  arrivesOnly(...changes: [string, string][]): this {
+    const ops = changes.map(([words, by]) => {
+      const { from, to } = this.op(words, by);
+      if (by.startsWith(words))
+        return makeOp(this.saved, FILE, to, to, by.slice(words.length), 'insert');
+      if (by.endsWith(words))
+        return makeOp(this.saved, FILE, from, from, by.slice(0, -words.length), 'insert');
+      return this.op(words, by);
+    });
+    this.store(ops, `AGENT-${this.revisions.length + 1}`, CLAUDE);
+    return this.told();
+  }
   /** The same from anybody. */
   arrivesFrom(writer: Writer, ...changes: [string, string][]): this {
     this.store(

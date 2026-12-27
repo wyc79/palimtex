@@ -122,7 +122,8 @@ export function readRedline(
 }
 
 const PARAGRAPH_ENDS = /\n[ \t]*\r?\n/;
-const WORDS = /[\p{L}\p{N}]+/gu;
+/** Words, but no commands. */
+const WORDS = /(?<!\\\p{L}*)[\p{L}\p{N}]+/gu;
 
 /** Whether two edits of one text are made on the same words, or one inside the other's. */
 const clash = (a: SuggestedEdit, b: SuggestedEdit): boolean => {
@@ -139,14 +140,22 @@ function isMovedTo(struck: SourceOp, put: SourceOp): boolean {
   return put.replacement !== '' && words(put.replacement) === words(struck.expectedOriginal);
 }
 
-/** Whether the words an edit adds to the paper's are still among `words`: more than by chance. */
-function hasWordsOf(words: string, { expectedOriginal, replacement }: SourceOp): boolean {
-  const all = new Set(words.match(WORDS));
-  const added = textChanges(expectedOriginal, replacement).flatMap(
-    ({ inserted }) => inserted.match(WORDS) ?? [],
-  );
-  const left = added.filter((word) => all.has(word)).length;
-  return left > 0 && (left === added.length || (left > 1 && left * 3 >= added.length));
+/** The words `put` has beyond those of the paper it takes the place of. */
+function addedWords(put: string, original: string): string[] {
+  const there: string[] = original.match(WORDS) ?? [];
+  return (put.match(WORDS) ?? []).filter((word) => {
+    const i = there.indexOf(word);
+    if (i >= 0) there.splice(i, 1);
+    return i < 0;
+  });
+}
+
+/** Whether `words` are still in `text`: more of them than by chance. */
+function hasWords(text: string, words: readonly string[]): boolean {
+  if (words.length < 3) return words.length > 0 && text.includes(words.join(' '));
+  const all = new Set(text.match(WORDS));
+  const left = words.filter((word) => all.has(word)).length;
+  return left * 2 > words.length || (left > 2 && left * 3 >= words.length);
 }
 
 /** Those that can stand together, the first ones first, in the text's order. */
@@ -363,14 +372,14 @@ export class SuggestedText {
    * would be read in another way once it is stored, and ⌘Z lose its step.
    */
   private joinWithGone(runs: readonly ReadRun[]): void {
-    for (const own of this.goneFrom(runs.flatMap(({ ops }) => ops))) {
+    for (const { op: own, words } of this.goneFrom(runs.flatMap(({ ops }) => ops))) {
       const ops = runs.flatMap((run) => run.ops);
       const isBeside = (op: SourceOp) => {
         const [first, second] = op.from < own.from ? [op, own] : [own, op];
         const between = this.source.slice(first.to, Math.max(first.to, second.from));
         return between !== '' && between.split(PARAGRAPH_ENDS).length <= 2;
       };
-      const joined = ops.find((op) => isBeside(op) && hasWordsOf(op.replacement, own));
+      const joined = ops.find((op) => isBeside(op) && hasWords(op.replacement, words));
       if (!joined) continue;
       let [from, to] = [Math.min(own.from, joined.from), Math.max(own.to, joined.to)];
       const within = ops.filter((op) => from <= op.to && op.from <= to);
@@ -388,21 +397,24 @@ export class SuggestedText {
 
   /**
    * Paragraphs and sentences others suggested that no change on the page is, also before they were
-   * stored anew. Of fewer words, the same can stand beside them by chance.
+   * stored anew, with their words. Of fewer, the same can stand beside them by chance.
    */
-  private goneFrom(ops: readonly SourceOp[]): SourceOp[] {
+  private goneFrom(ops: readonly SourceOp[]): { op: SourceOp; words: string[] }[] {
     const old = this.stored();
     if (old.every((rev) => this.isIn(rev, ops))) return [];
     return [...old, ...this.earlierThan(old)]
       .flatMap((rev) => writtenEdits(rev))
       .filter(
-        ({ op, put }) =>
-          op.relPath === this.relPath &&
-          (PARAGRAPH_ENDS.test(op.replacement) || (op.replacement.match(WORDS)?.length ?? 0) > 3) &&
-          put.some(({ by, takenOutBy }) => !takenOutBy && !isSameWriter(by, this.me)) &&
-          !ops.some((other) => isSameEdit(other, op)),
+        ({ op }) => op.relPath === this.relPath && !ops.some((other) => isSameEdit(other, op)),
       )
-      .map(({ op }) => op);
+      .flatMap(({ op, put }) => {
+        const theirs = put
+          .filter(({ by, takenOutBy }) => !takenOutBy && !isSameWriter(by, this.me))
+          .map(({ text }) => text)
+          .join('');
+        const words = addedWords(theirs, op.expectedOriginal);
+        return words.length > 3 || PARAGRAPH_ENDS.test(theirs) ? [{ op, words }] : [];
+      });
   }
 
   private editsIn(doc: PMNode): SourceOp[] {
@@ -1124,10 +1136,11 @@ export class SuggestedText {
     if (this.own.has(rev.revisionId)) return false;
     return this.opsOf(rev).every((op) => {
       const words = op.replacement.trim();
+      const added = addedWords(words, op.expectedOriginal);
       const [first, last] = this.blocksOf(op);
       const isHere = ([from, to]: [number, number]) => from <= last && first <= to;
       const has = (edit: SuggestedEdit) =>
-        (edit.replacement.includes(words) || hasWordsOf(edit.replacement, op)) &&
+        (edit.replacement.includes(words) || hasWords(edit.replacement, added)) &&
         isHere(this.blocksOf(edit));
       return words !== '' && edits.some(has);
     });
