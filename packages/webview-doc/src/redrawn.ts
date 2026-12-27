@@ -58,6 +58,12 @@ function readsAsItself(node: PMNode): boolean {
   return aroundWords(read).join('\n') === aroundWords(node).join('\n');
 }
 
+/** Whether the cursor is right after a command typed by hand: the next letter is one more of its name. */
+function isNaming(doc: PMNode, cursor: number): boolean {
+  const before = doc.resolve(cursor).nodeBefore;
+  return before?.isText === true && /(?<!\\)(?:\\\\)*\\[A-Za-z]+$/.test(before.text!);
+}
+
 /** A place once `changes` are made: before, and after, what is put in right there. */
 function placesOnceMade(at: number, changes: readonly TextChange[]): number[] {
   const others = changes.filter(({ from, removed }) => from !== at || removed.length > 0);
@@ -161,8 +167,9 @@ function keptBlocks(
     if (inlineRuns(node).length === 0) return;
     const isKept = proj.entryById.get(String(node.attrs.blockId))?.isKept;
     if (asDrawn.has(node) && !isKept) return;
-    if (!isBlankParagraph(node) && readsAsItself(node)) return;
     const here = cursor > pos && cursor < pos + node.nodeSize ? cursor - pos : undefined;
+    const isDone = here === undefined || !isNaming(doc, cursor);
+    if (!isBlankParagraph(node) && isDone && readsAsItself(node)) return;
     found.push({ node, pos, cursor: here });
   });
   if (found.length === 0) return [];

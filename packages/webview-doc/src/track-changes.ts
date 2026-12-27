@@ -17,6 +17,7 @@ import {
   type LiveBlock,
   type ProjectedBlockEntry,
   type ProjectionResult,
+  afterCommand,
   afterItemCommand,
   blockRuns,
   diffProjectedBlocksToSourceOps,
@@ -415,7 +416,11 @@ function wordsPutIn(op: SourceOp, proj: ProjectionResult): PMNode[][] | undefine
   const from = op.from - entry.contentFrom;
   // The end of a paragraph has no words, and none may come after it.
   const { length } = op.replacement.replace(/(?:\n\n)+$/, '');
-  const at = resolveSourceRangeToPmRange(made, from, from + length);
+  // Nor has what keeps a letter apart from the command before it: that is the command's.
+  const start = isInCommand(proj.source, op.from)
+    ? /^(?:\{\})?/.exec(op.replacement)![0].length
+    : 0;
+  const at = resolveSourceRangeToPmRange(made, from + start, from + length);
   if (!at) return undefined;
   const parts: PMNode[][] = [];
   let isWords = true;
@@ -964,6 +969,7 @@ function serializeNodesWithSurroundingMarks(
   endRequiredFmt: Mark[],
 ): string {
   let out = '';
+  let last: PMNode | undefined;
   const openFmt: Mark[] = [...startOpenFmt];
 
   const closeTo = (depth: number) => {
@@ -982,11 +988,9 @@ function serializeNodesWithSurroundingMarks(
       openFmt.push(m);
       out += openTagForFormatMark(m);
     }
-    if (child.isText) {
-      out += child.text ?? '';
-    } else {
-      out += String(child.attrs.raw ?? '');
-    }
+    const words = child.isText ? (child.text ?? '') : String(child.attrs.raw ?? '');
+    out += afterCommand(last, words, out) + words;
+    last = child;
   }
 
   const endCommon = commonMarkPrefixLength(openFmt, endRequiredFmt);
@@ -1103,6 +1107,8 @@ function extractInlineRuns(
   let insertedChildren: PMNode[] = [];
   let touchedIds = new Set<string>();
   let drawnAt: ExtractedTrackedRun['drawnAt'] = [];
+  /** The last words before the run that stay. */
+  let lastKept: PMNode | undefined;
 
   const flushRun = (nextUnchangedFmt: Mark[]) => {
     if (!inRun) return;
@@ -1138,7 +1144,10 @@ function extractInlineRuns(
     const [origFrom, origTo] = [start + atStart, end - atEnd];
     const words = written.slice(atStart, written.length - atEnd);
     const before = source.slice(Math.max(0, origFrom - 40), origFrom);
-    const replacement = afterItemCommand(before, words) + words;
+    const after = source.slice(origTo, origTo + 1);
+    const apart = afterItemCommand(before, words) || afterCommand(lastKept, words || after, before);
+    const put = apart + words;
+    const replacement = put + (words && afterCommand(insertedChildren.at(-1), after, put));
     if (source.slice(origFrom, origTo) !== replacement) {
       const kind: SourceOpKind =
         origFrom !== origTo
@@ -1243,6 +1252,7 @@ function extractInlineRuns(
       canonSerIdx += openTagForFormatMark(m).length;
     }
     canonSerIdx += inlineNodeRawLength(child);
+    lastKept = child;
   }
 
   if (inRun) {

@@ -16,7 +16,7 @@ import {
   wrappingInputRule,
 } from 'prosemirror-inputrules';
 import { keymap } from 'prosemirror-keymap';
-import type { Node as PMNode } from 'prosemirror-model';
+import type { Attrs, MarkType, Node as PMNode, ResolvedPos } from 'prosemirror-model';
 import { splitListItem } from 'prosemirror-schema-list';
 import {
   type Command,
@@ -147,11 +147,67 @@ export const safeDelete: Command = (state, dispatch) => {
   return baseKeymap['Delete']!(state, dispatch);
 };
 
-export const toggleBoldCommand: Command = toggleMark(palimtexSchema.marks.bold);
-export const toggleItalicCommand: Command = toggleMark(palimtexSchema.marks.italic, {
+/** What the page shows as letters and LaTeX reads as one: a line break, a space, an accent. */
+const READ_AS_ONE =
+  /\\(?:\\\*?(?:\[[^\]]*\])?|[A-Za-z]+|["'`^=.\ufffc]\s*(?:\{[^{}]*\}|[A-Za-z])|[\s\S])/g;
+
+/** The letters of a line up to and from a place, one for each thing in it that is no letter. */
+const around = ({ parent, parentOffset: at }: ResolvedPos): [string, string] => {
+  const text = (from: number, to: number) => parent.textBetween(from, to, undefined, '\ufffc');
+  return [text(0, at), text(at, parent.content.size)];
+};
+
+/** Where what LaTeX reads as one starts and ends that `at` of a line is inside of. */
+function commandAround(line: string, at: number): [number, number] | undefined {
+  for (const { 0: one, index } of line.matchAll(READ_AS_ONE))
+    if (index < at && at < index + one.length) return [index, index + one.length];
+  return undefined;
+}
+
+/** Where a format begins that is to begin here: after a command, not inside it. */
+function formatStart($from: ResolvedPos): number {
+  const [before, after] = around($from);
+  return $from.start() + (commandAround(before + after, before.length)?.[1] ?? before.length);
+}
+
+/** Where one ends: before a command, also when a format leaves out the space at its end. */
+function formatEnd($to: ResolvedPos): number {
+  const [before, after] = around($to);
+  let end = before.length;
+  for (;;) {
+    const inside = commandAround(before + after, before.slice(0, end).trimEnd().length);
+    if (!inside) return $to.start() + end;
+    [end] = inside;
+  }
+}
+
+/**
+ * A format put on the words selected, or taken off them, but for half of a command at their edges:
+ * the format's own brace would come right after a backslash, and end nothing (KF D170).
+ */
+const toggleFormat = (mark: MarkType, attrs?: Attrs): Command => {
+  const toggle = toggleMark(mark, attrs);
+  return (state, dispatch, view) => {
+    const { doc, selection, tr } = state;
+    if (!(selection instanceof TextSelection)) return toggle(state, dispatch, view);
+    const { $from, $to } = selection;
+    const [from, to] = [formatStart($from), formatEnd($to)];
+    if (from === $from.pos && to === $to.pos) return toggle(state, dispatch, view);
+    // Nothing but a part of one.
+    if (from >= to) return true;
+    return toggle(
+      state.apply(tr.setSelection(TextSelection.create(doc, from, to))),
+      dispatch,
+      view,
+    );
+  };
+};
+
+export const toggleBoldCommand: Command = toggleFormat(palimtexSchema.marks.bold);
+export const toggleItalicCommand: Command = toggleFormat(palimtexSchema.marks.italic, {
   cmd: 'emph',
 });
-export const toggleUnderlineCommand: Command = toggleMark(palimtexSchema.marks.underline);
+export const toggleUnderlineCommand: Command = toggleFormat(palimtexSchema.marks.underline);
 
 const blockEnterInCaption: Command = (state) =>
   state.selection.$from.parent.type.name === 'caption_block';

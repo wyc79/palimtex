@@ -39,7 +39,8 @@
       } from './editing-host.js';
 
       // A LaTeX command typed right after a word, whose answer comes while the menu of commands is
-      // open (KF D167). Real keys. Invented content only.
+      // open (KF D167), and what is typed and formatted right beside a command (KF D170). Real keys.
+      // Invented content only.
       await wait(300);
 
       const menu = () => document.querySelector('.palimtex-cmd-menu');
@@ -147,6 +148,64 @@
         check(!isOpen(), 'the menu is open');
         check(typedCommand() === undefined, `the page shows ${typedCommand()}`);
         await isFile(now('').replace('timed', 'counted'), 'nothing of the command');
+      });
+
+      const LATEX = 'We use \\LaTeX to write it.\n\nOne line\\\\ and two.\n';
+      /** The cursor right before some words. */
+      const before = async (words) => {
+        await select(words);
+        getSelection().collapseToStart();
+        await wait(60);
+      };
+
+      both(
+        'KF-D170: a letter typed right after \\LaTeX, and more: the command stays what it is',
+        async () => {
+          await open(LATEX);
+          await before(' to write');
+          await type('x');
+          await isFile(LATEX.replace('X to', 'X{}x to'), 'a letter');
+          await type('y');
+          await isFile(LATEX.replace('X to', 'X{}xy to'), 'another');
+          check(blocks()[0] === 'We use LaTeXxy to write it.', `the page has ${visible(blocks())}`);
+          await press('z');
+          await isFile(LATEX, '⌘Z');
+          await press('y');
+          await isFile(LATEX.replace('X to', 'X{}xy to'), '⌘Y');
+        },
+      );
+
+      both(
+        'KF-D170 v1: ⌘B from the middle of a line break, or up to there: no brace is left open',
+        async () => {
+          for (const [words, written] of [
+            ['line\\', '\\textbf{line}\\\\ and'],
+            ['\\ and', 'line\\\\ \\textbf{and}'],
+          ]) {
+            await open(LATEX);
+            await select(words);
+            await press('b');
+            const bold = LATEX.replace('line\\\\ and', () => written);
+            await isFile(bold, `⌘B on ${visible(words)}`);
+            await press('z');
+            await isFile(LATEX, '⌘Z');
+          }
+        },
+      );
+
+      scenario('KF-D170 v2: a command written by hand is not cut by its own answers', async () => {
+        await open();
+        await select('noon.', { after: true });
+        // A backslash alone, from the menu.
+        await type(' \\\\', 20);
+        await pressKey('Enter');
+        await settled();
+        for (const letter of 'LaTeX') {
+          await type(letter);
+          await settled();
+        }
+        await type(' too.');
+        await isFile(START.replace('noon.', 'noon. \\LaTeX too.'), 'by hand');
       });
 
       finish();

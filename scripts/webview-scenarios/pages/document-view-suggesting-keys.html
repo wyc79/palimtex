@@ -25,14 +25,15 @@
         enter,
         loadDoc,
         press,
+        select,
         settleHost,
         type,
         visible,
         whose,
       } from './suggesting-host.js';
 
-      // In Suggesting: what a key pressed beside a formula or a card stores (KF D168, D169). Real
-      // keys. Invented content only.
+      // In Suggesting: what a key pressed beside a formula, a card or a command stores (KF D168
+      // to D170). Real keys. Invented content only.
       await wait(300);
       let docs = 0;
       const load = async (text) => {
@@ -121,6 +122,22 @@
             for (let i = 0; i < 2; i++) await press('y');
             await isAccepted(relPath, 'One pot.\n\n\nNow Two cups.\n', key);
           }
+        },
+      );
+
+      scenario(
+        'KF-D170 v3: a letter after \\LaTeX and ⌘B up to the middle of a line break, in Suggesting',
+        async () => {
+          const text = 'We use \\LaTeX to write it.\n\nOne line\\\\ and two.\n';
+          const relPath = await load(text);
+          await caretIn(' to write', 0);
+          await type('xy');
+          await settleHost();
+          await select('line\\');
+          await press('b');
+          await settleHost();
+          const now = text.replace('X to', 'X{}xy to').replace('line', '\\textbf{line}');
+          await isAccepted(relPath, now, visible(whose(relPath)));
         },
       );
 

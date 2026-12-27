@@ -1,126 +1,17 @@
 import * as fc from 'fast-check';
 import { wrapIn } from 'prosemirror-commands';
-import {
-  AllSelection,
-  type Command,
-  EditorState,
-  NodeSelection,
-  TextSelection,
-} from 'prosemirror-state';
+import { AllSelection, EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
 import { EditHistory, applyTextChanges, partition, textChanges } from '@palimtex/core/browser';
-import {
-  type ProjectionResult,
-  palimtexSchema,
-  projectLatexToDoc,
-  safeBackspace,
-  safeDelete,
-  safeEnterCommand,
-} from '@palimtex/webview-doc';
-import { createCaptionPlugin, editAfterCard, roomForWord } from '../src/editing.js';
+import { palimtexSchema, projectLatexToDoc } from '@palimtex/webview-doc';
 import {
   changesMade,
-  drawnAnew,
   endOfChanges,
   hadLoneDollar,
   othersText,
-  selectionAfter,
   textOfPage,
 } from '../src/redrawn.js';
-
-/** Document View in Editing without a browser: keys, and the text drawn anew when it comes back. */
-class Page {
-  proj: ProjectionResult;
-  state: EditorState;
-
-  constructor(source: string) {
-    this.proj = projectLatexToDoc(source);
-    this.state = this.newState();
-  }
-  private newState(): EditorState {
-    return EditorState.create({ doc: this.proj.doc, plugins: [createCaptionPlugin()] });
-  }
-  get text(): string {
-    return textOfPage(this.proj, this.state.doc);
-  }
-  get blocks(): string[] {
-    return this.state.doc.children.map((node) => node.textContent);
-  }
-  /** The cursor at the start of `words`, or their end. */
-  at(words: string, end = true): this {
-    let at = -1;
-    this.state.doc.descendants((node, pos) => {
-      const index = node.isText ? node.text!.indexOf(words) : -1;
-      if (at < 0 && index >= 0) at = pos + index + (end ? words.length : 0);
-    });
-    if (at < 0) throw new Error(`not on the page: ${words}`);
-    return this.cursor(at);
-  }
-  cursor(at: number): this {
-    const selection = TextSelection.create(this.state.doc, at);
-    this.state = this.state.apply(this.state.tr.setSelection(selection));
-    return this;
-  }
-  private run(command: Command): boolean {
-    return command(this.state, (tr) => (this.state = this.state.apply(tr)));
-  }
-  type(words: string): this {
-    const typed = ({ tr }: EditorState) => tr.insertText(words);
-    this.state = this.state.apply(editAfterCard(this.state, typed) ?? typed(this.state));
-    return this;
-  }
-  /** A word from an input method: the browser writes it where there is room for it. */
-  compose(word: string): this {
-    const room = roomForWord(this.state);
-    if (room) this.state = this.state.apply(room);
-    this.state = this.state.apply(this.state.tr.insertText(word));
-    return this;
-  }
-  /** The next card after the cursor chosen, as the arrow keys do. */
-  down(): this {
-    const { doc, tr, selection } = this.state;
-    let next: number | undefined;
-    doc.forEach((node, pos) => {
-      if (node.isAtom && pos >= selection.to) next ??= pos;
-    });
-    if (next !== undefined)
-      this.state = this.state.apply(tr.setSelection(NodeSelection.create(doc, next)));
-    return this;
-  }
-  choose(at: number): this {
-    const { doc, tr } = this.state;
-    this.state = this.state.apply(tr.setSelection(NodeSelection.create(doc, at)));
-    return this;
-  }
-  enter(): this {
-    this.run(safeEnterCommand);
-    return this;
-  }
-  backspace(): this {
-    const { $from, from, empty } = this.state.selection;
-    if (empty && $from.parentOffset > 0 && $from.nodeBefore?.isText)
-      this.state = this.state.apply(this.state.tr.delete(from - 1, from));
-    else this.run(safeBackspace);
-    return this;
-  }
-  delete(): this {
-    const { $from, from, empty } = this.state.selection;
-    if (empty && $from.nodeAfter?.isText)
-      this.state = this.state.apply(this.state.tr.delete(from, from + 1));
-    else this.run(safeDelete);
-    return this;
-  }
-  /** The text is back from the host, or is `text`, changed by others or by `made` here. */
-  drawn(text = this.text, made?: Parameters<typeof drawnAnew>[2]): this {
-    const { doc, selection } = this.state;
-    const next = drawnAnew({ proj: this.proj, doc, cursor: selection.head }, text, made);
-    const now = selectionAfter(this.state, next.proj.doc, next.cursor);
-    this.proj = next.proj;
-    this.state = this.newState();
-    if (now) this.state = this.state.apply(this.state.tr.setSelection(now));
-    return this;
-  }
-}
+import { Page } from './support/editing.js';
 
 const TEXT = 'One kettle sang.\n\nTwo cups stood by.\n';
 
