@@ -27,13 +27,14 @@
         press,
         select,
         settleHost,
+        suggestedByAgent,
         type,
         visible,
         whose,
       } from './suggesting-host.js';
 
-      // In Suggesting: what a key pressed beside a formula, a card or a command stores (KF D168
-      // to D170). Real keys. Invented content only.
+      // In Suggesting: what a key pressed beside a formula, a card, a command or a heading stores
+      // (KF D168 to D171). Real keys. Invented content only.
       await wait(300);
       let docs = 0;
       const load = async (text) => {
@@ -137,6 +138,30 @@
           await press('b');
           await settleHost();
           const now = text.replace('X to', 'X{}xy to').replace('line', '\\textbf{line}');
+          await isAccepted(relPath, now, visible(whose(relPath)));
+        },
+      );
+
+      scenario(
+        'KF-D171: Enter at the end of a heading and new words, the text on the next line: accepted, they are a paragraph of their own',
+        async () => {
+          const text = '\\section{Boiling}\nIt sang.\n\nTwo cups.\n';
+          const relPath = await load(text);
+          const before = drawn();
+          await caretIn('Boiling', 'Boiling'.length);
+          await enter();
+          await type('New words.');
+          await settleHost();
+          for (let i = 0; i < 2; i++) await press('z');
+          check(drawn() === before, `after ⌘Z: ${visible(drawn())}`);
+          for (let i = 0; i < 2; i++) await press('y');
+          await settleHost();
+          // An agent's suggestion elsewhere draws the text anew: the words are still in it.
+          await suggestedByAgent(['cups', 'mugs']);
+          await caretIn('New words.', 'New words.'.length);
+          await type(' Now.');
+          await settleHost();
+          const now = text.replace('}\n', '}\n\nNew words. Now.\n\n').replace('cups', 'mugs');
           await isAccepted(relPath, now, visible(whose(relPath)));
         },
       );

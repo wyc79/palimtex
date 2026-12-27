@@ -64,3 +64,57 @@ describe('KF-D169: a figure or a table is taken out with its caption', () => {
       for (const card of [FIGURE, TABLE]) expect(typed(card, isSlow)).toBe(typed(EQUATION, isSlow));
   });
 });
+
+describe('KF-D171: a new paragraph under a heading does not run into the text on the next line', () => {
+  const EQUATION = '\\begin{equation}\n  t = 4\n\\end{equation}';
+  it.each([
+    ['a heading', '\\section{Boiling}\nIt sang.\n', '\\section{Boiling}'],
+    ['its label on its line', '\\section{Boiling}\\label{sec:a}\nIt sang.\n', '\\label{sec:a}'],
+    ['a blank line there already', '\\section{Boiling}\n\nIt sang.\n', '\\section{Boiling}'],
+    ['a list on the next line', `\\section{Boiling}\n${listOf('Cups')}`, '\\section{Boiling}'],
+    ['nothing after it', '\\section{Boiling}\n', '\\section{Boiling}'],
+  ])('%s', (_what, source, end) => {
+    const isMissing = source.includes(`${end}\nIt`);
+    const now = (words: string) =>
+      source.replace(end, () => `${end}\n\n${words}${isMissing ? '\n' : ''}`);
+    const view = new Suggesting(source).after('Boiling').enter().type('New words.');
+    expect(accepted(view)).toBe(now('New words.'));
+    // Drawn again from what is stored, it can be typed on in the text.
+    const shown = view.text;
+    expect(view.reopened().text).toBe(shown);
+    expect(view.over).toBe('');
+    view.after('New words.').enter().type('More.');
+    expect(accepted(view)).toBe(now('New words.\n\nMore.'));
+    expect(accepted(view.after('words.').type(' Now.'))).toBe(now('New words. Now.\n\nMore.'));
+    while (view.pending().length > 0) view.undo().stored();
+    expect(view.text).toBe(new Suggesting(source).text);
+    expect(view.settled.every((how) => how.startsWith('taken back'))).toBe(true);
+  });
+
+  it('after an equation, and Enter with no words', () => {
+    const paper = (more: string) => `Lids.\n\n${EQUATION}\n${more}It sang.\n`;
+    const view = new Suggesting(paper('')).choose('t = 4').enter().type('New words.');
+    expect(accepted(view)).toBe(paper('\nNew words.\n\n'));
+    const heading = '\\section{Boiling}\nIt sang.\n';
+    const empty = new Suggesting(heading).after('Boiling').enter();
+    expect(accepted(empty).replace(/\n+/g, '\n')).toBe(heading);
+  });
+
+  it('one stored without the line, or with one others have put there since, stays as it is stored', () => {
+    for (const [between, stored] of [
+      ['\n', '\n\nNew words.'],
+      ['\n\n', '\n\nNew words.\n'],
+    ] as const) {
+      const view = new Suggesting(`\\section{Boiling}${between}It sang.\n`);
+      view.arrivesAfter('\\section{Boiling}', stored, { kind: 'human', name: 'ana' });
+      expect(view.text).toBe('Boiling{+New words.+}It sang.');
+      expect(view.over).toBe('');
+      expect(view.stored().open()).toEqual([` > ${stored}`]);
+      expect(view.revisions).toHaveLength(1);
+      // Typed on, it is written as it is to be.
+      expect(accepted(view.after('New').type(' warm'))).toBe(
+        '\\section{Boiling}\n\nNew warm words.\n\nIt sang.\n',
+      );
+    }
+  });
+});

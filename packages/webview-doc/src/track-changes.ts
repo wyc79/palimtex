@@ -25,6 +25,7 @@ import {
   inlineRuns,
   inlineTokensToPMNodes,
   liveBlocks,
+  missingBreaks,
   projectLatexToDoc,
   serIdxToOrigOffset,
   serializeBlockNode,
@@ -442,12 +443,19 @@ function wordsPutIn(op: SourceOp, proj: ProjectionResult): PMNode[][] | undefine
 }
 
 /**
- * Whether putting paragraphs in, or cutting one, is all a suggestion does. `after`: put in after a
- * block that is no paragraph (its place among the file's blocks, that of its caption when it has
- * one).
+ * Whether putting paragraphs in, or cutting one, is all a suggestion does: its words, paragraph by
+ * paragraph. `after`: put in after a block that is no paragraph (its place among the file's blocks,
+ * that of its caption when it has one).
  */
-function suggestedParagraphs(op: SourceOp, proj: ProjectionResult): { after?: number } | undefined {
-  const parts = op.replacement.split(PARAGRAPH_END);
+function suggestedParagraphs(
+  op: SourceOp,
+  proj: ProjectionResult,
+): { parts: string[]; after?: number } | undefined {
+  const block = proj.entries.findIndex((e) => op.from === e.contentTo && op.to === e.contentTo);
+  const isAfterWords = block >= 0 && proj.doc.child(block).type.name === 'paragraph';
+  // The line that keeps them apart from the text on the next one is no paragraph of theirs.
+  const words = isAfterWords ? op.replacement : op.replacement.replace(/(?<=\S[ \t]*)\n$/, '');
+  const parts = words.split(PARAGRAPH_END);
   if (parts.length === 1 || parts.some((part) => /[\r\n]/.test(part))) return undefined;
   const isWords = (text: string) =>
     partition(text).every(
@@ -461,11 +469,10 @@ function suggestedParagraphs(op: SourceOp, proj: ProjectionResult): { after?: nu
   );
   if (around) {
     const text = changedText(proj.source, op, around.contentFrom, around.contentTo);
-    return isWords(text) ? {} : undefined;
+    return isWords(text) ? { parts } : undefined;
   }
-  const block = proj.entries.findIndex((e) => op.from === e.contentTo && op.to === e.contentTo);
-  if (block < 0 || parts[0] !== '' || !isWords(op.replacement)) return undefined;
-  return { after: proj.entries[block + 1]?.command ? block + 1 : block };
+  if (block < 0 || parts[0] !== '' || !isWords(words)) return undefined;
+  return { parts, after: proj.entries[block + 1]?.command ? block + 1 : block };
 }
 
 export function isHydratableInlineRevision(
@@ -551,13 +558,10 @@ export function hydrateInlineRevisionsIntoDoc(
       const [last] = liveBlocks(canonicalProj, state.doc)
         .filter(({ entry }) => entry === block)
         .slice(-1);
-      const added = op.replacement
-        .split(PARAGRAPH_END)
-        .slice(1)
-        .map((words) => {
-          const { nodes } = inlineTokensToPMNodes(words, 0, [], []);
-          return palimtexSchema.nodes.paragraph.create(null, marked(nodes));
-        });
+      const added = paragraphs.parts.slice(1).map((words) => {
+        const { nodes } = inlineTokensToPMNodes(words, 0, [], []);
+        return palimtexSchema.nodes.paragraph.create(null, marked(nodes));
+      });
       state = state.apply(state.tr.insert(last!.end, added));
       continue;
     }
@@ -1277,7 +1281,7 @@ const isAllInserted = (node: PMNode): boolean =>
  * formatting, two paragraphs made one).
  */
 function changesInBlock(
-  source: string,
+  { source, blocks }: ProjectionResult,
   relPath: string,
   parts: readonly LiveBlock[],
   /** Where the block ends in the file, with all of a caption's figure. */
@@ -1324,7 +1328,11 @@ function changesInBlock(
   );
   if (!given(runs, serializeBlockNode(stripDeletedForProposedDoc(first.node)))) return null;
   if (more.length === 0) return runs;
-  const added = more.map(({ node }) => PARAGRAPH_END + serializeBlockNode(node)).join('');
+  // The text on the next line, as under a heading, would take the last paragraph's words in.
+  const last = more.at(-1)!.node;
+  const isOpen = last.type.name === 'paragraph' && serializeBlockNode(last).trim() !== '';
+  const { after = '' } = (isOpen && missingBreaks(source, blocks, blockEnd)) || {};
+  const added = more.map(({ node }) => PARAGRAPH_END + serializeBlockNode(node)).join('') + after;
   const kind = added.trim().length > 0 ? 'insert' : 'paragraph_split';
   const ids = new Set<string>();
   more.forEach(({ node }) => collectTouchedRevisionIdsFromNode(node, ids));
@@ -1451,7 +1459,7 @@ const readBefore = new WeakMap<
 
 /** The changes in one block of the file, read anew only when it or the file was changed. */
 function readBlock(
-  source: string,
+  proj: ProjectionResult,
   relPath: string,
   parts: readonly LiveBlock[],
   blockEnd: number,
@@ -1464,7 +1472,7 @@ function readBlock(
     before.parts.length === parts.length &&
     before.parts.every(({ node }, i) => node === parts[i]!.node);
   if (!isSame) {
-    const runs = changesInBlock(source, relPath, parts, blockEnd);
+    const runs = changesInBlock(proj, relPath, parts, blockEnd);
     readBefore.set(first.node, { entry, parts, runs });
     return runs;
   }
@@ -1528,7 +1536,7 @@ export function extractTrackedRuns(
       continue;
     }
     const { contentTo } = entry.command ? canonicalProj.entries[index - 1]! : entry;
-    const made = readBlock(source, relPath, parts, contentTo);
+    const made = readBlock(canonicalProj, relPath, parts, contentTo);
     if (made) {
       runs.push(...made);
       others.push(original);
