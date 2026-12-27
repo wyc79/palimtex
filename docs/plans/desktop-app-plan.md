@@ -110,7 +110,7 @@ Found on the way:
 - A fresh project asks "Initialize this project?" in a native dialog, which DevTools cannot click: scenarios initialize their fixture copy with the CLI first (`palimtex init --root main.tex`).
 - `PALIMTEX_APP_DATA_DIR` moves the app's data folder for test runs (with `PALIMTEX_MACHINE_DIR` for core's records); the page has `window.__palimtexWorkbench.run(command)` for scenarios.
 
-Known gaps: find in a webview uses Chromium's `window.find` (no match count); the folder watcher has no disposer yet; no app icon.
+Known gaps: the folder watcher has no disposer yet. Closed since: ⌘F looks through every panel and counts the matches, and the app has an icon.
 
 **A5 done (2026-12-16):** Send to Agent uses the app's default `palimtex.agentLaunch: terminal`: the extension's own launch code runs `palimtex.agentCommand` in a "PalimTeX agent" terminal in the project folder and types later requests into it while it is open. Tested on the layer with a stand-in command in a real pty, and in the app: the sidebar's Send 1 on an invented comment recorded SEND-001, opened the terminal in the panel, ran the command with the request's prompt and showed the extension's notice. node-pty 1.1.0 ships its macOS `spawn-helper` without the execute bit; `postinstall` now fixes it (before, only the app build did, so a fresh install's terminals failed).
 
