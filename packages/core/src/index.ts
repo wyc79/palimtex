@@ -135,6 +135,7 @@ export {
 export {
   damagedLinesJustRead,
   describeDamagedLines,
+  hasLostLines,
   type DamagedLine,
 } from './events/damaged-lines.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';

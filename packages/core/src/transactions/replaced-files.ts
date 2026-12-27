@@ -71,6 +71,22 @@ export function mayReplace(state: ProjectedState, op: AssetOp): Set<string> | un
 }
 
 /**
+ * Whether the file there `now` is kept before a suggested one takes its place: it is not the one
+ * that was to be replaced, or nobody can tell. `isUnsure`: a line of the history cannot be read, so
+ * an earlier suggestion that seems to wait can have been accepted (KF D154); only the very file
+ * this one was made for is certain then.
+ */
+export function isToBeKept(
+  state: ProjectedState,
+  op: AssetOp,
+  now: string | null | undefined,
+  { isUnsure }: { isUnsure: boolean },
+): boolean {
+  if (!now || now === op.sha256) return false;
+  return isUnsure ? now !== op.replacesSha256 : !mayReplace(state, op)?.has(now);
+}
+
+/**
  * Whether a suggested file may take the place of another one suggested for it, as both are
  * accepted: it was made from that one, or is the same. `over`: what it may replace (`mayReplace`).
  */

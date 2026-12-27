@@ -59,7 +59,7 @@ import {
 import { placingWork } from '../src/anchors/index.js';
 import { withoutComputer } from '../src/events/names.js';
 import { findBlob } from '../src/snapshots/blobs.js';
-import { ownFile } from './support/history.js';
+import { damageLine, ownFile } from './support/history.js';
 
 /**
  * Each time two texts were compared word by word: with which limit, whether that was reached, and
@@ -779,6 +779,24 @@ describe('KF-D158 a picture drawn again after its replacement was suggested', ()
       put(dir, PLOT, 'first');
       const { revisionId } = suggest(dir, 'second', OTHER_AGENT);
       asksFirst(dir, revisionId, OWN, 'second');
+    });
+
+    it('v30: the accept of the first is on a line of the history that cannot be read: what is there now is kept first', () => {
+      for (const there of [OWN, 'first']) {
+        const dir = paper();
+        const [first, second] = ['first', 'second'].map(drawing(dir));
+        goesIn(dir, first!, 'first');
+        const file = ownFile(dir);
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        damageLine(file, lines.findIndex((line) => line.includes('"revision.accepted"')) + 1);
+        put(dir, PLOT, there);
+        const { keptFiles } = acceptRevisions(dir, PERSON, [second!]);
+        expect(read(dir, PLOT)).toBe('second');
+        // The file it was made for needs no copy: whatever stood there, this one goes over it.
+        expect(keptFiles?.map(({ checkpointId }) => readKeptText(dir, checkpointId).bytes)).toEqual(
+          there === OWN ? [Buffer.from(OWN)] : undefined,
+        );
+      }
     });
 
     it('v24 (guard): the first suggested again after that, and a second from it, by one session', () => {

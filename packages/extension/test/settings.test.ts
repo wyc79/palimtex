@@ -785,6 +785,46 @@ describe('PalimTeX Settings page', () => {
     expect(state().archive).not.toHaveProperty('keptFor');
   });
 
+  it('KF-D151 v24: older rules, and a line of the history damaged: Clean Up Now asks about one after the other', async () => {
+    const dir = project();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const settings = path.join(dir, 'palimtex', 'config.json');
+    const older = fs.readFileSync(settings);
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (const text of ['Older.', 'Newest.']) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${text}\n`);
+      publishCopy(dir);
+    }
+    createComment(dir, person('mira'), {
+      body: 'Hm.',
+      anchor: { relPath: MAIN, from: 0, to: 4 },
+    });
+    fs.writeFileSync(settings, older);
+    damageLine(ownFile(dir), -1);
+    const { state, send } = await open(dir);
+    expect(state().archive.rulesFound).toMatch(
+      /the 1 newest PDF of each document, not 50 \(last set by .*\)\. They can be an older copy, .*, or the change is on a line of this paper’s history that cannot be read\.$/,
+    );
+    const TWO = [
+      'The rules for what to keep now keep less than the ones last set here. Use them?',
+      'Go by what is here now?',
+    ];
+    ui.warningAnswers.push('Use These Rules', undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(TWO);
+    expect(ui.details.at(-1)).toMatch(
+      /^PalimTeX could not check the project's history \(a line of it cannot be read\)\. If that part will not come back/,
+    );
+    // Neither question is asked for the other's sake, and nothing went for the first answer alone.
+    expect(state().notice).toMatch(/^Nothing to remove\. Could not check the project's history/);
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+    ui.warningAnswers.push('Go by What Is Here');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual([...TWO, TWO[1]]);
+    expect(state().notice).toMatch(/^Removed 1 PDF /);
+    expect(state().notice).not.toContain('Could not check');
+  });
+
   it('Clean Up Now of a paper made earlier says that old text versions go from the next time on', async () => {
     const dir = project();
     for (const hour of [9, 12]) {

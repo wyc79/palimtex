@@ -51,7 +51,7 @@ import { idNamePartOf } from '../src/events/ids.js';
 import { findBlob } from '../src/snapshots/blobs.js';
 import { startClock, stopClock } from './support/clock.js';
 import { setRulesInFile } from './support/damage.js';
-import { ownFile } from './support/history.js';
+import { damageLine, filesOfComputers, ownFile } from './support/history.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const SYSTEM: EventActor = { kind: 'system', name: 'palimtex' };
@@ -558,6 +558,22 @@ describe('a kept text is put back', () => {
     });
   });
 
+  it('by no agent while a line of the history cannot be read; a person’s goes back, the other one kept (KF-D154 v29)', async () => {
+    const dir = paper();
+    const id = await keep(dir, INTRO, 'Mine.\n', 'typed');
+    createComment(dir, PERSON, { body: 'Hm.', anchor: { relPath: INTRO, from: 0, to: 5 } });
+    damageLine(ownFile(dir), -1);
+    const now = textOf(dir, INTRO);
+    await expect(putKeptTextBack(dir, ON_REQUEST, id)).rejects.toThrow(
+      /It cannot be told whether agents may decide in this paper: a part of its history/,
+    );
+    expect(textOf(dir, INTRO)).toBe(now);
+    expect(listKeptTexts(dir)).toHaveLength(1);
+    const { replaced } = await putKeptTextBack(dir, PERSON, id);
+    expect(textOf(dir, INTRO)).toBe('Mine.\n');
+    expect(readKeptText(dir, replaced.id).bytes.toString()).toBe(now);
+  });
+
   it('by an agent under the same rule as an accept and a reject, whatever the settings say', async () => {
     const answers = async (settings: object) => {
       const dir = paper();
@@ -627,6 +643,29 @@ describe('a kept text and what cleanups remove', () => {
     cleanupPdfArchive(dir, SYSTEM, { now: later(400) });
     expect(listHeld(dir)).toEqual([]);
     expect(readKeptText(dir, id).bytes.toString()).toBe('Mine.\n');
+  });
+
+  it('no cleanup removes one whose own line of the history cannot be read (KF-D154 v28)', async () => {
+    const dir = paper();
+    createComment(dir, PERSON, { body: 'Hm.', anchor: { relPath: INTRO, from: 0, to: 5 } });
+    const id = await keep(dir, INTRO, 'Mine.\n', 'typed');
+    const file = ownFile(dir);
+    const whole = fs.readFileSync(file);
+    damageLine(file, -1);
+    expect(listKeptTexts(dir)).toEqual([]);
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyTextVersionDays: 1 });
+    for (const days of [0, 40, 400]) cleanupPdfArchive(dir, SYSTEM, { now: later(days) });
+    expect(listHeld(dir)).toEqual([]);
+    // Kept once more, it is there under another number: the lost one gave up none of its own.
+    const again = await keep(dir, INTRO, 'Mine.\n', 'typed');
+    expect(again).not.toBe(id);
+    fs.writeFileSync(file, whole);
+    // It went on in another file, and the damaged one is as it was.
+    expect(filesOfComputers(dir)).toHaveLength(2);
+    expect(listKeptTexts(dir).map((kept) => readKeptText(dir, kept.id).bytes.toString())).toEqual([
+      'Mine.\n',
+      'Mine.\n',
+    ]);
   });
 
   it('one set aside while the history that names it was away is opened and put back all the same', async () => {

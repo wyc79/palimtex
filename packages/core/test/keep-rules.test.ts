@@ -19,6 +19,7 @@ import {
   planPdfArchiveCleanup,
   projectState,
   readCurrentState,
+  readDecisionRule,
   readEvents,
   recordDailyTextVersion,
   recordDailyTextVersions,
@@ -28,13 +29,21 @@ import {
   takeAutomaticCheckpoint,
   updateCheckpointSettings,
   updatePdfArchiveSettings,
+  updateReviewSettings,
 } from '@palimtex/core';
 import { KEEP_RULES_SET } from '../src/events/keep-rules.js';
 import { cleanupMemoryPath } from '../src/events/memory.js';
 import { MACHINE_DIR_ENV } from '../src/util/this-computer.js';
 import { startClock, stopClock } from './support/clock.js';
 import { asMadeEarlier, setRulesInFile } from './support/damage.js';
-import { asMadeBy01, atComputer, fileOfTheOther, readAs01 } from './support/history.js';
+import {
+  asMadeBy01,
+  atComputer,
+  damageLine,
+  fileOfTheOther,
+  ownFile,
+  readAs01,
+} from './support/history.js';
 import {
   MAIN,
   SYSTEM,
@@ -504,4 +513,183 @@ describe('KF-D151 what was last set is the same on every computer', () => {
       );
     },
   );
+});
+
+describe('KF-D151 and a line of the history that cannot be read (KF-D154)', () => {
+  const LINE_OUT = "Could not check the project's history (a line of it cannot be read), so";
+  /**
+   * A paper that keeps text versions for as many days as Ann set; then Ben sets others in his copy,
+   * having read hers, and writes a comment after it. Only his part of the history arrives.
+   */
+  function setByBen(anns: number, bens: number) {
+    const dir = paper();
+    set(dir, { dailyTextVersionDays: anns, recentBuilds: 50, dailyCanonicalDays: 0 });
+    work(dir, 9);
+    const [his, there] = [tempDir(), tempDir()];
+    fs.cpSync(dir, there, { recursive: true });
+    atComputer(his, () => {
+      set(there, { dailyTextVersionDays: bens }, BEN);
+      createComment(there, BEN, { body: 'Hm.', anchor: { relPath: MAIN, from: 0, to: 4 } });
+    });
+    const from = fileOfTheOther(there, dir);
+    const file = storeFile(dir, 'history', 'users', path.basename(from));
+    const arrives = () => fs.copyFileSync(from, file);
+    const damaged = () => {
+      arrives();
+      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      damageLine(file, lines.findIndex((line) => line.includes(KEEP_RULES_SET)) + 1);
+    };
+    return { dir, arrives, damaged, hisSettings: () => fs.readFileSync(settingsFile(there)) };
+  }
+
+  it('v19: a rule set while the line with another one was damaged: that one was not read, and holds once it is', () => {
+    for (const rules of [{ dailyTextVersionDays: 5 }, { dailyTextVersionDays: 2 }]) {
+      const { dir, arrives, damaged } = setByBen(3, 60);
+      damaged();
+      set(dir, rules);
+      expect(cleanUp(dir).note).toContain(LINE_OUT);
+      arrives();
+      expect(rulesInDoubt(dir)).toBe('lower');
+      const { note } = cleanUp(dir);
+      expect(note).toContain(`days, not 60 (last set by ben on `);
+      expect(note).not.toContain('cannot be read');
+      expect(days(dir)).toBe(9);
+      // Told of it, she says the same again.
+      set(dir, rules);
+      expect(rulesInDoubt(dir)).toBeUndefined();
+      expect(cleanUp(dir)).not.toHaveProperty('notChecked');
+      expect(days(dir)).toBe(rules.dailyTextVersionDays);
+    }
+  });
+
+  it('v19: without a damaged line no change of the rules speaks of lines', () => {
+    const { dir, arrives } = setByBen(3, 60);
+    arrives();
+    set(dir, { dailyTextVersionDays: 5 });
+    for (const { type, payload } of readEvents(dir).events) {
+      if (type === KEEP_RULES_SET) expect(payload).not.toHaveProperty('without');
+    }
+  });
+
+  it('v20: a rule this computer has read, its line damaged since: in doubt, and one notice says both, once', async () => {
+    const { dir, arrives, damaged } = setByBen(3, 60);
+    arrives();
+    expect(rulesInDoubt(dir)).toBe('lower');
+    damaged();
+    expect(rulesInDoubt(dir)).toBe('lower');
+    const after = () => cleanUpArchiveAfterRenderAsync(dir, SYSTEM, { restMs: 0 });
+    const said = await after();
+    expect(said).toMatchObject({ removedBuildIds: [], noteIsNew: true });
+    expect(said!.note).toMatch(
+      new RegExp(
+        [
+          '^This paper’s settings keep less than what was last set here: daily text versions for 3 days, ',
+          `not 60 \\(last set by ben on ${SET_ON}\\)\\. They can be an older copy, put back by a sync or a `,
+          'backup, a co-author can have changed them outside PalimTeX, or the change is on a line of this ',
+          'paper’s history that cannot be read\\. Nothing is removed until you choose: .*as they are\\. ',
+          "Could not check the project's history \\(a line of it cannot be read\\), so everything that may ",
+          'still be needed was kept\\.$',
+        ].join(''),
+      ),
+    );
+    rememberTold(dir, said!);
+    expect(await after()).not.toHaveProperty('noteIsNew');
+    expect(days(dir)).toBe(9);
+
+    // Going by what is here is no word about the rules: they wait for one of their own.
+    const { note } = cleanupPdfArchive(dir, ANN, { now: later(), asItIs: true });
+    expect(note).toContain('not 60 (last set by ben on ');
+    expect(note).not.toContain(LINE_OUT);
+    expect(days(dir)).toBe(9);
+    set(dir, {});
+    expect(cleanUp(dir)).not.toHaveProperty('notChecked');
+    expect(days(dir)).toBe(3);
+    // She was told of it: with the line back it is nothing new.
+    arrives();
+    expect(rulesInDoubt(dir)).toBeUndefined();
+  });
+
+  it('v21: a rule lowered on a damaged line, the settings with it: asked, and settled with the line back', () => {
+    const { dir, arrives, damaged, hisSettings } = setByBen(60, 5);
+    fs.writeFileSync(settingsFile(dir), hisSettings());
+    damaged();
+    expect(cleanUp(dir).note).toMatch(
+      /for 5 days, not 60 \(last set by ann on .*or the change is on a line of this paper’s history that cannot be read\./,
+    );
+    expect(days(dir)).toBe(9);
+    arrives();
+    expect(rulesInDoubt(dir)).toBeUndefined();
+    expect(cleanUp(dir)).not.toHaveProperty('notChecked');
+    expect(days(dir)).toBe(5);
+  });
+
+  it('v22: no line of the history can be read: it is no new paper, and what this computer knows holds', () => {
+    const dir = paper();
+    set(dir, { dailyTextVersionDays: 0, recentBuilds: 2 });
+    const older = fs.readFileSync(settingsFile(dir));
+    set(dir, { dailyTextVersionDays: 30, recentBuilds: 20 });
+    fs.writeFileSync(settingsFile(dir), older);
+    const file = ownFile(dir);
+    const whole = fs.readFileSync(file, 'utf8');
+    whole.split('\n').forEach((line, index) => {
+      if (line) damageLine(file, index + 1);
+    });
+    // Nor do the paper's own notes tell of it.
+    fs.rmSync(cleanupMemoryPath(dir));
+    expect(readEvents(dir).events).toEqual([]);
+    expect(rulesInDoubt(dir)).toBe('lower');
+    write(dir, 'Written meanwhile.');
+    expect(recordDailyTextVersion(dir, MAIN)).toMatchObject({ outcome: 'created' });
+  });
+
+  it('v23: fewer automatic checkpoints by older settings, and a line damaged: none goes for either', () => {
+    const dir = paper();
+    updateCheckpointSettings(dir, { automaticKept: 1 }, { by: ANN });
+    const older = fs.readFileSync(settingsFile(dir));
+    updateCheckpointSettings(dir, { automaticKept: 2 }, { by: ANN });
+    createComment(dir, ANN, { body: 'Hm.', anchor: { relPath: MAIN, from: 0, to: 4 } });
+    fs.writeFileSync(settingsFile(dir), older);
+    damageLine(ownFile(dir), -1);
+    const backAfter = (ago: number) => {
+      write(dir, `As left ${ago} days ago.`);
+      recordDailyTextVersions(dir, { now: daysAgo(ago) });
+      return takeAutomaticCheckpoint(dir, { now: daysAgo(ago - 9) })!.pruned.length;
+    };
+    expect([90, 75, 60].map(backAfter)).toEqual([0, 0, 0]);
+    // Once a person goes by what is here, the cap holds again: the one that was last set.
+    cleanupPdfArchive(dir, ANN, { now: later(), asItIs: true });
+    expect(backAfter(45)).toBe(2);
+    expect(listCheckpoints(dir)).toHaveLength(2);
+  });
+
+  it('v25: entries that say which lines could not be read then are carried by a merge, and settle nothing here', () => {
+    const dir = paper();
+    const inner = path.join(dir, 'papers', 'harbour');
+    fs.mkdirSync(inner, { recursive: true });
+    fs.writeFileSync(path.join(inner, 'main.tex'), '\\documentclass{article}\nHarbour.\n');
+    initProject(inner, { rootTex: 'main.tex' });
+    for (const body of ['One.', 'Two.']) {
+      createComment(inner, ANN, { body, anchor: { relPath: 'main.tex', from: 0, to: 4 } });
+    }
+    const file = ownFile(inner);
+    const whole = fs.readFileSync(file);
+    damageLine(file, -1);
+    set(inner, { dailyTextVersionDays: 60 });
+    updateReviewSettings(inner, { delegatedDecisions: 'allowed' }, { by: ANN });
+    fs.writeFileSync(file, whole);
+    const saidIn = (root: string) =>
+      readEvents(root).events.flatMap(({ type, payload }) =>
+        payload.without ? [[type, payload.without]] : [],
+      );
+    const said = saidIn(inner);
+    expect(said.map(([type]) => type)).toEqual([KEEP_RULES_SET, 'settings.agent_decisions_set']);
+
+    set(dir, { dailyTextVersionDays: 3 });
+    const { rule } = readDecisionRule(dir);
+    expect(consolidateNestedPalimtex(dir)).toMatchObject({ merged: [{}], refused: [] });
+    expect(saidIn(dir)).toEqual(said);
+    expect(ensureProjectIdentity(dir).retention).toMatchObject({ dailyTextVersionDays: 60 });
+    expect(rulesInDoubt(dir)).toBeUndefined();
+    expect(readDecisionRule(dir).rule).toBe(rule);
+  });
 });

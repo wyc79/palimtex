@@ -352,7 +352,10 @@ function describeLowerRule({ rule, now, last }: LowerRule): string {
 /** What the settings keep now and what was last set, in sentences for people; empty when nothing. */
 export function describeLowerRules(lower: readonly LowerRule[]): string {
   if (lower.length === 0) return '';
-  return `This paper’s settings keep less than what was last set here: ${lower.map(describeLowerRule).join('; ')}. They can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX.`;
+  const whence = lower.some(({ last }) => last.isUnsure)
+    ? 'a co-author can have changed them outside PalimTeX, or the change is on a line of this paper’s history that cannot be read'
+    : 'or a co-author changed them outside PalimTeX';
+  return `This paper’s settings keep less than what was last set here: ${lower.map(describeLowerRule).join('; ')}. They can be an older copy, put back by a sync or a backup, ${whence}.`;
 }
 
 const UNTIL_CHOSEN =

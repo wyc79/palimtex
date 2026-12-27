@@ -13,6 +13,7 @@ import {
   withEventLock,
   withHistoryHeld,
 } from '../events/index.js';
+import { hasLostLines } from '../events/damaged-lines.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
   type AssetOp,
@@ -49,6 +50,7 @@ import {
   describeChangedSince,
   filesChangedSince,
   goesOver,
+  isToBeKept,
   keepBeforeReplacing,
   mayReplace,
 } from './replaced-files.js';
@@ -809,6 +811,8 @@ interface AcceptancePlan extends ReturnType<typeof computePatchedSources> {
     /** What it puts there, and what it may take the place of (`mayReplace`). */
     sha256: string;
     over: ReadonlySet<string> | undefined;
+    /** The file there now is kept first (`isToBeKept`). */
+    isToBeKept: boolean;
   }>;
 }
 
@@ -841,7 +845,9 @@ function planAcceptance(
       relPaths: [...new Set(expand().flatMap((r) => r.sourceOps.map((op) => toPosix(op.relPath))))],
     });
   }
-  const state = readCurrentState(root);
+  const log = readEvents(root);
+  const state = readCurrentState(root, log);
+  const isUnsure = hasLostLines(log.files);
   const asked = revisionsToAccept(state, revisionIds);
   const alreadyApplied = asked.filter(isAlreadyApplied);
   const expandedRevisions = asked.filter((rev) => !isAlreadyApplied(rev));
@@ -954,6 +960,7 @@ function planAcceptance(
         existedBefore,
         sha256: aop.sha256,
         over: mayReplace(state, aop),
+        isToBeKept: isToBeKept(state, aop, planned.get(targetRel), { isUnsure }),
       });
     }
   }
@@ -967,10 +974,8 @@ function planAcceptance(
   writeOnce(root, plan);
   // Last, so that nothing is kept for an accept that is refused.
   const toKeep = plan.assetOpsToCopy
-    .filter(({ targetRelPath: relPath, over, sha256 }) => {
-      const now = planned.get(relPath);
-      if (!now || now === sha256 || over?.has(now) || kept.get(relPath)?.sha256 === now)
-        return false;
+    .filter(({ targetRelPath: relPath, isToBeKept: isIt }) => {
+      if (!isIt || kept.get(relPath)?.sha256 === planned.get(relPath)) return false;
       if (!kept.has(relPath)) return true;
       throw new TransactionError(
         'FILE_CHANGED_MEANWHILE',

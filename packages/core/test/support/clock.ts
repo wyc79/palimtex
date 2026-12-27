@@ -83,11 +83,25 @@ export function startClock(moment = new RealDate(2026, 10, 20, 12)): void {
           byClock(await real(...args)),
     );
   }
-  replace(fs, 'utimesSync', (real) => {
+  // An open file tells its times too: what reads the history without blocking asks it.
+  replace(fs.promises, 'open', (real) => async (...args) => {
+    const handle = (await real(...args)) as nodeFs.promises.FileHandle;
+    replace(
+      handle,
+      'stat',
+      (stat) =>
+        async (...given) =>
+          byClock(await stat(...given)),
+    );
+    return handle;
+  });
+  const inItsTime = (real: Call) => {
     const set = real as unknown as typeof nodeFs.utimesSync;
     return ((file: string, atime: nodeFs.TimeLike, mtime: nodeFs.TimeLike) =>
       set(file, toSystem(atime), toSystem(mtime))) as Call;
-  });
+  };
+  replace(fs, 'utimesSync', inItsTime);
+  replace(fs.promises, 'utimes', inItsTime);
   syncBuiltinESMExports();
 }
 

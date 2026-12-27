@@ -61,7 +61,12 @@ import {
 } from '@palimtex/core';
 import { idNamePartOf } from '../../core/src/events/ids.js';
 import { withoutComputer } from '../../core/src/events/names.js';
-import { atComputer, damageLine, filesOfComputers } from '../../core/test/support/history.js';
+import {
+  atComputer,
+  damageLine,
+  filesOfComputers,
+  ownFile,
+} from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
 import {
   type PdfCommentDraft,
@@ -1180,6 +1185,34 @@ describe('KF-D163 Accept all accepts nothing when one suggestion of a group is o
     expect(vscodeState.warnings).toEqual([]);
     expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeDefined();
     expect(statuses(dir, ids)).toEqual(['pending', 'pending']);
+  });
+
+  it('v20: with a line of the history that cannot be read the question says so; an agent is refused before it', async () => {
+    const dir = project();
+    const ids = suggested(dir, [CUT, GROUP[0]!]);
+    comment(dir, FINDINGS, 'slowest station');
+    const file = ownFile(dir);
+    const whole = fs.readFileSync(file);
+    damageLine(file, -1);
+    const LINE_OUT =
+      'A line of this paper’s history cannot be read: one of these may have been decided on it, or belong together with one that does not show.';
+    expect(await askedInVain(dir, ids)).toMatch(
+      new RegExp(`^Accept 2 suggestions\\?.*${LINE_OUT}`),
+    );
+
+    const agent = { ...AGENT, onBehalfOf: 'Ann', instruction: 'accept all of them' };
+    const before = everything(dir);
+    const asked = vi.fn(async () => true);
+    await expect(
+      runBulkReview(dir, agent, { action: 'acceptSuggestions', ids }, asked),
+    ).rejects.toThrow(/It cannot be told whether agents may decide in this paper/);
+    expect(asked).not.toHaveBeenCalled();
+    expect(everything(dir)).toEqual(before);
+
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted']);
+    fs.writeFileSync(file, whole);
+    expect(vscodeState.warningDetails[0]).toContain(LINE_OUT);
   });
 
   it('v5: two out of date, one of them in a group: another group goes in whole', async () => {

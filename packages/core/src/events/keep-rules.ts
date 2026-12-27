@@ -9,7 +9,8 @@ import {
   transact,
 } from './index.js';
 import { type KeepRules, type SeenRules } from './memory.js';
-import { type WasRead, whatWasRead } from './seen.js';
+import { hasLostLines } from './damaged-lines.js';
+import { type WasRead, saidGaps, whatWasRead } from './seen.js';
 import { writeNote } from './writer.js';
 // Called only at run time, so this import cycle is safe.
 import {
@@ -28,9 +29,10 @@ import { EXIT_CODES } from '../index.js';
  * otherwise (`../pdf/cleanup-checks.ts` says it).
  *
  * What was last set is the same on every computer: a change counts until somebody who had read that
- * very entry set the rule again, and of two made apart the one that keeps more. This computer also
- * remembers it in PalimTeX's own folder, which no older copy of `palimtex/` brings back, with rules
- * that were only found (set before the history had them, or by hand).
+ * very entry set the rule again, and of two made apart the one that keeps more. Nobody has read one
+ * on a line that could not be read then, which their own entry says (`without`, KF D154). This
+ * computer also remembers it in PalimTeX's own folder, which no older copy of `palimtex/` brings
+ * back, with rules that were only found (set before the history had them, or by hand).
  */
 
 export const KEEP_RULES_SET = 'settings.keep_rules_set';
@@ -68,6 +70,8 @@ export interface LastSet {
   by?: string;
   /** The entry is in no file of the history now. */
   awayHash?: string;
+  /** Another can have been set since: a line of the history cannot be read. */
+  isUnsure?: true;
 }
 
 /** A rule by which the settings keep less than what was last set. */
@@ -194,8 +198,9 @@ export function lastKeepRules(
   const chosen = log ? chosenIn(log) : {};
   const changes = log?.events.filter(isChange) ?? [];
   const known = new Set<unknown>(changes.flatMap((entry) => [entry.hash, ...inPlaceOf(entry)]));
+  const isUnsure = log !== undefined && hasLostLines(log.files);
   // Without any entry it is a new paper, whatever was in this folder before.
-  const note = log?.events.length === 0 ? {} : noteOf(root, projectId);
+  const note = log?.events.length === 0 && !isUnsure ? {} : noteOf(root, projectId);
   const last: LastRules = {};
   for (const rule of RULE_NAMES) {
     const set = chosen[rule];
@@ -213,7 +218,9 @@ export function lastKeepRules(
       });
     }
     const [first, ...others] = found;
-    if (first) last[rule] = others.reduce((a, b) => (keepsMore(b.value, a.value) ? b : a), first);
+    if (!first) continue;
+    const most = others.reduce((a, b) => (keepsMore(b.value, a.value) ? b : a), first);
+    last[rule] = { ...most, ...(isUnsure ? { isUnsure } : {}) };
   }
   return last;
 }
@@ -352,14 +359,14 @@ export function recordKeepRules(
     );
   }
   const away = changed.flatMap((rule) => last[rule]?.awayHash ?? []);
-  transact(root, actor, () => [
-    {
-      type: KEEP_RULES_SET,
-      payload: {
-        rules: Object.fromEntries(changed.map((rule) => [rule, next[rule]])),
-        // They were told of it, though the history does not have it here.
-        ...(away.length > 0 ? { inPlaceOf: [...new Set(away)] } : {}),
-      },
-    },
-  ]);
+  transact(root, actor, () => {
+    const without = saidGaps(readEvents(root).files);
+    const payload = {
+      rules: Object.fromEntries(changed.map((rule) => [rule, next[rule]])),
+      // They were told of it, though the history does not have it here.
+      ...(away.length > 0 ? { inPlaceOf: [...new Set(away)] } : {}),
+      ...(without.length > 0 ? { without } : {}),
+    };
+    return [{ type: KEEP_RULES_SET, payload }];
+  });
 }

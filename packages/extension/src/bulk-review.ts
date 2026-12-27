@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import {
   type AcceptRevisionsResult,
   type EventActor,
+  type EventLogRead,
   FilesNow,
   type ProjectedState,
   type Revision,
@@ -16,6 +17,7 @@ import {
   commentsAnsweredBy,
   deleteComment,
   finishAnsweredComments,
+  hasLostLines,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -24,6 +26,7 @@ import {
   listed as named,
   plural,
   readCurrentState,
+  readEvents,
   readPaperText,
   rejectRevision,
   resolveComment,
@@ -84,9 +87,10 @@ class Waiting {
 
   constructor(
     readonly root: string,
+    log: EventLogRead,
     readonly state: ProjectedState,
   ) {
-    this.files = new FilesNow(root, state);
+    this.files = new FilesNow(root, log, state);
   }
 
   /** What is decided with one: itself, the rest of its group, what it builds on. */
@@ -388,6 +392,10 @@ function whatCanGoIn(
   return { targets, leftOut };
 }
 
+/** The history has a hole: a person decides all the same, knowing of it (KF D154). */
+const LINE_OUT =
+  'A line of this paper’s history cannot be read: one of these may have been decided on it, or belong together with one that does not show.';
+
 /** Accepts what the question named; when the text was changed while it was open, that is said. */
 function acceptAsAsked(projectRoot: string, actor: EventActor, targets: string[]) {
   try {
@@ -412,7 +420,8 @@ export async function runBulkReview(
   /** Told what Accept all did, for what more there is to say of it (`tellKeptFiles`). */
   onAccepted?: (accepted: AcceptRevisionsResult) => void,
 ): Promise<number> {
-  const state = readCurrentState(projectRoot);
+  const log = readEvents(projectRoot);
+  const state = readCurrentState(projectRoot, log);
   const ids = [...new Set(request.ids)];
 
   if (request.action === 'resolveComments' || request.action === 'deleteComments') {
@@ -441,14 +450,15 @@ export async function runBulkReview(
   if (request.action === 'acceptSuggestions') {
     // Check against the files first, so a suggestion whose text changed is skipped (and shown
     // as conflicting), with what is accepted together with it, instead of failing all of them.
-    const before = new Waiting(projectRoot, state);
+    const before = new Waiting(projectRoot, log, state);
     const relPaths = ids
       .flatMap((id) => state.revisions.get(id) ?? [])
       .flatMap((rev) => before.decidedWith(rev))
       .flatMap((rev) => rev.sourceOps.map((op) => op.relPath));
     checkRevisionsAgainstDisk(projectRoot, { relPaths: [...new Set(relPaths)] });
-    const fresh = readCurrentState(projectRoot);
-    const waiting = new Waiting(projectRoot, fresh);
+    const freshLog = readEvents(projectRoot);
+    const fresh = readCurrentState(projectRoot, freshLog);
+    const waiting = new Waiting(projectRoot, freshLog, fresh);
     // By their names on their cards, never by their numbers (KF D164).
     const names = new ShownNames(fresh);
     const going = whatCanGoIn(ids, waiting, (id) => names.of(id));
@@ -482,6 +492,7 @@ export async function runBulkReview(
           ? ` This includes ${plural(extra.length, 'more suggestion')} that can only be accepted together with them: ${filesOf(extra)}.`
           : '') +
         leftOut.map((said) => ` ${said}`).join('') +
+        (hasLostLines(freshLog.files) ? ` ${LINE_OUT}` : '') +
         (applied > 0
           ? ` ${plural(applied, 'suggestion')} already in the file ${applied === 1 ? 'is' : 'are'} skipped: close ${applied === 1 ? 'it' : 'them'} on ${applied === 1 ? 'its card' : 'their cards'}.`
           : '') +

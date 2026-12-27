@@ -196,7 +196,7 @@ export function describeDamagedLines(files: readonly HistoryFile[]): string | un
   return [
     `${where[0]!.toUpperCase()}${where.slice(1)} cannot be read: ${isOne ? 'the line is' : 'the lines are'} damaged.`,
     `The other entries of this paper’s history are untouched, and PalimTeX changed nothing in ${inThem}.`,
-    `What stood on ${isOne ? 'that line' : 'those lines'} may be missing here: a comment, a reply, a suggestion or a decision.`,
+    `What stood on ${isOne ? 'that line' : 'those lines'} may be missing here: a comment, a reply, a suggestion, a decision or a change of the settings.`,
     `Until ${isOne ? 'the line is' : 'the lines are'} whole again, a Proposed or Redline PDF can stay in its folder after its last suggestion was decided; it is out of date then.`,
     `To get it back, put a whole copy of ${file} in its place: from a backup, from Git, or from a co-author’s computer. Without one, write again what is missing.`,
   ].join(' ');

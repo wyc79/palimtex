@@ -240,7 +240,7 @@ describe('KF-D154 one damaged line does not lock the history', () => {
     damageLine(files.ben, number, 'garbled');
     const said = told(root);
     expect(said).toBe(
-      `Line ${number} of palimtex/history/users/${path.basename(files.ben)} cannot be read: the line is damaged. The other entries of this paper’s history are untouched, and PalimTeX changed nothing in the file. What stood on that line may be missing here: a comment, a reply, a suggestion or a decision. Until the line is whole again, a Proposed or Redline PDF can stay in its folder after its last suggestion was decided; it is out of date then. To get it back, put a whole copy of the file in its place: from a backup, from Git, or from a co-author’s computer. Without one, write again what is missing.`,
+      `Line ${number} of palimtex/history/users/${path.basename(files.ben)} cannot be read: the line is damaged. The other entries of this paper’s history are untouched, and PalimTeX changed nothing in the file. What stood on that line may be missing here: a comment, a reply, a suggestion, a decision or a change of the settings. Until the line is whole again, a Proposed or Redline PDF can stay in its folder after its last suggestion was decided; it is out of date then. To get it back, put a whole copy of the file in its place: from a backup, from Git, or from a co-author’s computer. Without one, write again what is missing.`,
     );
     expect(said).not.toMatch(/JSON|parse|token|EVT-|C-\w+-\d|CORRUPT/);
     // Refresh says it so too.

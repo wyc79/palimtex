@@ -4,11 +4,12 @@
  * here first and leaves those out (KF D163). Nothing is written or kept.
  */
 import * as fs from 'node:fs';
-import type { ProjectedState } from '../events/index.js';
+import { hasLostLines } from '../events/damaged-lines.js';
+import type { EventLogRead, ProjectedState } from '../events/index.js';
 import type { AssetOp, Revision } from '../revisions/types.js';
 import { fromProjectRel, toPosix } from '../util/paths.js';
 import { type Contents, assertCanBeKept, contentsOf, placeOf, whyLocked } from './index.js';
-import { filesChangedSince, goesOver, mayReplace } from './replaced-files.js';
+import { filesChangedSince, goesOver, isToBeKept, mayReplace } from './replaced-files.js';
 
 /** A file suggested as a whole, or a change of a file's text. */
 interface Write {
@@ -33,12 +34,17 @@ function once<T>(find: (relPath: string) => T): (relPath: string) => T {
   };
 }
 
-/** A paper's files as they are now; each is looked at once. */
+/** A paper's files as they are now, by its history (`log`, `state`); each is looked at once. */
 export class FilesNow {
+  private readonly isUnsure: boolean;
+
   constructor(
     private readonly root: string,
+    log: Pick<EventLogRead, 'files'>,
     private readonly state: ProjectedState,
-  ) {}
+  ) {
+    this.isUnsure = hasLostLines(log.files);
+  }
 
   private readonly placeOf = once((relPath) => placeOf(this.root, relPath));
   private readonly contentsNow = once((relPath): Contents => contentsOf(this.placeOf(relPath)));
@@ -68,9 +74,12 @@ export class FilesNow {
 
   /** Those that would have to be kept before it replaces them, and cannot be (KF D158). */
   notToBeKept({ assetOps }: Revision): string[] {
+    const isIt = (op: AssetOp) =>
+      isToBeKept(this.state, op, this.contentsNow(toPosix(op.targetRelPath)), {
+        isUnsure: this.isUnsure,
+      });
     return assetOps
-      .filter((op) => op.kind === 'replace_asset' && !mayReplace(this.state, op))
-      .filter((op) => ![null, op.sha256].includes(this.contentsNow(toPosix(op.targetRelPath))))
+      .filter((op) => op.kind === 'replace_asset' && isIt(op))
       .map((op) => toPosix(op.targetRelPath))
       .filter((relPath) => !this.canBeKept(relPath));
   }
