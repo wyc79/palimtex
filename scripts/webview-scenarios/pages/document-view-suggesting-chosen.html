@@ -1,0 +1,136 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        activeOn,
+        caretIn,
+        changeText,
+        drawn,
+        editor,
+        loadDoc,
+        press,
+        settleHost,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // In Suggesting: words from an input method where a formula or a card is chosen (KF D148), and
+      // what is typed or pasted on a card (KF D145). Invented content only.
+      await wait(300);
+      const SHU = '\u4e66';
+      const EQUATION = '\\begin{equation}\n  t = 4\n\\end{equation}';
+      const FIGURE =
+        '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
+      const apart = (card) => `One pot.\n\n${card}\n\nTwo cups.\n`;
+      const ops = (relPath) =>
+        activeOn(relPath).flatMap((rev) =>
+          rev.sourceOps.map(({ from, to, replacement }) => [from, to, replacement]),
+        );
+      const chosen = () => editor().querySelectorAll('.ProseMirror-selectednode').length;
+      const chooseUnit = async () => {
+        await caretIn('One pot ', 'One pot '.length);
+        await pressKey('Delete');
+        check(chosen() === 1, 'the formula is not chosen');
+      };
+      const chooseCard = async () => {
+        await caretIn('One pot.', 'One pot.'.length);
+        await pressKey('ArrowDown');
+        await wait(60);
+        check(chosen() === 1, 'the card is not chosen');
+      };
+      const clipboardPaste = (words) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', words);
+        const paste = { clipboardData: data, bubbles: true, cancelable: true };
+        editor().dispatchEvent(new ClipboardEvent('paste', paste));
+      };
+      let docs = 0;
+      const load = async (text) => {
+        docs += 1;
+        await loadDoc(`chosen-${docs}.tex`, text);
+        return `chosen-${docs}.tex`;
+      };
+
+      scenario('KF-D148 v7: a composed word stores what a typed one stores', async () => {
+        for (const [text, choose] of [
+          ['One pot $t = 4$ sang.\n', chooseUnit],
+          ['\\begin{itemize}\n  \\item One pot $t = 4$ sang.\n\\end{itemize}\n', chooseUnit],
+          ['\\section{One pot $t = 4$ sang.}\n', chooseUnit],
+          [apart(EQUATION), chooseCard],
+          [apart(FIGURE), chooseCard],
+        ]) {
+          const stored = [];
+          const pages = [];
+          for (const put of [() => composeWord('shu', SHU, 35), () => putIn(SHU)]) {
+            const relPath = await load(text);
+            await choose();
+            const before = drawn();
+            await put();
+            await settleHost();
+            stored.push(visible(ops(relPath)));
+            pages.push(drawn());
+            await press('z');
+            check(drawn() === before, `after ⌘Z: ${visible(drawn())}`);
+          }
+          check(stored[0] === stored[1], `composed ${stored[0]}, typed ${stored[1]}`);
+          check(stored[0].includes(SHU), `stored: ${stored[0]}`);
+          check(pages[0] === pages[1], `composed ${visible(pages[0])}, typed ${visible(pages[1])}`);
+        }
+      });
+
+      scenario('KF-D148 v8: a word given up stores nothing', async () => {
+        for (const [text, choose] of [
+          ['One pot $t = 4$ sang.\n', chooseUnit],
+          [apart(EQUATION), chooseCard],
+        ]) {
+          const relPath = await load(text);
+          await choose();
+          const before = drawn();
+          await giveUpWord('shu', 35);
+          await settleHost();
+          check(ops(relPath).length === 0, `stored: ${visible(ops(relPath))}`);
+          check(drawn() === before && chosen() === 1, `the page has ${visible(drawn())}`);
+        }
+      });
+
+      scenario(
+        'KF-D145 v13: what is typed or pasted on a card is a new paragraph after it, and the card stays',
+        async () => {
+          for (const card of [EQUATION, FIGURE])
+            for (const [words, put, others] of [
+              ['Now', () => type('Now')],
+              ['Now', () => type('Now'), (text) => text.replace('Two', 'Three')],
+              ['one\n\ntwo', () => clipboardPaste('one\n\ntwo')],
+            ]) {
+              const relPath = await load(apart(card));
+              await chooseCard();
+              if (others) await changeText(others);
+              await put();
+              await settleHost();
+              const at = apart(card).indexOf(card) + card.length;
+              const expected = visible([[at, at, `\n\n${words}`]]);
+              check(visible(ops(relPath)) === expected, `stored: ${visible(ops(relPath))}`);
+            }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

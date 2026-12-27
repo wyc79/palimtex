@@ -70,6 +70,7 @@ import {
   settleSaving,
 } from './comment-box.js';
 import {
+  type CommandAnchorSnapshot,
   CommandCompositionController,
   createCommandCompositionPlugin,
   setCommandCompositionPreedit,
@@ -83,8 +84,12 @@ import {
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
+  editAfterCard,
+  isCardChosen,
+  isEndChosen,
   percentInWords,
   percentSigns,
+  roomForWord,
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
@@ -119,7 +124,7 @@ import {
   isFoldedBlock,
   tableInBlock,
 } from './preview.js';
-import { type ProjectionResult, projectLatexToDoc } from './projection.js';
+import { type ProjectionResult, missingBreaks, projectLatexToDoc } from './projection.js';
 import type {
   EditorCommandName,
   EditorMode,
@@ -135,7 +140,7 @@ import {
   changesMade,
   drawnAnew,
   endOfChanges,
-  placesAfter,
+  selectionAfter,
   textOfPage,
 } from './redrawn.js';
 import { palimtexSchema } from './schema.js';
@@ -1972,6 +1977,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
+  /** A command typed in the text goes where it was typed: on a chosen card, in a paragraph after it. */
+  const commitCommand = (
+    { isAfterCard }: CommandAnchorSnapshot,
+    { from, to }: { from: number; to: number },
+    latex: string,
+    explanation: string,
+  ) => {
+    const missing = isAfterCard && missingBreaks(currentSource, currentProj.blocks, to);
+    const isAtLineStart = currentSource[to - 1] === '\n';
+    const words = missing
+      ? `${isAtLineStart ? missing.before : '\n\n'}${latex}${missing.after}`
+      : latex;
+    commitSourceRangeCommand(from, to, words, explanation);
+  };
+
   const openCommandParameterEditor = (
     cmd: LatexCommandDef,
     anchor: NonNullable<ReturnType<CommandCompositionController['getState']>['anchor']>,
@@ -1992,7 +2012,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         showErrorBanner(reval.reason);
         return;
       }
-      commitSourceRangeCommand(reval.from, reval.to, latex, explanation);
+      commitCommand(anchor, reval, latex, explanation);
     };
 
     const handleGoBack = (draft?: Record<string, unknown>) => {
@@ -2125,7 +2145,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           showErrorBanner(reval.reason);
           return;
         }
-        commitSourceRangeCommand(reval.from, reval.to, '\\', 'Insert backslash');
+        commitCommand(anchor, reval, '\\', 'Insert backslash');
         return;
       }
       if (command.id === 'textbf') toggleBoldCommand(targetView.state, targetView.dispatch);
@@ -2355,6 +2375,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       }
     }
+    const isAfterCard = isCardChosen(targetView.state);
+    if (isEndChosen(targetView.state)) sourceTo = sourceFrom;
+    else if (isAfterCard) sourceFrom = sourceTo;
     const $from = targetView.state.doc.resolve(from);
     const parentType = $from.parent.type.name;
     return {
@@ -2367,7 +2390,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       suffix: sourceText.slice(sourceTo, Math.min(sourceText.length, sourceTo + 40)),
       relPath,
       baseSha256: baseSha,
-      hasSelection: to > from,
+      hasSelection: to > from && !isAfterCard,
+      isAfterCard,
       atBlockStart: $from.parentOffset === 0,
       insideHeadingOrCaption: parentType === 'heading' || parentType === 'caption_block',
       blockId,
@@ -2787,9 +2811,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const prevScrollTop = editorPane.scrollTop;
     const readOn = keepReading(doc);
     const hadFocus = view.hasFocus();
-    const { selection, doc: shown } = view.state;
-    const placeOf = cursor === undefined ? placesAfter(shown, doc) : () => cursor;
-    const place = (at: number) => doc.resolve(Math.max(0, Math.min(placeOf(at), doc.content.size)));
+    const { doc: shown } = view.state;
+    const selection = selectionAfter(view.state, doc, cursor);
     const typedIn = blockTypedIn();
     const next = typedIn === undefined ? undefined : blocksAfter(shown, doc)(typedIn);
     if (typedIn !== undefined && next !== undefined) {
@@ -2797,19 +2820,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
       goesOnAs = doc.child(next);
     }
     const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
-    view.updateState(
-      plain.apply(
-        plain.tr.setSelection(
-          TextSelection.between(place(selection.anchor), place(selection.head)),
-        ),
-      ),
-    );
+    view.updateState(selection ? plain.apply(plain.tr.setSelection(selection)) : plain);
     goesOnAs = undefined;
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
     readOn();
     // With no text left for the cursor, what is typed next would replace a whole block.
-    if (hadFocus && !(view.state.selection instanceof TextSelection)) view.dom.blur();
+    if (hadFocus && !selection) view.dom.blur();
     else if (hadFocus) view.focus();
   };
 
@@ -2970,12 +2987,50 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   /** Words an input method put in `before`: suggested as if they had been typed there. */
   const suggestComposed = (before: EditorState) => {
-    const { from, to } = before.selection;
-    const words = view.state.doc.slice(from, Math.max(from, view.state.selection.to)).content;
-    const typed = rewriteSuggestingTransaction(before, before.tr.replaceWith(from, to, words));
+    const { from: start } = (roomForWord(before) ?? before).selection;
+    const words = view.state.doc.slice(start, Math.max(start, view.state.selection.to)).content;
+    const put = (state: EditorState) => {
+      const { from, to } = state.selection;
+      return rewriteSuggestingTransaction(state, state.tr.replaceWith(from, to, words));
+    };
+    const typed = editAfterCard(before, put) ?? put(before);
     showDoc(typed.doc, typed.selection.head);
     readable(() => suggested.edited(typed.doc, { typing: true, at: Date.now() }));
     suggestSoon();
+  };
+
+  /**
+   * A word begun in the paragraph just made for it: the browser puts the cursor after its first
+   * letter by the place the card had, in another paragraph, and would end the word there.
+   */
+  const keepInParagraph = () => {
+    const { node } = view.domAtPos(view.state.selection.from);
+    const stay = () => {
+      const letters = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+      if (letters && ime.composing) getSelection()?.collapse(letters, letters.nodeValue!.length);
+    };
+    window.addEventListener('input', stay, { capture: true, once: true });
+  };
+
+  /** What an input method has put in, once it is done with a word. */
+  const readComposed = () => {
+    // The next word has begun: both are sent when that one is done.
+    if (ime.composing || composedIn === null) return;
+    const before = composedIn;
+    composedIn = null;
+    const room = roomForWord(before) ?? before.tr.deleteSelection();
+    if (!before.selection.empty && room.doc.eq(view.state.doc)) {
+      // Given up with Escape: what was selected is there again.
+      view.updateState(before);
+      updatePopoverFromSelection(view);
+    } else {
+      const composed = [room.selection.from, view.state.selection.to] as const;
+      const signs = percentSigns(view.state, [composed]);
+      if (signs) view.updateState(view.state.apply(signs));
+      if (currentMode === 'suggesting') suggestComposed(before);
+    }
+    for (const msg of heldWhileComposing.splice(0)) receive(msg);
+    if (currentMode === 'editing') sendTypedEdits('');
   };
 
   const flushSuggestingNow = () => {
@@ -3421,23 +3476,24 @@ export function mountDocumentWebview(container: HTMLElement): void {
       compositionstart: () => {
         composedIn ??= view.state;
         ime.start();
+        const isAfterCard = isCardChosen(view.state);
+        const room = roomForWord(view.state);
+        if (room) view.dispatch(room);
+        if (isAfterCard) keepInParagraph();
         return false;
       },
       compositionend: () => {
         ime.end();
         // Once the word is in the text: it is sent, and what the host said meanwhile is read.
-        setTimeout(() => {
-          // The next word has begun: both are sent when that one is done.
-          if (ime.composing || composedIn === null) return;
-          const before = composedIn;
-          composedIn = null;
-          const composed = [before.selection.from, view.state.selection.to] as const;
-          const signs = percentSigns(view.state, [composed]);
-          if (signs) view.updateState(view.state.apply(signs));
-          if (currentMode === 'suggesting') suggestComposed(before);
-          for (const msg of heldWhileComposing.splice(0)) receive(msg);
-          if (currentMode === 'editing') sendTypedEdits('');
-        });
+        setTimeout(readComposed);
+        return false;
+      },
+      // A key that is not a word's: the browser gave the word up without saying so. What there is of
+      // it is read, or nothing typed after it would be sent (KF D148).
+      keydown: (_view, event) => {
+        if (!ime.composing || event.isComposing) return false;
+        ime.end();
+        readComposed();
         return false;
       },
     },

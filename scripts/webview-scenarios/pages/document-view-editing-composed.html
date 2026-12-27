@@ -1,0 +1,206 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        CARDS,
+        START,
+        UNITS,
+        apart,
+        both,
+        blocks,
+        chooseCard,
+        compose,
+        editor,
+        host,
+        inWords,
+        isChosen,
+        isFile,
+        open,
+        others,
+        press,
+        pressBeside,
+        save,
+        select,
+        settled,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // Words from an input method where a formula, a citation or a card is chosen (KF D148),
+      // composed as Chrome is told to by a real one. Invented content only.
+      await wait(300);
+      const SHU = '\u4e66';
+      const word = () => compose([['shu', SHU]], 35);
+      const giveUp = async () => {
+        await giveUpWord('shu', 35);
+        await settled();
+      };
+
+      both('KF-D148: a word composed over a chosen formula is whole, and in the file', async () => {
+        const paper = 'It took four minutes by $t = 4$, see the note.\n\nTwo cups.\n';
+        const now = paper.replace('$t = 4$', SHU);
+        await open(paper);
+        await pressBeside('Backspace', 'by ', ', see');
+        await word();
+        await isFile(now, 'composed');
+        check(blocks()[0] === now.split('\n')[0], `the page has ${visible(blocks())}`);
+        await wait(600);
+        // The page goes on: what is typed is sent, and what others write is shown.
+        await type('ben');
+        await isFile(now.replace(SHU, `${SHU}ben`), 'typed after it');
+        await others((text) => text.replace('Two', 'Three'));
+        check(blocks()[1] === 'Three cups.', `the page has ${visible(blocks())}`);
+        await others((text) => text.replace('Three', 'Two'));
+        await wait(550);
+        await press('z');
+        await isFile(now, '⌘Z of what was typed');
+        await press('z');
+        await isFile(paper, '⌘Z of the word');
+        await press('y');
+        await isFile(now, '⌘Y');
+      });
+
+      scenario('KF-D148 v1: over every unit, at once and after a pause', async () => {
+        for (const unit of UNITS)
+          for (const isSlow of [false, true]) {
+            await open(inWords(unit));
+            await pressBeside(isSlow ? 'Backspace' : 'Delete');
+            if (isSlow) await save();
+            await compose([
+              ['shu', SHU],
+              ['ben', '\u672c'],
+            ]);
+            await isFile(inWords(`${SHU}\u672c`), `over ${unit}`);
+          }
+      });
+
+      scenario('KF-D148 v2: in a heading, a list, a caption and bold, and alone', async () => {
+        for (const text of [
+          '\\section{One pot $t = 4$ sang.}\n',
+          '\\begin{itemize}\n  \\item One pot $t = 4$ sang.\n\\end{itemize}\n',
+          '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{One pot $t = 4$ sang.}\n\\end{figure}\n',
+          'So \\textbf{One pot $t = 4$ sang.}\n',
+        ]) {
+          await open(text);
+          await pressBeside('Backspace');
+          await word();
+          await isFile(text.replace('$t = 4$', SHU), text);
+        }
+        const alone = 'One pot.\n\n$t = 4$\n\nTwo cups.\n';
+        await open(alone);
+        await select('Two cups.');
+        getSelection().collapseToStart();
+        for (const key of ['ArrowLeft', 'Backspace']) {
+          await wait(60);
+          await pressKey(key);
+        }
+        isChosen('alone');
+        await word();
+        await isFile(alone.replace('$t = 4$', SHU), 'alone in its paragraph');
+      });
+
+      scenario(
+        'KF-D148 v3: a formula selected as words, by itself and with words beside',
+        async () => {
+          const text = inWords('$t = 4$');
+          await open(text);
+          await select('One pot ', { after: true });
+          getSelection().modify('extend', 'forward', 'character');
+          await wait(60);
+          await word();
+          await isFile(text.replace('$t = 4$', SHU), 'by itself');
+          // From the words before it into the middle of it, with the mouse.
+          await open(text);
+          const formula = editor().querySelector('.palimtex-chip-math').getBoundingClientRect();
+          const y = formula.top + formula.height / 2;
+          await select('pot');
+          const { left } = getSelection().getRangeAt(0).getBoundingClientRect();
+          await dragOver(left, y, formula.left + formula.width / 2, y);
+          await wait(60);
+          await word();
+          await isFile(text.replace('pot $t = 4$', SHU), 'dragged into it');
+        },
+      );
+
+      scenario('KF-D148 v4: a word given up with Escape leaves everything as it was', async () => {
+        const text = inWords('$t = 4$');
+        await open(text);
+        await pressBeside('Backspace');
+        await giveUp();
+        isChosen('given up');
+        await isFile(text, 'over a formula');
+        check(posted('edit.applyOps').length === 0, 'something was sent');
+        await word();
+        await isFile(text.replace('$t = 4$', SHU), 'and composed again');
+        // Plain words selected are there again as well.
+        await open();
+        await select('kettle');
+        await giveUp();
+        await isFile(START, 'over a word');
+        check(getSelection().toString() === 'kettle', `selected: ${getSelection()}`);
+        await open();
+        await select('kettle', { after: true });
+        await giveUp();
+        await isFile(START, 'with nothing selected');
+        await type('s');
+        await isFile(START.replace('kettle', 'kettles'), 'typed after it');
+      });
+
+      scenario('KF-D148 v5: a word the browser gives up without saying so', async () => {
+        await open();
+        await select('kettle', { after: true });
+        editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        await others((text) => text.replace('The', 'One'));
+        await type('s');
+        await isFile(START.replace('The', 'One').replace('kettle', 'kettles'), 'typed after it');
+        check(blocks()[0].startsWith('One slow kettles'), `the page has ${visible(blocks())}`);
+      });
+
+      scenario(
+        'KF-D148 v6: a word composed on a chosen card is in a paragraph after it',
+        async () => {
+          for (const [name, card] of Object.entries(CARDS)) {
+            const text = apart(card);
+            await open(text);
+            await chooseCard();
+            await word();
+            const now = text.replace('Two', () => `${SHU}\n\nTwo`);
+            await isFile(now, name);
+            await press('z');
+            await isFile(text, `⌘Z on ${name}`);
+            await press('y');
+            await isFile(now, `⌘Y on ${name}`);
+            await open(text);
+            await chooseCard();
+            await save();
+            await giveUp();
+            await isFile(text, `given up on ${name}`);
+            isChosen(`given up on ${name}`);
+            check(!blocks().includes(''), `a paragraph is left: ${visible(blocks())}`);
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

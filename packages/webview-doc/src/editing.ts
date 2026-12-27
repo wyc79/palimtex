@@ -24,8 +24,11 @@ import {
   NodeSelection,
   Plugin,
   PluginKey,
+  Selection,
+  TextSelection,
   type Transaction,
 } from 'prosemirror-state';
+import type { EditorView } from 'prosemirror-view';
 import { type SourceOp, applyOps } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
@@ -34,6 +37,7 @@ import {
 } from './projection.js';
 import type { EditorMode } from './protocol.js';
 import { palimtexSchema } from './schema.js';
+import { rewriteSuggestingTransaction } from './track-changes.js';
 
 const ATOMIC_INLINE_NAMES = new Set([
   'inline_math',
@@ -181,6 +185,116 @@ export const safeEnterCommand: Command = chainCommands(
   splitItem,
   baseKeymap['Enter']!,
 );
+
+/**
+ * Enter in Editing: a formula, a citation or other unit that Backspace or Delete chose stays, in a
+ * list too. The new line is put in before it, and so is what is typed next (KF D145).
+ */
+export const enterInEditing: Command = (state, dispatch, view) => {
+  const { doc, selection } = state;
+  const hasCaption = doc.nodeAt(selection.to)?.type.name === 'caption_block';
+  // After a figure's caption, and not between the two; above the first card of a paper as ever.
+  if (isCardChosen(state) && ((hasCaption && selection.from > 0) || isEndChosen(state))) {
+    dispatch?.(paragraphAfterCard(state)!.scrollIntoView());
+    return true;
+  }
+  const isUnit = selection instanceof NodeSelection && selection.node.isInline;
+  const from = isUnit
+    ? state.apply(state.tr.setSelection(TextSelection.create(doc, selection.from)))
+    : state;
+  return safeEnterCommand(from, dispatch, view);
+};
+
+/** Whether a figure's card, a displayed equation, a table or a note is chosen, as a whole. */
+export const isCardChosen = ({ selection }: EditorState): boolean =>
+  selection instanceof NodeSelection && selection.node.isBlock && selection.node.isAtom;
+
+/** Whether the card that is chosen is `\end{document}`: nothing written after it is in the PDF. */
+export const isEndChosen = ({ selection }: EditorState): boolean =>
+  selection instanceof NodeSelection && selection.node.attrs.blockKind === 'postamble';
+
+/**
+ * A new paragraph after the card that is chosen, with the cursor in it, as Enter makes there: what is
+ * typed, pasted or composed goes in it, and the card stays (KF D145). Null when no card is chosen.
+ */
+export function paragraphAfterCard(state: EditorState): Transaction | null {
+  if (!isCardChosen(state)) return null;
+  const { from, to } = state.selection;
+  // A figure's or a table's caption goes on with it.
+  const next = state.doc.resolve(to).nodeAfter;
+  const after = next?.type.name === 'caption_block' ? to + next.nodeSize : to;
+  const at = isEndChosen(state) ? from : after;
+  const tr = state.tr.insert(at, palimtexSchema.nodes.paragraph.create());
+  return tr.setSelection(TextSelection.create(tr.doc, at + 1));
+}
+
+/** `edit` made in a new paragraph after the card that is chosen; null when none is. */
+export function editAfterCard(
+  state: EditorState,
+  edit: (state: EditorState) => Transaction,
+): Transaction | null {
+  const tr = paragraphAfterCard(state);
+  if (!tr) return null;
+  const { steps, selection } = edit(state.apply(tr));
+  steps.forEach((step) => tr.step(step));
+  return tr.setSelection(Selection.fromJSON(tr.doc, selection.toJSON()));
+}
+
+/** What is typed or pasted while a card is chosen goes in a paragraph after it (KF D145). */
+export function createChosenCardPlugin(getMode: () => EditorMode): Plugin {
+  const put = (view: EditorView, edit: (state: EditorState) => Transaction): boolean => {
+    if (getMode() === 'reviewing') return false;
+    const isSuggested = getMode() === 'suggesting';
+    const tr = editAfterCard(view.state, (state) =>
+      isSuggested ? rewriteSuggestingTransaction(state, edit(state)) : edit(state),
+    );
+    if (tr) view.dispatch(tr.scrollIntoView());
+    return tr !== null;
+  };
+  const type = (view: EditorView, words: string) => put(view, ({ tr }) => tr.insertText(words));
+  return new Plugin({
+    props: {
+      handleTextInput: (view, _from, _to, words) => type(view, words),
+      handlePaste: (view, _event, slice) => {
+        // A picture from elsewhere has no words: it does not take the card's place either.
+        if (slice.size === 0) return isCardChosen(view.state);
+        return put(view, ({ tr }) =>
+          tr.replaceSelection(slice).setMeta('paste', true).setMeta('uiEvent', 'paste'),
+        );
+      },
+      handleDOMEvents: {
+        // Words put in without a key: dictated, or picked in the panel of emoji.
+        beforeinput: (view, event) => {
+          const isTyped = event.inputType === 'insertText' && !event.isComposing;
+          if (!isTyped || !event.data || !type(view, event.data)) return false;
+          event.preventDefault();
+          return true;
+        },
+      },
+    },
+  });
+}
+
+/**
+ * What is selected taken out before a word of an input method begins, when a formula, a citation or
+ * other unit is among it (KF D148). The browser would put the word's first letter in the unit,
+ * which nothing can be written in, and stop there. A card stays, and the word has a paragraph after
+ * it. Null when only words are selected: the browser takes those out itself.
+ */
+export function roomForWord(state: EditorState): Transaction | null {
+  if (isCardChosen(state)) return paragraphAfterCard(state);
+  const { doc, selection, tr } = state;
+  const { $from, $to } = selection;
+  let hasUnit = false;
+  doc.nodesBetween($from.pos, $to.pos, (node) => {
+    hasUnit ||= node.isInline && !node.isText;
+  });
+  if (!hasUnit) return null;
+  // The word has the formatting a letter typed there has.
+  const marks = $from.marksAcross($to);
+  tr.deleteSelection();
+  return marks ? tr.ensureMarks(marks) : tr;
+}
 
 export function createPalimtexInputRules(): InputRule[] {
   const headingRule = textblockTypeInputRule(/^(#{1,3})\s$/, palimtexSchema.nodes.heading, (m) => {
@@ -392,13 +506,15 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
     createReviewingGuardPlugin(getMode),
     createTypedSpacePlugin(),
     createPercentSignPlugin(),
+    createChosenCardPlugin(getMode),
     inputRules({ rules: createPalimtexInputRules() }),
     history(),
     keymap({
       ...baseKeymap,
       Backspace: safeBackspace,
       Delete: safeDelete,
-      Enter: safeEnterCommand,
+      Enter: (state, dispatch, view) =>
+        (getMode() === 'editing' ? enterInEditing : safeEnterCommand)(state, dispatch, view),
       'Mod-b': toggleBoldCommand,
       'Mod-B': toggleBoldCommand,
       'Mod-i': toggleItalicCommand,

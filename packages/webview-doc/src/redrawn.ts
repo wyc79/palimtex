@@ -1,9 +1,10 @@
 /**
  * What stays as it is when the text is drawn anew while a person writes in it, because the host
  * sent it back or others changed it (KF-D137): the cursor's place, told block by block, the
- * paragraphs that have no words yet, and words that are LaTeX only half written.
+ * paragraphs that have no words yet, words that are LaTeX only half written, and what is selected.
  */
 import type { Node as PMNode } from 'prosemirror-model';
+import { type EditorState, NodeSelection, type Selection, TextSelection } from 'prosemirror-state';
 import { Transform } from 'prosemirror-transform';
 import {
   type Block,
@@ -89,7 +90,12 @@ export function changesMade(
   // Enter at the end of a paragraph puts lines in right there, and not before the next one, which
   // makes the same text: ⌘Z then puts the cursor back where it was.
   const isLines = change.every(({ removed, inserted }) => /^[\r\n]+$/.test(removed + inserted));
-  return isAtEnd && isLines ? textChanges(before, after) : change;
+  // A paragraph put in after a card has its line breaks before it for the same reason: ⌘Y puts the
+  // cursor after its words, and not in the next one.
+  const isParagraph = change.every(
+    ({ removed, inserted }) => !removed && /\S[ \t]*[\r\n]+$/.test(inserted),
+  );
+  return (isAtEnd && isLines) || isParagraph ? textChanges(before, after) : change;
 }
 
 /** A block of the page, and where the cursor is, counted from the block's start, when in it. */
@@ -351,7 +357,7 @@ const startOf = (doc: PMNode, index: number): number =>
   doc.children.slice(0, index).reduce((at, node) => at + node.nodeSize, 0);
 
 /** Where places of the page `shown` are on the page `next`: in the same block, by its words. */
-export function placesAfter(shown: PMNode, next: PMNode): (at: number) => number {
+function placesAfter(shown: PMNode, next: PMNode): (at: number) => number {
   const blockOf = blocksAfter(shown, next);
   return (at) => {
     const index = shown.resolve(at).index(0);
@@ -364,4 +370,65 @@ export function placesAfter(shown: PMNode, next: PMNode): (at: number) => number
     // After what it was after: what others put in right there comes behind it.
     return startOf(next, there) + 1 + placesOnceMade(offset - 1, changes)[0]!;
   };
+}
+
+/** Whether two nodes are one unit (a formula, a citation, an equation's card) written the same. */
+const isSameUnit = (a: PMNode, b: PMNode): boolean =>
+  a.type === b.type && a.attrs.raw === b.attrs.raw && shownIn(a) === shownIn(b);
+
+/**
+ * Where the unit chosen at `at` is on the page `next`; undefined when it is gone, or cannot be told
+ * for certain from another one written the same: nothing is chosen in its place.
+ */
+function unitAfter(shown: PMNode, next: PMNode, at: number): number | undefined {
+  const unit = shown.nodeAt(at)!;
+  const isThere = (pos: number) => {
+    const there = pos < 0 ? null : next.nodeAt(pos);
+    return there !== null && isSameUnit(there, unit);
+  };
+  // In its block as it was, wherever that is now: among blocks that say the same, by their order.
+  const index = shown.resolve(at).index(0);
+  const written = (node: PMNode) => `${node.type.name} ${serializeBlockNode(node)}`;
+  const block = written(shown.child(index));
+  const [before, after] = [shown, next].map((doc) =>
+    doc.children.flatMap((node, i) => (written(node) === block ? [i] : [])),
+  );
+  if (before!.length === after!.length) {
+    const there = startOf(next, after![before!.indexOf(index)]!) + at - startOf(shown, index);
+    return isThere(there) ? there : undefined;
+  }
+  // Its block says something else now: the unit is known by its words, when it is the only one.
+  const isOnly = [shown, next].every((doc) => {
+    let count = 0;
+    doc.descendants((node) => {
+      if (isSameUnit(node, unit)) count += 1;
+    });
+    return count === 1;
+  });
+  const placeOf = placesAfter(shown, next);
+  // By where it ends: others can have put words in right before it.
+  const there = placeOf(at + unit.nodeSize) - unit.nodeSize;
+  return isOnly && isThere(there) ? there : undefined;
+}
+
+/**
+ * What is selected on the page `next`, drawn in place of the one shown: the same words, or the
+ * cursor at `cursor`. A unit that is chosen, as Backspace beside a formula does, is chosen there
+ * too, and not selected as words, which Enter would put the new line in place of (KF D145).
+ * Undefined when the page has no text for the cursor.
+ */
+export function selectionAfter(
+  { doc: shown, selection }: Pick<EditorState, 'doc' | 'selection'>,
+  next: PMNode,
+  cursor?: number,
+): Selection | undefined {
+  const placeOf = cursor === undefined ? placesAfter(shown, next) : () => cursor;
+  const place = (at: number) => Math.max(0, Math.min(placeOf(at), next.content.size));
+  const [anchor, head] = [place(selection.anchor), place(selection.head)];
+  const isUnit = selection instanceof NodeSelection;
+  const unit = isUnit && cursor === undefined ? unitAfter(shown, next, selection.from) : undefined;
+  if (unit !== undefined) return NodeSelection.create(next, unit);
+  // Nothing else is selected for a unit that is gone.
+  const now = TextSelection.between(next.resolve(isUnit ? head : anchor), next.resolve(head));
+  return now instanceof TextSelection ? now : undefined;
 }
