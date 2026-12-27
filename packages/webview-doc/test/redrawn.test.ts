@@ -395,6 +395,79 @@ describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen 
     expect(after('words')).toBe('One pot words\n\nQ sang.\n\nTwo cups.\n');
   });
 
+  it('another formula written the same is not chosen in its place', () => {
+    const choose = (paper: string, before: string) => {
+      const page = new Page(paper).at(before).delete();
+      expect(page.state.selection).toBeInstanceOf(NodeSelection);
+      return page;
+    };
+    const [one, two] = ['A pot $x$ and $x$ sang.', 'Two cups $x$ cooled.'];
+    const paper = `${one}\n\n${two}\n`;
+    // A co-author moves the other paragraph above it: it is the one chosen still.
+    const moved = choose(paper, ' and ').drawn(`${two}\n\n${one}\n`);
+    expect(moved.backspace().text).toBe(`${two}\n\nA pot $x$ and  sang.\n`);
+    for (const now of [
+      // They change its paragraph too, take it out, or have one more paragraph like it.
+      `${two}\n\nA pot $x$ and then $x$ sang.\n`,
+      `A pot and $x$ sang.\n\n${two}\n`,
+      `${two}\n`,
+      `${one}\n\n${two}\n\n${one}\n`,
+    ]) {
+      const page = choose(paper, ' and ').drawn(now);
+      expect([now, page.state.selection.empty]).toEqual([now, true]);
+      expect(page.enter().text.match(/\$x\$/g)).toEqual(now.match(/\$x\$/g));
+    }
+    // A save changes nothing, also between two paragraphs that are the same.
+    const twice = `${one}\n\n${one}\n`;
+    const saved = choose(twice, ' and ').drawn().backspace();
+    expect(saved.text).toBe(`A pot $x$ and  sang.\n\n${one}\n`);
+  });
+
+  it('whatever others do with the same formula all over the paper, that one is chosen or none', () => {
+    const changeArb = fc.record({
+      what: fc.constantFrom('move', 'take out', 'twice', 'word', 'formula'),
+      where: fc.nat(),
+      to: fc.nat(),
+    });
+    let kept = 0;
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 1, max: 3 }), { minLength: 1, maxLength: 5 }),
+        fc.nat(),
+        fc.array(changeArb, { maxLength: 3 }),
+        (sizes, spot, changes) => {
+          // Each formula right after a word of its own, by which it is known.
+          let count = 0;
+          const paper = sizes.map((size) =>
+            Array.from({ length: size }, () => `cup${(count += 1)}. $x$ `).concat('sang.'),
+          );
+          const written = () => `${paper.map((parts) => parts.join('')).join('\n\n')}\n`;
+          const word = `cup${(spot % count) + 1}. `;
+          const page = new Page(written()).at(word).delete();
+          for (const [n, { what, where, to }] of changes.entries()) {
+            const at = where % paper.length;
+            const parts = paper[at]!;
+            if (what === 'take out') paper.splice(at, paper.length > 1 ? 1 : 0);
+            else if (what === 'move') paper.splice(to % paper.length, 0, ...paper.splice(at, 1));
+            else if (what === 'twice') paper.splice(to % paper.length, 0, [...parts]);
+            else {
+              const part = what === 'word' ? `new${n} ` : `new${n}. $x$ `;
+              parts.splice(to % parts.length, to % 2, part);
+            }
+          }
+          page.drawn(written());
+          const { selection } = page.state;
+          if (selection instanceof NodeSelection) {
+            kept += 1;
+            expect(selection.$from.nodeBefore!.text!.endsWith(word)).toBe(true);
+          } else expect(selection.empty).toBe(true);
+        },
+      ),
+      { numRuns: 1500 },
+    );
+    expect(kept).toBeGreaterThan(300);
+  });
+
   it('no key takes a unit that is not chosen, whatever the pauses', () => {
     const paper = [
       '\\section{Boiling $t = 1$ on}',

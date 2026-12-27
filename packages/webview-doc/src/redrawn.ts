@@ -372,6 +372,41 @@ const isSameUnit = (a: PMNode, b: PMNode): boolean =>
   a.type === b.type && a.attrs.raw === b.attrs.raw && shownIn(a) === shownIn(b);
 
 /**
+ * Where the unit chosen at `at` is on the page `next`; undefined when it is gone, or cannot be told
+ * for certain from another one written the same: nothing is chosen in its place.
+ */
+function unitAfter(shown: PMNode, next: PMNode, at: number): number | undefined {
+  const unit = shown.nodeAt(at)!;
+  const isThere = (pos: number) => {
+    const there = pos < 0 ? null : next.nodeAt(pos);
+    return there !== null && isSameUnit(there, unit);
+  };
+  // In its block as it was, wherever that is now: among blocks that say the same, by their order.
+  const index = shown.resolve(at).index(0);
+  const written = (node: PMNode) => `${node.type.name} ${serializeBlockNode(node)}`;
+  const block = written(shown.child(index));
+  const [before, after] = [shown, next].map((doc) =>
+    doc.children.flatMap((node, i) => (written(node) === block ? [i] : [])),
+  );
+  if (before!.length === after!.length) {
+    const there = startOf(next, after![before!.indexOf(index)]!) + at - startOf(shown, index);
+    return isThere(there) ? there : undefined;
+  }
+  // Its block says something else now: the unit is known by its words, when it is the only one.
+  const isOnly = [shown, next].every((doc) => {
+    let count = 0;
+    doc.descendants((node) => {
+      if (isSameUnit(node, unit)) count += 1;
+    });
+    return count === 1;
+  });
+  const placeOf = placesAfter(shown, next);
+  // By where it ends: others can have put words in right before it.
+  const there = placeOf(at + unit.nodeSize) - unit.nodeSize;
+  return isOnly && isThere(there) ? there : undefined;
+}
+
+/**
  * What is selected on the page `next`, drawn in place of the one shown: the same words, or the
  * cursor at `cursor`. A unit that is chosen, as Backspace beside a formula does, is chosen there
  * too, and not selected as words, which Enter would put the new line in place of (KF D145).
@@ -386,15 +421,8 @@ export function selectionAfter(
   const place = (at: number) => Math.max(0, Math.min(placeOf(at), next.content.size));
   const [anchor, head] = [place(selection.anchor), place(selection.head)];
   const isUnit = selection instanceof NodeSelection;
-  if (isUnit && cursor === undefined) {
-    const { node } = selection;
-    // By where it ends, as others can have put words in before it; a card also by where it begins.
-    const at = [head - node.nodeSize, anchor].find((pos) => {
-      const there = pos >= 0 && next.nodeAt(pos);
-      return there && isSameUnit(there, node);
-    });
-    if (at !== undefined) return NodeSelection.create(next, at);
-  }
+  const unit = isUnit && cursor === undefined ? unitAfter(shown, next, selection.from) : undefined;
+  if (unit !== undefined) return NodeSelection.create(next, unit);
   // Nothing else is selected for a unit that is gone.
   const now = TextSelection.between(next.resolve(isUnit ? head : anchor), next.resolve(head));
   return now instanceof TextSelection ? now : undefined;
