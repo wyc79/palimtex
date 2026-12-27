@@ -1752,7 +1752,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   /** Those places on its card, each going there when clicked (KF D126). */
   function alsoChanges(revisionId: string, brief = false): HTMLElement | undefined {
-    const goTo = (place: SidebarGroupPlace) =>
+    const goTo = (place: SidebarGroupPlace) => {
+      // Its card is the one chosen from now on, so that all of them are lit (KF D180).
+      const key: CardKey = `revision:${revisionId}`;
+      if (!isOpen(key) && body.querySelector(cardSelector(key))) markActive(key);
       post({
         type: 'reveal.doc',
         relPath: place.relPath!,
@@ -1761,6 +1764,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         revisionId: place.revisionId,
         ...(calm ? { inFront: true } : {}),
       });
+    };
     return drawAlsoChanges(otherPlaces(revisionId), goTo, brief, snapshot?.me);
   }
 
