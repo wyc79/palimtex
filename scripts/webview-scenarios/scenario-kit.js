@@ -187,7 +187,7 @@ const VIRTUAL = {
 };
 /**
  * Press a key as a person does, on whatever has the focus; `mods`: `mod` (⌘, or Ctrl elsewhere),
- * `shift`. True when the page took it (nothing else gets it then).
+ * `shift`, `alt` (⌥). True when the page took it (nothing else gets it then).
  */
 window.pressKey = async (key, mods = {}) => {
   const mac = /Mac/.test(navigator.platform);
@@ -197,7 +197,7 @@ window.pressKey = async (key, mods = {}) => {
     code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key,
     windowsVirtualKeyCode:
       VIRTUAL[key] ?? (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0),
-    modifiers: (mods.mod ? (mac ? 4 : 2) : 0) | (shift ? 8 : 0),
+    modifiers: (mods.mod ? (mac ? 4 : 2) : 0) | (shift ? 8 : 0) | (mods.alt ? 1 : 0),
   };
   const text = mods.mod ? undefined : key === 'Enter' ? '\r' : key.length === 1 ? key : undefined;
   const command = mods.mod && MENU[(shift ? 'shift+' : '') + key.toLowerCase()];
@@ -244,13 +244,15 @@ window.typeKeys = async (words, gap = 0) => {
     if (gap) await window.wait(gap);
   }
 };
-const compose = async (letters, gap) => {
+const compose = async (letters, gap = 0) => {
   for (let i = 1; i <= letters.length; i++) {
     const text = letters.slice(0, i);
     await devtools('Input.imeSetComposition', { text, selectionStart: i, selectionEnd: i });
     if (gap) await window.wait(gap);
   }
 };
+/** The letters of a word from an input method, which goes on until `putIn` ends it with the word. */
+window.composeLetters = compose;
 /** Words put in without a key: dictated, or picked in the panel of emoji. */
 window.putIn = (text) => devtools('Input.insertText', { text });
 /**

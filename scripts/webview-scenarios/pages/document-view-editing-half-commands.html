@@ -1,0 +1,142 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        both,
+        clickBlock,
+        clipboard,
+        compose,
+        enter,
+        host,
+        isFile,
+        open,
+        others,
+        press,
+        select,
+        settled,
+        type,
+        visible,
+      } from './editing-host.js';
+      import { isMenuClosed } from './sentences.js';
+
+      // A command half typed in Editing, and what one does next (KF D167): what was typed is in the
+      // file. Real keys. Invented content only.
+      await wait(300);
+      const file = (words) => START.replace('noon.', () => `noon.${words}`);
+      const begin = async () => {
+        await open();
+        await select('noon.', { after: true });
+      };
+      /** A command picked in the menu, its field filled in. */
+      const pick = async (command, words) => {
+        await type(command, 40);
+        await pressKey('Enter');
+        await wait(60);
+        document.querySelector('.palimtex-picker input').focus();
+        await type(words);
+        await pressKey('Enter');
+        await wait(60);
+      };
+
+      scenario('KF-D167 v6: commands picked in the menu, and the sentence goes on', async () => {
+        await begin();
+        await type(' Hot', 40);
+        await pick('\\footnote', 'Twice.');
+        await type(' and \\emph', 40);
+        await pressKey('Enter');
+        await type('red', 40);
+        await press('i');
+        await type(' in \\LaTeX too.', 40);
+        await settled();
+        isMenuClosed('then');
+        const typed = ' Hot\\footnote{Twice.} and \\emph{red} in \\LaTeX too.';
+        await isFile(file(typed), 'the sentence');
+      });
+
+      scenario('KF-D167 v7: a command the menu does not know, and then Enter', async () => {
+        await begin();
+        await type(' We use \\LaTeX', 40);
+        await enter();
+        await type('Next.', 40);
+        await isFile(file(' We use \\LaTeX\n\nNext.'), 'Enter');
+      });
+
+      scenario('KF-D167 v8: after half a command, a click, an arrow, ⌘Z, a paste', async () => {
+        const NEXT = [
+          [
+            'a click elsewhere',
+            async () => {
+              await clickBlock(1);
+              await type('x');
+            },
+            file(' Hot \\foo').replace('Every', 'xEvery'),
+          ],
+          ['an arrow key', () => pressKey('ArrowLeft'), file(' Hot \\foo')],
+          ['⌘Z', () => press('z'), START],
+          ['a paste', () => clipboard('paste', ' one'), file(' Hot \\foo one')],
+          ['a word composed', () => compose([['shu', '\u4e66']], 30), file(' Hot \\foo\u4e66')],
+          ['a word put in', () => putIn(' and'), file(' Hot \\foo and')],
+        ];
+        for (const [name, act, expected] of NEXT) {
+          await begin();
+          await type(' Hot \\foo', 20);
+          await act();
+          await settled();
+          isMenuClosed(name);
+          await isFile(expected, name);
+        }
+      });
+
+      scenario('KF-D167 v9: Escape, and Backspace over all of it, take it back', async () => {
+        await begin();
+        await type(' Hot \\foo', 20);
+        await pressKey('Escape');
+        await type('and', 20);
+        await isFile(file(' Hot and'), 'Escape');
+        await type(' \\foo', 20);
+        for (let i = 0; i < 4; i++) await pressKey('Backspace');
+        await type('on', 20);
+        isMenuClosed('Backspace');
+        await isFile(file(' Hot and on'), 'Backspace');
+      });
+
+      scenario(
+        'KF-D167 v10: typed over words selected, they give way to what is typed on',
+        async () => {
+          await open();
+          await select('kettle');
+          await type('\\LaTeX pot', 20);
+          await isFile(START.replace('kettle', '\\LaTeX pot'), 'typed on');
+          // Left at half a command, they stay.
+          await open();
+          await select('kettle');
+          await type('\\LaTe', 20);
+          await clickBlock(1);
+          await isFile(START, 'a click elsewhere');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

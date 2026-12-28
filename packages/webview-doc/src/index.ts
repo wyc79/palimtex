@@ -72,6 +72,7 @@ export {
   toggleItalicCommand,
   toggleUnderlineCommand,
   undo,
+  wordsAsLatex,
   type ImeCompositionGuard,
   type NativeEditingControllerOptions,
 } from './editing.js';

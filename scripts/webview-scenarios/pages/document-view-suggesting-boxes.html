@@ -1,0 +1,109 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        changeText,
+        editor,
+        isStored,
+        loadDoc,
+        settleHost,
+        type,
+        visible,
+        whose,
+      } from './suggesting-host.js';
+
+      // In Suggesting, others change the paper while one types in an equation's box (KF D173). Real
+      // keys. Invented content only.
+      await wait(300);
+      const EQUATION = '\\begin{equation}\nt = 4\n\\end{equation}';
+      const PAPER = `Before.\n\n${EQUATION}\n\nAfter. More words stand here for a while.\n`;
+      const banner = document.querySelector('.palimtex-banner-conflict');
+      const said = () => (banner.offsetParent ? banner.querySelector('span').textContent : '');
+      let docs = 0;
+      /** Type “7” after the 4 of the equation, in its box. */
+      const typeInBox = async (paper = PAPER) => {
+        banner.querySelector('button').click();
+        docs += 1;
+        const relPath = `boxes-${docs}.tex`;
+        // Not the last paper's box: the same equation goes on in the same one.
+        await loadDoc('no-boxes.tex', 'No equation.\n');
+        await loadDoc(relPath, paper);
+        const box = editor().querySelector('.palimtex-math-raw-editor');
+        if (box.offsetHeight === 0) button(editor(), 'Show Raw').click();
+        box.focus();
+        const at = box.value.indexOf('4') + 1;
+        box.setSelectionRange(at, at);
+        await type('7');
+        return { relPath, box };
+      };
+
+      scenario(
+        'KF-D173: a co-author takes out the equation one types in: nothing is suggested on other words, and it is said',
+        async () => {
+          for (const ms of [0, 700]) {
+            const { relPath, box } = await typeInBox();
+            await wait(ms);
+            await changeText((text) => text.replace(`${EQUATION}\n\n`, ''));
+            check(!box.isConnected, 'the box is still there');
+            await settleHost();
+            check(whose(relPath).length === 0, `after ${ms} ms: ${visible(whose(relPath))}`);
+            const { textContent: page } = editor();
+            check(page === 'Before.After. More words stand here for a while.', visible(page));
+            check(said().startsWith('The equation was changed or taken out'), `said: ${said()}`);
+            check(said().includes('t = 47'), `what was typed is not in “${said()}”`);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D173 v1: a co-author changes the words around it, or another place of it: it is suggested there',
+        async () => {
+          for (const [change, equation] of [
+            [(text) => `A line of theirs.\n\n${text}`, EQUATION],
+            [(text) => text.replace('Before.\n\n', ''), EQUATION],
+            [(text) => text.replace('t =', 'T ='), EQUATION.replace('t =', 'T =')],
+          ]) {
+            const { relPath } = await typeInBox();
+            await changeText(change);
+            await settleHost();
+            isStored(
+              relPath,
+              [`me: ${equation}>${equation.replace('4', '47')}`],
+              visible(equation),
+            );
+            check(said() === '', `said: ${said()}`);
+          }
+        },
+      );
+
+      scenario('KF-D173 v2: the first of two equations taken out', async () => {
+        const second = EQUATION.replace('t = 4', 's = 14');
+        const { relPath } = await typeInBox(PAPER.replace('After.', `${second}\n\nAfter.`));
+        await changeText((text) => text.replace(`${EQUATION}\n\n`, ''));
+        await settleHost();
+        check(whose(relPath).length === 0, visible(whose(relPath)));
+        const boxes = [...editor().querySelectorAll('.palimtex-math-raw-editor')];
+        check(boxes.length === 1 && boxes[0].value === second, visible(boxes.map((b) => b.value)));
+        check(said().includes('t = 47'), `said: ${said()}`);
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

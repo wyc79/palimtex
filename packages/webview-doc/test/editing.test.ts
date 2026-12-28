@@ -1,21 +1,28 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type EditorState, TextSelection, type Transaction } from 'prosemirror-state';
+import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { describe, expect, it } from 'vitest';
+import type { Revision } from '@palimtex/core';
+import { applyOps, type SourceOp } from '@palimtex/core/browser';
 import {
   NativeEditingController,
+  SuggestedText,
   createNativeEditingPlugins,
+  palimtexSchema,
   percentInWords,
   projectLatexToDoc,
+  rewriteSuggestingTransaction,
   safeBackspace,
   safeDelete,
   safeEnterCommand,
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
+  wordsAsLatex,
 } from '@palimtex/webview-doc';
+import { drawnAnew, formatsAfter, selectionAfter, textOfPage } from '../src/redrawn.js';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
 
@@ -486,6 +493,19 @@ describe('KF-D137 v17: a percent sign typed or pasted among words is the sign', 
     expect(percentInWords(pasted)).toBe(written);
   });
 
+  it.each([
+    ['costs $5, up 5%', 'costs \\$5, up 5\\%'],
+    ['so $x$ at $5', 'so $x$ at \\$5'],
+    ['so $x$ is long, at \\$5', 'so $x$ is long, at \\$5'],
+  ])('KF-D172: “%s” in a field of words is “%s”', (typed, written) => {
+    expect(wordsAsLatex(typed)).toBe(written);
+  });
+
+  it('KF-D172: a dollar sign of the words it began as is left alone', () => {
+    expect(wordsAsLatex('for $5 each', 'for $5')).toBe('for $5 each');
+    expect(wordsAsLatex('$x$ at $5', '$x$')).toBe('$x$ at \\$5');
+  });
+
   it('a note already in the file stays one', () => {
     const controller = at('Boiling');
     controller.typeText(' 5%');
@@ -529,4 +549,146 @@ describe('KF-D137 v17: a percent sign typed or pasted among words is the sign', 
     };
     expect(words(state.doc)).toBe('Cups at <$5\\%$>.');
   });
+});
+
+describe('M7: \\underline{...} typed by hand ends underline after }', () => {
+  const TYPED = ' Hot \\underline{red cup} and on.';
+  const CASES: ReadonlyArray<readonly [string, string, string, string]> = [
+    [
+      'in a plain paragraph',
+      'It sang.\n',
+      'It sang.',
+      'It sang. Hot \\underline{red cup} and on.\n',
+    ],
+    [
+      'in a list item',
+      '\\begin{itemize}\n  \\item It sang.\n\\end{itemize}\n',
+      'It sang.',
+      '\\begin{itemize}\n  \\item It sang. Hot \\underline{red cup} and on.\n\\end{itemize}\n',
+    ],
+    [
+      'inside \\textbf{...}',
+      '\\textbf{It sang. more.}\n',
+      'It sang.',
+      '\\textbf{It sang. Hot \\underline{red cup} and on. more.}\n',
+    ],
+  ];
+
+  const findEndOf = (doc: EditorState['doc'], words: string): number => {
+    let at = -1;
+    doc.descendants((node, pos) => {
+      const idx = node.isText ? node.text!.indexOf(words) : -1;
+      if (at < 0 && idx >= 0) at = pos + idx + words.length;
+    });
+    if (at < 0) throw new Error(`not found: ${words}`);
+    return at;
+  };
+
+  const typeKeysWithPlugins = (
+    initial: EditorState,
+    text: string,
+    mode: 'editing' | 'suggesting',
+    onStep?: (state: EditorState, key: string) => EditorState,
+  ): EditorState => {
+    let state = initial;
+    const dispatch = (tr: Transaction) => {
+      const effective =
+        mode === 'suggesting' && tr.docChanged ? rewriteSuggestingTransaction(state, tr) : tr;
+      state = state.apply(effective);
+    };
+    const view = {
+      get state() {
+        return state;
+      },
+      dispatch,
+      composing: false,
+    } as unknown as EditorView;
+    for (const key of text) {
+      const { from, to } = state.selection;
+      const taken = state.plugins.some((plugin) =>
+        plugin.props.handleTextInput?.call(plugin, view, from, to, key, () => state.tr),
+      );
+      if (!taken) dispatch(state.tr.insertText(key));
+      if (onStep) state = onStep(state, key);
+    }
+    return state;
+  };
+
+  it.each(CASES)('in Editing (fast & redrawn after }): %s', (_where, source, anchor, expected) => {
+    for (const redrawEveryKey of [false, true]) {
+      let proj = projectLatexToDoc(source);
+      const makeState = (doc: EditorState['doc']) =>
+        EditorState.create({
+          schema: palimtexSchema,
+          doc,
+          plugins: createNativeEditingPlugins({ getMode: () => 'editing' }),
+        });
+      let state = makeState(proj.doc);
+      const at = findEndOf(state.doc, anchor);
+      state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, at)));
+
+      state = typeKeysWithPlugins(state, TYPED, 'editing', (cur) => {
+        if (!redrawEveryKey) return cur;
+        const pageText = textOfPage(proj, cur.doc);
+        const next = drawnAnew({ proj, doc: cur.doc, cursor: cur.selection.head }, pageText);
+        const sel = selectionAfter(cur, next.proj.doc, next.cursor);
+        proj = next.proj;
+        let rebuilt = makeState(proj.doc);
+        if (sel) rebuilt = rebuilt.apply(rebuilt.tr.setSelection(sel));
+        const fmts = formatsAfter(cur, rebuilt);
+        if (fmts) rebuilt = rebuilt.apply(rebuilt.tr.setStoredMarks(fmts));
+        return rebuilt;
+      });
+
+      expect(textOfPage(proj, state.doc)).toBe(expected);
+    }
+  });
+
+  it.each(CASES)(
+    'in Editing via NativeEditingController: %s',
+    (_where, source, anchor, expected) => {
+      const ctrl = new NativeEditingController({ relPath: 'main.tex', source });
+      const at = findEndOf(ctrl.getState().doc, anchor);
+      ctrl.dispatch(ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, at)));
+      ctrl.typeText(' Hot \\underline{red cup}');
+      ctrl.typeText(' and on.');
+      expect(ctrl.getSource()).toBe(expected);
+    },
+  );
+
+  it.each(CASES)(
+    'in Suggesting (key-by-key, stored & accepted): %s',
+    (_where, source, anchor, expected) => {
+      const shown = new SuggestedText();
+      shown.me = { kind: 'human', name: 'ana' };
+      const revisions: Revision[] = [];
+      const host = {
+        relPath: 'kettle.tex',
+        source,
+        revisions,
+        isOwn: () => true,
+      };
+      const initialDoc = shown.read(host)!;
+      let state = EditorState.create({
+        schema: palimtexSchema,
+        doc: initialDoc,
+        plugins: createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+      });
+      const at = findEndOf(state.doc, anchor);
+      state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, at)));
+
+      let clock = 1000;
+      state = typeKeysWithPlugins(state, TYPED, 'suggesting', (cur) => {
+        clock += 1000;
+        shown.edited(cur.doc, { typing: true, at: clock });
+        return cur;
+      });
+
+      const actions = shown.plan(state.doc);
+      const ops = actions.flatMap((a) =>
+        a.action === 'reject' ? [] : a.revisions.flatMap((r) => (r.sourceOps ?? []) as SourceOp[]),
+      );
+      expect(applyOps(source, ops)).toBe(expected);
+    },
+  );
 });

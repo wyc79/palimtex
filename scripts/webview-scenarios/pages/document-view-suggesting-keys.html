@@ -1,0 +1,168 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        acceptAll,
+        caretIn,
+        drawn,
+        editor,
+        enter,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        type,
+        visible,
+        whose,
+      } from './suggesting-host.js';
+
+      // In Suggesting: what a key pressed beside a formula, a card, a command or a heading stores
+      // (KF D168 to D171). Real keys. Invented content only.
+      await wait(300);
+      let docs = 0;
+      const load = async (text) => {
+        docs += 1;
+        await loadDoc(`keys-${docs}.tex`, text);
+        return `keys-${docs}.tex`;
+      };
+      /** What is suggested is stored, and accepted the file says `expected`. */
+      const isAccepted = async (relPath, expected, when) => {
+        await settleHost();
+        const text = await acceptAll(relPath);
+        check(text === expected, `${when}: accepted, the file has ${visible(text)}`);
+      };
+      /** What the banner over the text says; nothing while it is not shown. */
+      const notice = () => {
+        const banner = document.querySelector('.palimtex-banner-conflict');
+        return banner.offsetParent ? banner.querySelector('span').textContent : '';
+      };
+      const chosen = () => editor().querySelectorAll('.ProseMirror-selectednode').length;
+      const listOf = (...items) =>
+        `\\begin{itemize}\n${items.map((item) => `  \\item ${item}\n`).join('')}\\end{itemize}\n`;
+
+      scenario(
+        'KF-D168: Backspace after a formula in a list, then Enter: the formula stays, and what is typed next is before it',
+        async () => {
+          for (const isSlow of [false, true]) {
+            const relPath = await load(listOf('One pot $t = 4$ sang.'));
+            const before = drawn();
+            await caretIn(' sang', 0);
+            await pressKey('Backspace');
+            check(chosen() === 1, 'the formula is not chosen');
+            if (isSlow) await settleHost();
+            await enter();
+            if (isSlow) await settleHost();
+            await type('Now ');
+            await settleHost();
+            for (let i = 0; i < 2; i++) await press('z');
+            check(drawn() === before, `after ⌘Z: ${visible(drawn())}`);
+            for (let i = 0; i < 2; i++) await press('y');
+            await isAccepted(relPath, listOf('One pot ', 'Now $t = 4$ sang.'), 'Enter');
+          }
+        },
+      );
+
+      const FIGURE =
+        '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
+      /** The card after “One pot.” chosen with an arrow key. */
+      const chooseCard = async () => {
+        await caretIn('One pot.', 'One pot.'.length);
+        await pressKey('ArrowDown');
+        await wait(60);
+        check(chosen() === 1, 'the card is not chosen');
+      };
+
+      scenario('KF-D168 v1: Enter on a chosen figure, and on the end of the paper', async () => {
+        for (const [text, now] of [
+          [`One pot.\n\n${FIGURE}\n`, `One pot.\n\n${FIGURE}\n\nNow\n`],
+          [
+            '\\begin{document}\nOne pot.\n\\end{document}\n',
+            '\\begin{document}\nOne pot.\n\nNow\n\\end{document}\n',
+          ],
+        ]) {
+          const relPath = await load(text);
+          await chooseCard();
+          await enter();
+          await type('Now');
+          await settleHost();
+          await isAccepted(relPath, now, visible(whose(relPath)));
+        }
+      });
+
+      scenario(
+        'KF-D169 v2: a figure taken out in Suggesting, and words typed at once: all of them are stored, apart from it',
+        async () => {
+          for (const key of ['Backspace', 'Delete']) {
+            const relPath = await load(`One pot.\n\n${FIGURE}\n\nTwo cups.\n`);
+            const before = drawn();
+            await chooseCard();
+            await pressKey(key);
+            check(!drawn().includes('A kettle.'), `the page has ${visible(drawn())}`);
+            await type('Now ');
+            await settleHost();
+            check(notice() === '', notice());
+            for (let i = 0; i < 2; i++) await press('z');
+            check(drawn() === before, `after ⌘Z: ${visible(drawn())}`);
+            for (let i = 0; i < 2; i++) await press('y');
+            await isAccepted(relPath, 'One pot.\n\n\nNow Two cups.\n', key);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D170 v3: a letter after \\LaTeX and ⌘B up to the middle of a line break, in Suggesting',
+        async () => {
+          const text = 'We use \\LaTeX to write it.\n\nOne line\\\\ and two.\n';
+          const relPath = await load(text);
+          await caretIn(' to write', 0);
+          await type('xy');
+          await settleHost();
+          await select('line\\');
+          await press('b');
+          await settleHost();
+          const now = text.replace('X to', 'X{}xy to').replace('line', '\\textbf{line}');
+          await isAccepted(relPath, now, visible(whose(relPath)));
+        },
+      );
+
+      scenario(
+        'KF-D175 v4: no Backspace suggests taking out the end of the paper; ⌘A and Backspace suggest the words',
+        async () => {
+          const paper = (words) =>
+            `\\documentclass{article}\n\\begin{document}\n${words}\\end{document}\n`;
+          const words = 'Two cups.\n\nOne pot.\n';
+          const relPath = await load(paper(words));
+          await chooseCard();
+          for (const key of ['Backspace', 'Delete']) await pressKey(key);
+          await settleHost();
+          check(whose(relPath).length === 0, visible(whose(relPath)));
+          await press('a');
+          await pressKey('Backspace');
+          await type('New.');
+          await settleHost();
+          await settleHost();
+          const text = (await acceptAll(relPath)).replace(/\n+/g, '\n');
+          check(text === paper('New.\n'), `accepted, the file has ${visible(text)}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,120 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        CARDS,
+        apart,
+        clipboard,
+        editor,
+        enter,
+        isFile,
+        open,
+        select,
+        settled,
+        visible,
+      } from './editing-host.js';
+
+      // Words copied or cut from a figure's caption, and pasted (KF D169). Real keys and the
+      // browser's own copy and paste. Invented content only.
+      await wait(300);
+      const PAPER = `${apart(CARDS['a figure'])}\nQuiet tail line.\n`;
+      const file = (last, paper = PAPER) => paper.replace('Quiet tail line.', () => last);
+      /** From the start of some words to the end of others, in another block too. */
+      const span = async (from, to) => {
+        const placeOf = (words) => {
+          const walker = document.createTreeWalker(editor(), NodeFilter.SHOW_TEXT);
+          for (let node; (node = walker.nextNode());)
+            if (node.data.includes(words)) return [node, node.data.indexOf(words)];
+          throw new Error(`not in the text: ${words}`);
+        };
+        editor().focus();
+        const [[start, at], [end, last]] = [placeOf(from), placeOf(to)];
+        getSelection().setBaseAndExtent(start, at, end, last + to.length);
+        await wait(80);
+      };
+      const taken = async (kind, from, to) => {
+        await span(from, to);
+        const data = clipboard(kind);
+        await settled();
+        return data;
+      };
+      /** What was copied, pasted as the browser does it. */
+      const paste = async (data) => {
+        const paste = { clipboardData: data, bubbles: true, cancelable: true };
+        editor().dispatchEvent(new ClipboardEvent('paste', paste));
+        await settled();
+      };
+
+      scenario(
+        'KF-D169 v3: a caption copied and pasted on a new line, over a paragraph, and among words',
+        async () => {
+          for (const [name, go, last] of [
+            [
+              'on a new line',
+              async () => {
+                await select('tail line.', { after: true });
+                await enter();
+              },
+              'Quiet tail line.\n\nA kettle.',
+            ],
+            ['over a paragraph', () => select('Quiet tail line.'), 'A kettle.'],
+            ['among words', () => select('Quiet', { after: true }), 'QuietA kettle. tail line.'],
+          ])
+            for (const isElsewhere of [false, true]) {
+              await open(PAPER);
+              const data = await taken('copy', 'A kettle.', 'A kettle.');
+              const paper = isElsewhere ? 'Another paper.\n\nQuiet tail line.\n' : PAPER;
+              if (isElsewhere) await open(paper);
+              await go();
+              await paste(data);
+              await isFile(file(last, paper), `${name}${isElsewhere ? ' of another paper' : ''}`);
+            }
+        },
+      );
+
+      scenario('KF-D169 v4: a caption cut, and pasted on a new line', async () => {
+        await open(PAPER);
+        const data = await taken('cut', 'A kettle.', 'A kettle.');
+        const cut = PAPER.replace('{A kettle.}', '{}');
+        await isFile(cut, 'cut');
+        await select('tail line.', { after: true });
+        await enter();
+        await paste(data);
+        await isFile(file('Quiet tail line.\n\nA kettle.', cut), 'pasted');
+      });
+
+      scenario(
+        'KF-D169 v5: from a paragraph over a figure into its caption, pasted among words: none of the paper’s go',
+        async () => {
+          await open(PAPER);
+          const data = await taken('copy', 'pot.', 'A kettle.');
+          await select('Quiet tail', { after: true });
+          await paste(data);
+          await settled();
+          const { textContent: page } = editor();
+          check(page.includes('A kettle. line.'), `the page has ${visible(page)}`);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

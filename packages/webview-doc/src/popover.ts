@@ -9,12 +9,13 @@ import type {
   SourceOpKind,
 } from '@palimtex/core';
 import { isChangingRevision, makeOp } from '@palimtex/core/browser';
-import type { Mark, Node as PMNode } from 'prosemirror-model';
+import { Mark, type Node as PMNode } from 'prosemirror-model';
 import {
   type InlineRun,
   type LiveBlock,
   type ProjectedBlockEntry,
   type ProjectionResult,
+  afterCommand,
   blockRuns,
   liveBlocks,
   serIdxToOrigOffset,
@@ -81,6 +82,12 @@ function openTagForMark(mark: Mark): string {
   return `\\${cmd}{`;
 }
 
+/** What is written between two that stand beside each other in the same formats. */
+function apartFrom(last: PMNode | undefined, next: PMNode): string {
+  const isSame = last && Mark.sameSet(formatMarksOf(last.marks), formatMarksOf(next.marks));
+  return isSame && next.isText ? afterCommand(last, next.text!) : '';
+}
+
 /**
  * Resolve a `(from, to)` ProseMirror offset pair inside an inline-container node
  * (`paragraph` or `heading`) into serialized LaTeX string indices.
@@ -97,6 +104,7 @@ function resolveInlinePairToSerializedIndices(
   let serLen = prefixLen;
   let pmOffset = 0;
   const openMarks: Mark[] = [];
+  let last: PMNode | undefined;
   let outFrom: number | null = null;
   let outTo: number | null = null;
   let marksDepthAtFrom = 0;
@@ -162,6 +170,9 @@ function resolveInlinePairToSerializedIndices(
       openMarks.push(m);
       serLen += openTagForMark(m).length;
     }
+
+    serLen += apartFrom(last, child).length;
+    last = child;
 
     if (outFrom === null && clampedFrom === childStart && child.isText) {
       outFrom = serLen;
@@ -365,6 +376,7 @@ function resolveSerializedIndexToInlinePmOffset(
   let serLen = prefixLen;
   let pmOffset = 0;
   const openMarks: Mark[] = [];
+  let last: PMNode | undefined;
 
   let resolved: number | null = null;
   container.forEach((child) => {
@@ -397,6 +409,8 @@ function resolveSerializedIndexToInlinePmOffset(
       openMarks.push(m);
       serLen += openTagForMark(m).length;
     }
+    serLen += apartFrom(last, child).length;
+    last = child;
     if (targetSerIdx <= serLen) {
       resolved = pmOffset;
       return;

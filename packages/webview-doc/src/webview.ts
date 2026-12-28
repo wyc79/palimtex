@@ -88,12 +88,13 @@ import {
   editAfterCard,
   isCardChosen,
   isEndChosen,
-  percentInWords,
+  paragraphAfterCard,
   percentSigns,
   roomForWord,
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
+  wordsAsLatex,
 } from './editing.js';
 import { copiedText, createClipboardPlugin, hasSuggestion } from './copied-text.js';
 import { makeUpdateFigureOp } from './figures.js';
@@ -141,6 +142,8 @@ import {
   changesMade,
   drawnAnew,
   endOfChanges,
+  formatsAfter,
+  formatsChosen,
   hadLoneDollar,
   othersText,
   selectionAfter,
@@ -267,7 +270,8 @@ interface RawBlockExtras {
   canEdit: () => boolean;
   getEditFlushMs: () => number;
   onHidePopover: () => void;
-  onEditRawBlock: (from: number, to: number, newRaw: string) => void;
+  /** `was`: the block's LaTeX that `newRaw` was typed over. */
+  onEditRawBlock: (from: number, to: number, newRaw: string, was: string) => void;
   /** Whether a block of the new text goes on in this one's drawing: a person is typing in it. */
   goesOnHere: (next: PMNode) => boolean;
   /** What sends the LaTeX typed in an equation's box, for as long as the box is there. */
@@ -576,7 +580,7 @@ function createRawBlockNodeView(
         const nextVal = ta.value;
         if (nextVal !== lastFlushed) {
           lastFlushed = nextVal;
-          extras.onEditRawBlock(sourceFrom, sourceFrom + rawLatex.length, nextVal);
+          extras.onEditRawBlock(sourceFrom, sourceFrom + rawLatex.length, nextVal, rawLatex);
         }
       };
       flushMathRaw = doFlush;
@@ -660,6 +664,8 @@ function createRawBlockNodeView(
         if (mathTimer) clearTimeout(mathTimer);
         extras.unsentLatex.delete(doFlush);
         extras.shownAsSuggested.delete(showSuggested);
+        // Taken off the page while it was typed in: what waited is not dropped without a word.
+        queueMicrotask(doFlush);
       };
 
       mathRawEditor = ta;
@@ -1451,17 +1457,25 @@ export function mountDocumentWebview(container: HTMLElement): void {
     commentLabel = on ? 'Save To-do' : 'Save Comment';
     if (!savingComment) popCommentBtn.textContent = commentLabel;
   });
+  /** What a box was sent as: a comment to be saved, or a question to the agent. */
+  interface SentBox {
+    requestId: string;
+    isAsk?: boolean;
+  }
   /**
-   * The save the host has not answered yet: the box says Saving… and further Save clicks do
-   * nothing until the host answers (a repeated click made a second comment, KF D8).
+   * The save the host has not answered yet, or the question whose picture is still on its way: the
+   * box says Saving… or Asking…, takes nothing more, and further clicks do nothing until then (a
+   * repeated click made a second comment, KF D8, and asked twice, D174).
    */
-  let savingComment: { requestId: string } | null = null;
-  const setCommentSaving = (saving: { requestId: string } | null) => {
+  let savingComment: SentBox | null = null;
+  const setCommentSaving = (saving: SentBox | null) => {
     savingComment = saving;
     popCommentBtn.disabled = saving !== null;
+    popAskBtn.disabled = saving !== null;
     popCommentBox.readOnly = saving !== null;
     popPictures.lock(saving !== null);
-    popCommentBtn.textContent = saving ? 'Saving…' : commentLabel;
+    popCommentBtn.textContent = saving && !saving.isAsk ? 'Saving…' : commentLabel;
+    popAskBtn.textContent = saving?.isAsk ? 'Asking…' : 'Ask';
     popover.classList.toggle('palimtex-saving', saving !== null);
   };
   // What else the comment can be or have, over the row of what is done with it.
@@ -1588,7 +1602,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
    * Saves this view sent and has not heard back about. Their drafts carry the save's request ID
    * (`saving`): the host forgets them once it records the comment, even if this view closes first.
    */
-  const sentDocSaves = new Set<string>();
+  const sentDocSaves = new Map<string, SentBox>();
   const docDiscardPrompt = createDiscardPrompt();
   popBtnRow.after(docDiscardPrompt.element);
   keepEditHistoryInTextFields(popover);
@@ -1609,9 +1623,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
    * The pictures of the box as it is now, or of its draft once it is closed or on other words: a
    * picture still on its way then lands where it was added.
    */
-  const picturesHere = (): PicturePlace | undefined => {
-    if (!currentSelection) return undefined;
-    const at = { anchor: selectionAnchor(currentSelection) };
+  const picturesHere = (
+    at = currentSelection && { anchor: selectionAnchor(currentSelection) },
+  ): PicturePlace | undefined => {
+    if (!at) return undefined;
     const isOpen = () =>
       docBoxShown() &&
       currentSelection !== null &&
@@ -1664,7 +1679,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (!currentSelection || !docBoxShown()) return;
     const anchor = selectionAnchor(currentSelection);
     const todo = popTodo.value();
-    const others = docBoxAnchor ? dropDraft(docDrafts, docBoxAnchor, sameSourceAnchor) : docDrafts;
+    // Its draft of before, when that was on other words; one here keeps the mark of its save.
+    const isElsewhere = docBoxAnchor && !sameSourceAnchor(docBoxAnchor, anchor);
+    const others = isElsewhere ? dropDraft(docDrafts, docBoxAnchor!, sameSourceAnchor) : docDrafts;
     docDrafts = putDraft(
       others,
       {
@@ -1691,6 +1708,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     docBoxAnchor = draft?.anchor ?? null;
     setDocBox(draft?.body ?? '', draft?.pictures);
     popTodo.set(Boolean(draft?.todo), draft?.todo?.type);
+    // On its way already: the box says so, as it did when it was sent.
+    const sent = draft?.saving === undefined ? undefined : sentDocSaves.get(draft.saving);
+    if (sent) setCommentSaving(sent);
     docDrafts = markOpenDraft(docDrafts, docBoxAnchor, sameSourceAnchor);
     storeDocDrafts();
   }
@@ -1906,6 +1926,23 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
+  /**
+   * The command half typed in the menu ends, and is in the text as it was typed: nothing of it is
+   * lost, whatever the person does next (KF D167). Over words selected only `isTypedOn` puts it in
+   * their place. Whether anything was put in.
+   */
+  const endCommand = (isTypedOn = false): boolean => {
+    const { stage, anchor, query } = cmdController.getState();
+    if (stage !== 'composing' || !anchor) return false;
+    cancelCommandComposition();
+    const isOverWords = !view.state.selection.empty && !isCardChosen(view.state);
+    if (!isTypedOn && (query === '' || isOverWords)) return false;
+    const room = paragraphAfterCard(view.state);
+    if (room) view.dispatch(room);
+    view.dispatch(view.state.tr.insertText(`\\${query}`).scrollIntoView());
+    return true;
+  };
+
   // Editing mode (KF D133). `currentSource` is the text the page was drawn from; `sentText` the
   // same with the person's edits since, all sent to the host and not all back from it yet.
   let editHistory = new EditHistory();
@@ -1976,6 +2013,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
     currentBaseSha256 = sha256Pure(currentSource);
     rebuildEditorView(isInField ? undefined : endOfChanges(changes), changes);
     if (!isInField) view.dispatch(view.state.tr.scrollIntoView());
+  };
+
+  /**
+   * Words typed just now have a place only in the text as it was sent: the page is of that one
+   * before a comment (KF D135) or a command (KF D167) is to be at them. Whether it was drawn anew.
+   */
+  const drawTyped = (): boolean => {
+    const isAllSent = currentMode === 'editing' && composedIn === null;
+    if (!isAllSent || sentText === null || sentText === currentSource) return false;
+    drawSentText([], true);
+    return true;
   };
 
   /**
@@ -2180,22 +2228,18 @@ export function mountDocumentWebview(container: HTMLElement): void {
       label: 'Label key (e.g. sec:intro, eq:loss)...',
       section: 'Heading title...',
     };
+    const chosen = anchor.hasSelection ? anchor.quote : '';
     parameterPicker.open(
       {
         kind: 'text',
         command: cmd.cmdKey,
         title: `Insert ${cmd.latexName}`,
         placeholder: placeholderMap[cmd.paramKind ?? 'footnote'] ?? 'Parameter value...',
-        initialValue:
-          typeof preservedParams?.value === 'string'
-            ? preservedParams.value
-            : anchor.quote && anchor.hasSelection
-              ? anchor.quote
-              : '',
+        initialValue: typeof preservedParams?.value === 'string' ? preservedParams.value : chosen,
         canGoBack: true,
         // A footnote's or a heading's words; a label is no words.
         formatLatex: (val) =>
-          `${cmd.latexName}{${cmd.paramKind === 'label' ? val.trim() : percentInWords(val.trim())}}`,
+          `${cmd.latexName}{${cmd.paramKind === 'label' ? val.trim() : wordsAsLatex(val.trim(), chosen)}}`,
         onConfirm: ({ latex }) => commitParamOutput(latex, `Insert ${cmd.latexName}`),
         onBack: (draft) => handleGoBack(draft),
         onCancel: cancelCommandComposition,
@@ -2400,11 +2444,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
     renderRichLatexSnippet(el, expandPreviewMacros(text));
   };
 
-  const showErrorBanner = (err: unknown) => {
-    const msgText = errorMessage(err);
-    conflictBannerMsg.textContent = `PalimTeX Webview Error: ${msgText}`;
+  /** Told over the text, until it is dismissed. */
+  const say = (words: string) => {
+    conflictBannerMsg.textContent = words;
     conflictBanner.style.display = 'flex';
   };
+  const showErrorBanner = (err: unknown) => say(`PalimTeX Webview Error: ${errorMessage(err)}`);
 
   const wireDictateButton = (btn: HTMLButtonElement, targetBox: HTMLTextAreaElement) => {
     btn.addEventListener('click', (e) => {
@@ -2655,12 +2700,56 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
-  window.addEventListener('mousedown', (ev) => {
-    const t = ev.target as HTMLElement | null;
-    if (cmdController.getState().stage === 'composing' && !t?.closest('.palimtex-cmd-menu')) {
-      cancelCommandComposition();
-    }
-  });
+  // Before the press moves the cursor: the command goes where it was typed.
+  window.addEventListener(
+    'mousedown',
+    (ev) => {
+      const t = ev.target as HTMLElement | null;
+      if (!t?.closest('.palimtex-cmd-menu')) endCommand();
+    },
+    true,
+  );
+
+  /** The menu of commands for a backslash typed at a place, or over what is selected. */
+  const startCommand = (at: { from: number; to: number }) => {
+    hidePopover();
+    parameterPicker.close();
+    const { from, to } = drawTyped() ? view.state.selection : at;
+    const snap = buildCompositionSnapshot(
+      view,
+      from,
+      to,
+      currentProj,
+      currentSource,
+      currentRelPath,
+      currentBaseSha256,
+    );
+    cmdController.updateContext({
+      mode: currentMode,
+      packages: currentLatexIndex.packages,
+      allowBlockCommands: true,
+    });
+    cmdTarget = { kind: 'main' };
+    cmdController.start(snap);
+    setCommandCompositionPreedit(view, { active: true, pmFrom: from, query: '' });
+    const { left, right, top, bottom } = view.coordsAtPos(from);
+    renderCommandMenu({ left, right, top, bottom }, cmdTarget);
+    vscode?.postMessage({ type: 'latex.requestIndex' });
+  };
+
+  /**
+   * The command half typed in the menu, taken out of it while others' change is drawn: what is
+   * given puts it back where the cursor is then, and the person types on (KF D167).
+   */
+  const pauseCommand = (): (() => void) | undefined => {
+    const { stage, query } = cmdController.getState();
+    if (stage !== 'composing') return undefined;
+    cancelCommandComposition();
+    return () => {
+      startCommand(view.state.selection);
+      handleCommandKeyEvent('type', query);
+    };
+  };
 
   const createPlugins = () => [
     new Plugin({
@@ -2684,34 +2773,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
       isActive: () => cmdTarget?.kind === 'main' && cmdController.getState().stage === 'composing',
-      onTrigger: ({ view: triggerView, from, to }) => {
-        hidePopover();
-        parameterPicker.close();
-        const snap = buildCompositionSnapshot(
-          triggerView,
-          from,
-          to,
-          currentProj,
-          currentSource,
-          currentRelPath,
-          currentBaseSha256,
-        );
-        cmdController.updateContext({
-          mode: currentMode,
-          packages: currentLatexIndex.packages,
-          allowBlockCommands: true,
-        });
-        cmdTarget = { kind: 'main' };
-        cmdController.start(snap);
-        setCommandCompositionPreedit(triggerView, { active: true, pmFrom: from, query: '' });
-        const coords = triggerView.coordsAtPos(from);
-        renderCommandMenu(
-          { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
-          cmdTarget,
-        );
-        vscode?.postMessage({ type: 'latex.requestIndex' });
-      },
+      onTrigger: startCommand,
+      isKnown: () => cmdController.getState().candidates.length > 0,
       onKeyCommand: handleCommandKeyEvent,
+      onEnd: endCommand,
     }),
     // Undo and redo are always this view's: with nothing to take back the key goes no further.
     keymap(historyKeys),
@@ -2887,8 +2952,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
     };
   };
 
-  /** Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words. */
-  const showDoc = (doc: PMNode, cursor?: number) => {
+  /**
+   * Show `doc` in place of the text shown: the cursor (or `cursor`) stays with its words, and with
+   * the formats of what is typed next, but where it `isMoved`.
+   */
+  const showDoc = (doc: PMNode, cursor?: number, isMoved = cursor !== undefined) => {
     const prevScrollTop = editorPane.scrollTop;
     const readOn = keepReading(doc);
     const hadFocus = view.hasFocus();
@@ -2901,8 +2969,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
       goesOnAs = doc.child(next);
     }
     const plain = EditorState.create({ schema: palimtexSchema, doc, plugins: createPlugins() });
-    view.updateState(selection ? plain.apply(plain.tr.setSelection(selection)) : plain);
+    const now = selection ? plain.apply(plain.tr.setSelection(selection)) : plain;
+    const formats = isMoved ? undefined : formatsAfter(view.state, now);
+    view.updateState(formats ? now.apply(now.tr.setStoredMarks(formats)) : now);
     goesOnAs = undefined;
+    const { stage, anchor, query } = cmdController.getState();
+    if (stage === 'composing' && anchor)
+      setCommandCompositionPreedit(view, { active: true, pmFrom: anchor.pmFrom, query });
     refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
     readOn();
@@ -2940,7 +3013,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     editedHere = currentMode === 'editing' ? currentRelPath : null;
     if (offset !== undefined)
       cursor ??= resolveSourceRangeToPmRange(currentProj, offset, offset, doc)?.from;
-    showDoc(doc, cursor);
+    showDoc(doc, cursor, offset !== undefined);
   };
 
   const suggested = new SuggestedText();
@@ -2983,7 +3056,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       if (doc) showDoc(doc);
       const marked = suggested.marked();
       const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, marked);
-      if (patch) view.updateState(view.state.apply(patch));
+      if (patch)
+        view.updateState(view.state.apply(patch.setStoredMarks(formatsChosen(view.state))));
     });
   };
 
@@ -3081,9 +3155,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const isSuggesting = currentMode === 'suggesting';
     // In Editing it is in the file as `$` already, as it was typed.
     let change: TextChange | undefined;
-    const isTyped = (at: number) => {
+    const isTyped = (at: number, { marks }: PMNode) => {
       const text = sentText ?? currentSource;
-      const { doc } = view.state.tr.replaceWith(at, at + 1, palimtexSchema.text('\\$'));
+      const { doc } = view.state.tr.replaceWith(at, at + 1, palimtexSchema.text('\\$', marks));
       const [sign] = textChanges(text, textOfPage(currentProj, doc));
       if (!sign || hadLoneDollar(textOfOthers, text, sign.from)) return false;
       change = { from: sign.from, removed: '$', inserted: '\\$' };
@@ -3124,6 +3198,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     modeToCome = null;
     modeSelect.value = mode;
     if (mode === currentMode) return;
+    endCommand();
     flushSuggestingNow();
     if (currentMode !== 'suggesting' || !vscode) {
       setMode(mode);
@@ -3422,12 +3497,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       if (!keepsTypedBox()) hidePopover();
       return;
     }
-    // Words typed just now have a place only in the text as it was sent (KF D135).
-    const isAllSent = currentMode === 'editing' && composedIn === null;
-    if (isAllSent && sentText !== null && sentText !== currentSource) {
-      drawSentText([], true);
-      sel = editorView.state.selection;
-    }
+    drawTyped();
+    sel = editorView.state.selection;
     const resolved = resolveSelectionToSourceRange(
       currentProj,
       currentSource,
@@ -3588,8 +3659,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
             canEdit: () => currentMode !== 'reviewing',
             getEditFlushMs: () => (currentMode === 'editing' ? 600 : 1200),
             onHidePopover: hidePopover,
-            onEditRawBlock: (from, to, newRaw) => {
+            onEditRawBlock: (from, to, newRaw, was) => {
               if (!currentRelPath) return;
+              // Other words are there now: it is no change of those (KF D173).
+              if (currentSource.slice(from, to) !== was) {
+                const done = currentMode === 'editing' ? 'written' : 'suggested';
+                say(
+                  `The equation was changed or taken out of the paper while you typed in its box, so what you typed was not ${done}. You had written: ${newRaw}`,
+                );
+                return;
+              }
               flushSuggestingNow();
               try {
                 const kind = newRaw === '' ? 'delete' : from === to ? 'insert' : 'replace';
@@ -3625,10 +3704,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
     },
     handleDOMEvents: {
       blur: () => {
-        writeDollarSigns(true);
+        // In the field of a command picked in the text, the person is still in their sentence.
+        if (cmdController.getState().stage !== 'parameterizing') writeDollarSigns(true);
         return false;
       },
       compositionstart: () => {
+        endCommand(true);
         composedIn ??= view.state;
         ime.start();
         const isAfterCard = isCardChosen(view.state);
@@ -3755,53 +3836,98 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   // Popover actions
+  /**
+   * The box goes out as it is now, once its pictures are with the host: until then it says so, and
+   * the person can have another box open (KF D174). Its draft is marked with `sent` before it goes
+   * (KF D21). `send` says whether it went; it is given where the words are by then.
+   */
+  const sendDocBox = (
+    sent: SentBox,
+    send: (anchor: SourceDraftAnchor, pictures: readonly CommentPicture[]) => boolean,
+  ) => {
+    const { requestId } = sent;
+    const [body, todo] = [popCommentBox.value, popTodo.value()];
+    const at = { anchor: selectionAnchor(currentSelection!) };
+    const place = picturesHere(at)!;
+    const mark = () => {
+      const isMarked = docDrafts.some(({ saving }) => saving === requestId);
+      const now = { body, ...(todo ? { todo } : {}), pictures: place.get() };
+      if (isMarked) return;
+      docDrafts = markSaving(docDrafts, at.anchor, sameSourceAnchor, requestId, now);
+      storeDocDrafts();
+    };
+    const letGo = () => {
+      settleDocDraftSave(requestId, false);
+      if (savingComment?.requestId === requestId) setCommentSaving(null);
+    };
+    keepDocBoxDraft();
+    sentDocSaves.set(requestId, sent);
+    mark();
+    setCommentSaving(sent);
+    awaited.add(at);
+    popPictures.whenReady(
+      () => {
+        awaited.delete(at);
+        mark();
+        if (!send(at.anchor, place.get())) letGo();
+      },
+      () => {
+        awaited.delete(at);
+        letGo();
+      },
+    );
+  };
+  const newRequest = (kind: string) =>
+    `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
   const saveDocBox = () => {
     if (!currentSelection || savingComment) return;
+    const selection = currentSelection;
     const body = popCommentBox.value.trim();
     const todo = popTodo.value();
-    if (popTodo.missingWords() || (!hasDocBoxContent() && !todo?.type)) return;
-    const action = buildCommentAction(currentSelection, body, todo, boxPictures);
-    // The box stays, saying Saving…, until the host answers (`comment.saved`).
-    const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    keepDocBoxDraft();
-    // The draft goes to the host marked with the save before the save itself (KF D21).
-    docDrafts = markSaving(
-      docDrafts,
-      selectionAnchor(currentSelection),
-      sameSourceAnchor,
-      requestId,
-    );
-    sentDocSaves.add(requestId);
-    storeDocDrafts();
-    setCommentSaving({ requestId });
-    vscode?.postMessage({
-      ...action.message,
-      ...baseOf(currentSelection.relPath),
-      requestId,
+    const hasContent = hasDocBoxContent() || popPictures.isAdding || Boolean(todo?.type);
+    if (popTodo.missingWords() || !hasContent) return;
+    const requestId = newRequest('comment');
+    // It stays, saying Saving…, until the host answers (`comment.saved`).
+    sendDocBox({ requestId }, (anchor, pictures) => {
+      // The picture that was on its way was another box's.
+      if (!hasDraftContent({ body, pictures }) && !todo?.type) return false;
+      const action = buildCommentAction({ ...selection, ...anchor }, body, todo, pictures);
+      vscode?.postMessage({ ...action.message, ...baseOf(anchor.relPath), requestId });
+      return true;
     });
   };
-  popCommentBtn.addEventListener('click', () => popPictures.whenReady(saveDocBox));
+  popCommentBtn.addEventListener('click', saveDocBox);
 
   const askFromDocBox = () => {
     if (!currentSelection || savingComment) return;
+    const requestId = newRequest('ask');
+    const [words, isSuggested] = [currentWords, currentSuggested];
     const question = popCommentBox.value.trim();
-    vscode?.postMessage({
-      type: 'agent.ask',
-      relPath: currentSelection.relPath,
-      from: currentSelection.from,
-      ...baseOf(currentSelection.relPath),
-      quote: currentSelection.exactText,
-      words: currentWords,
-      ...(currentSuggested ? { suggested: true } : {}),
-      ...(question ? { question } : {}),
-      ...(boxPictures.length > 0 ? { pictures: boxPictures } : {}),
+    sendDocBox({ requestId, isAsk: true }, (anchor, pictures) => {
+      vscode?.postMessage({
+        type: 'agent.ask',
+        relPath: anchor.relPath,
+        from: anchor.from,
+        ...baseOf(anchor.relPath),
+        quote: anchor.exactText,
+        words,
+        ...(isSuggested ? { suggested: true } : {}),
+        ...(question ? { question } : {}),
+        ...(pictures.length > 0 ? { pictures } : {}),
+      });
+      const isHere = savingComment?.requestId === requestId;
+      // What was typed goes along into the message: it is no comment's draft any more.
+      settleDocDraftSave(requestId, true);
+      if (!isHere) return true;
+      setCommentSaving(null);
+      discardDocBox();
+      // Drawn again without its mark, the text would keep more than the words asked about selected.
+      window.getSelection()?.removeAllRanges();
+      return true;
     });
-    // What was typed goes along into the message: it is no comment's draft any more.
-    discardDocBox();
-    // Drawn again without its mark, the text would keep more than the words asked about selected.
-    window.getSelection()?.removeAllRanges();
   };
-  popAskBtn.addEventListener('click', () => popPictures.whenReady(askFromDocBox));
+  popAskBtn.addEventListener('click', askFromDocBox);
 
   /** Where the last right-click landed, for Add To-do at a spot with no selection. */
   let lastContextPoint: { left: number; top: number } | null = null;
@@ -3987,7 +4113,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       relPath: currentRelPath,
       insertOffset: range ? range.to : currentSource.length,
       existingRelPath: imagePath,
-      caption: percentInWords(figCaptionInput.value.trim()) || 'Figure caption',
+      caption: wordsAsLatex(figCaptionInput.value.trim()) || 'Figure caption',
       ...(figLabelInput.value.trim() ? { label: figLabelInput.value.trim() } : {}),
       width: figWidthInput.value.trim() || '\\linewidth',
       placement: figPlaceInput.value.trim() || 't',
@@ -4177,7 +4303,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
           textOfOthers = othersText(textOfOthers, sentText ?? currentSource, theirs);
         }
         sentText = null;
-        const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         const wordsBefore = currentSelection?.exactText;
         if (sameFile) setSource(msg.text);
         // The box stays as it is while its words do, wherever the person is by now: a look brings
@@ -4212,9 +4337,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
           currentLatexIndex = msg.latexIndex;
         }
         cmdController.updateContext({ mode: currentMode, packages: currentLatexIndex.packages });
-        if (externalTextChanged && cmdController.getState().stage === 'composing') {
-          cancelCommandComposition();
-        }
+        // The person's own words coming back leave a command half typed in its menu.
+        const goOnWithCommand = !sameFile || theirs.length > 0 ? pauseCommand() : undefined;
         if (msg.renderOutputDir) {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }
@@ -4243,6 +4367,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           makeEdit(typedAfter, true);
           drawSentText(typedAfter);
         }
+        if (sameFile && currentMode !== 'reviewing') goOnWithCommand?.();
         if (stillOn && stillOn.from < stillOn.to) {
           const place = `[${stillOn.from}:${stillOn.to}]`;
           popPreview.textContent = popPreview.textContent.replace(/\[\d+:\d+\]/, place);

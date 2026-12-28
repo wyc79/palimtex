@@ -1,0 +1,256 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        both,
+        holdAnswers,
+        host,
+        isFile,
+        load,
+        open,
+        others,
+        press,
+        select,
+        settled,
+        shownText,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A LaTeX command typed right after a word, whose answer comes while the menu of commands is
+      // open (KF D167), and what is typed and formatted right beside a command (KF D170). Real keys.
+      // Invented content only.
+      await wait(300);
+
+      const menu = () => document.querySelector('.palimtex-cmd-menu');
+      const isOpen = () => getComputedStyle(menu()).display !== 'none';
+      const typedCommand = () => document.querySelector('.palimtex-cmd-preedit')?.textContent;
+      /** The text field of the command picked, once it is there: what is typed goes in it. */
+      const inField = async (words) => {
+        const picker = document.querySelector('.palimtex-picker');
+        picker.querySelector('input').focus();
+        await type(words);
+        picker.querySelector('.primary').click();
+      };
+      /** Type a word and `command` right after it; the host answers after `at` keys of the command. */
+      const typeCommand = async (command, at) => {
+        await open();
+        await select('noon.', { after: true });
+        const answer = holdAnswers();
+        await type(' Hot');
+        for (const [i, key] of [...command].entries()) {
+          if (i === at) {
+            answer();
+            await settled();
+          }
+          await pressKey(key);
+          await wait(20);
+          const typed = command.slice(0, i + 1);
+          check(isOpen(), `the menu closed after ${typed}`);
+          check(typedCommand() === typed, `after ${typed} the page shows ${typedCommand()}`);
+        }
+        if (at >= command.length) {
+          answer();
+          await settled();
+          check(isOpen(), 'the menu closed after the last key');
+          check(typedCommand() === command, `then the page shows ${typedCommand()}`);
+        }
+        await pressKey('Enter');
+        await wait(60);
+      };
+      const now = (more) => START.replace('noon.', `noon. Hot${more}`);
+
+      both(
+        'KF-D167: “Hot” and \\footnote right after it: the word’s answer closes no menu',
+        async () => {
+          for (const at of [1, 4, 9]) {
+            await typeCommand('\\footnote', at);
+            await inField('Twice.');
+            await isFile(now('\\footnote{Twice.}'), `answered after ${at} keys`);
+            await press('z');
+            await isFile(now(''), '⌘Z');
+          }
+        },
+      );
+
+      scenario('KF-D167 v1: other commands, and one with no field', async () => {
+        await typeCommand('\\label', 3);
+        await inField('par:one');
+        await isFile(now('\\label{par:one}'), '\\label');
+        await typeCommand('\\emph', 3);
+        await type(' red');
+        await isFile(now('\\emph{ red}'), '\\emph');
+      });
+
+      scenario(
+        'KF-D167 v2: the answer comes while the footnote is written, and it is where it was typed',
+        async () => {
+          await open();
+          await select('noon.', { after: true });
+          const answer = holdAnswers();
+          await type(' Hot\\footnote', 20);
+          await pressKey('Enter');
+          await wait(60);
+          answer();
+          await settled();
+          await inField('Twice.');
+          await isFile(now('\\footnote{Twice.}'), 'the footnote');
+          check(
+            getComputedStyle(document.querySelector('.palimtex-banner-conflict')).display ===
+              'none',
+            document.querySelector('.palimtex-banner-conflict').textContent,
+          );
+        },
+      );
+
+      scenario('KF-D167 v3: the paper is saved while a command is typed', async () => {
+        await open();
+        await select('noon.', { after: true });
+        await type('\\foot', 20);
+        load();
+        await wait(60);
+        check(isOpen(), 'the menu closed');
+        check(typedCommand() === '\\foot', `the page shows ${typedCommand()}`);
+        await type('note', 20);
+        await pressKey('Enter');
+        await wait(60);
+        await inField('Twice.');
+        await isFile(START.replace('noon.', 'noon.\\footnote{Twice.}'), 'the footnote');
+      });
+
+      scenario(
+        'KF-D167 v4: a co-author changes the text: the command stays in its menu, where it was typed',
+        async () => {
+          for (const [of, by] of [
+            ['timed', 'counted'],
+            ['slow', 'old and noisy'],
+          ])
+            for (const isPicked of [false, true]) {
+              await open();
+              await select('noon.', { after: true });
+              await type(' Hot\\foot', 20);
+              await settled();
+              await others((text) => text.replace(of, by));
+              check(isOpen(), `${by}: the menu closed`);
+              check(typedCommand() === '\\foot', `${by}: the page shows ${typedCommand()}`);
+              if (isPicked) {
+                await type('note', 20);
+                await pressKey('Enter');
+                await wait(60);
+                await inField('Twice.');
+                await isFile(now('\\footnote{Twice.}').replace(of, by), `${by}, picked`);
+              } else {
+                await type('note and on.', 20);
+                await isFile(now('\\footnote and on.').replace(of, by), `${by}, typed on`);
+              }
+            }
+        },
+      );
+
+      const LATEX = 'We use \\LaTeX to write it.\n\nOne line\\\\ and two.\n';
+      /** The cursor right before some words. */
+      const before = async (words) => {
+        await select(words);
+        getSelection().collapseToStart();
+        await wait(60);
+      };
+
+      both(
+        'KF-D170: a letter typed right after \\LaTeX, and more: the command stays what it is',
+        async () => {
+          await open(LATEX);
+          await before(' to write');
+          await type('x');
+          await isFile(LATEX.replace('X to', 'X{}x to'), 'a letter');
+          await type('y');
+          await isFile(LATEX.replace('X to', 'X{}xy to'), 'another');
+          check(blocks()[0] === 'We use LaTeXxy to write it.', `the page has ${visible(blocks())}`);
+          await press('z');
+          await isFile(LATEX, '⌘Z');
+          await press('y');
+          await isFile(LATEX.replace('X to', 'X{}xy to'), '⌘Y');
+        },
+      );
+
+      both(
+        'KF-D170 v1: ⌘B from the middle of a line break, or up to there: no brace is left open',
+        async () => {
+          for (const [words, written] of [
+            ['line\\', '\\textbf{line}\\\\ and'],
+            ['\\ and', 'line\\\\ \\textbf{and}'],
+          ]) {
+            await open(LATEX);
+            await select(words);
+            await press('b');
+            const bold = LATEX.replace('line\\\\ and', () => written);
+            await isFile(bold, `⌘B on ${visible(words)}`);
+            await press('z');
+            await isFile(LATEX, '⌘Z');
+          }
+        },
+      );
+
+      scenario('KF-D170 v2: a command written by hand is not cut by its own answers', async () => {
+        await open();
+        await select('noon.', { after: true });
+        // A backslash alone, from the menu.
+        await type(' \\\\', 20);
+        await pressKey('Enter');
+        await settled();
+        for (const letter of 'LaTeX') {
+          await type(letter);
+          await settled();
+        }
+        await type(' too.');
+        await isFile(START.replace('noon.', 'noon. \\LaTeX too.'), 'by hand');
+      });
+
+      const FORMATS = [
+        ['b', 'textbf'],
+        ['i', 'emph'],
+        ['u', 'underline'],
+      ];
+      both(
+        'KF-D170 v4: ⌘B, ⌘I and ⌘U with nothing selected, also right after a backslash and its space: what is typed next has the format',
+        async () => {
+          for (const [key, command] of FORMATS)
+            for (const [text, words] of [
+              ['We use \\LaTeX\\ and more.\n', 'and more'],
+              ['One line\\\\ and more.\n', 'and more'],
+              ['One line and more.\n', 'and more'],
+            ]) {
+              await open(text);
+              await before(words);
+              await press(key);
+              await type('red', 20);
+              const now = text.replace('and', () => `\\${command}{red}and`);
+              await isFile(now, `⌘${key.toUpperCase()} in ${visible(text)}`);
+            }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

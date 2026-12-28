@@ -1,0 +1,110 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        both,
+        clickBlock,
+        holdAnswers,
+        isFile,
+        load,
+        open,
+        others,
+        press,
+        select,
+        settled,
+        type,
+      } from './editing-host.js';
+
+      // A format switched on or off with nothing selected, and the text comes back before the next
+      // letter (KF D170). Real keys. Invented content only.
+      await wait(300);
+      const FORMATS = [
+        ['b', 'textbf'],
+        ['i', 'emph'],
+        ['u', 'underline'],
+      ];
+      const file = (words) => START.replace('noon.', () => `noon.${words}`);
+      const begin = async () => {
+        await open();
+        await select('noon.', { after: true });
+      };
+
+      both(
+        'KF-D170 v5: ⌘B, ⌘I or ⌘U right after a word, the word’s answer comes, and the next word has the format',
+        async () => {
+          for (const [key, command] of FORMATS) {
+            await begin();
+            const answer = holdAnswers();
+            await type(' Hot ', 60);
+            await press(key);
+            answer();
+            await settled();
+            await type('red', 60);
+            await press(key);
+            // Off again, the same.
+            await settled();
+            load();
+            await wait(60);
+            await type(' pot.', 60);
+            await isFile(file(` Hot \\${command}{red} pot.`), `⌘${key.toUpperCase()}`);
+          }
+        },
+      );
+
+      scenario('KF-D170 v6: at a save, and as a co-author’s text comes', async () => {
+        for (const send of [load, () => others((text) => text.replace('timed', 'counted'))]) {
+          await begin();
+          await press('b');
+          await send();
+          await wait(60);
+          await type('red', 60);
+          await settled();
+          const isOthers = send !== load;
+          const now = file('\\textbf{red}');
+          await isFile(
+            isOthers ? now.replace('timed', 'counted') : now,
+            isOthers ? 'others' : 'a save',
+          );
+        }
+      });
+
+      scenario('KF-D170 v7: in a new paragraph; and not once the cursor is elsewhere', async () => {
+        await begin();
+        await pressKey('Enter');
+        await press('b');
+        await settled();
+        await type('red', 60);
+        await isFile(file('\n\n\\textbf{red}'), 'a new paragraph');
+        await begin();
+        await press('b');
+        await clickBlock(1);
+        load();
+        await wait(60);
+        await type('x');
+        await isFile(START.replace('Every', 'xEvery'), 'elsewhere');
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

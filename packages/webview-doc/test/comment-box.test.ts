@@ -151,6 +151,14 @@ describe('comment box drafts (KF D21)', () => {
     );
   });
 
+  it('a draft that has more than was sent is not the one that was (KF-D174)', () => {
+    const drafts = [draft(at(10, 24), 'Too slow? And too hot.')];
+    const mark = (body: string) =>
+      markSaving(drafts, at(10, 24), sameSourceAnchor, 'comment-1', { body });
+    expect(settleSaving(mark('Too slow?'), 'comment-1', true)).toHaveLength(1);
+    expect(settleSaving(mark('Too slow? And too hot.'), 'comment-1', true)).toHaveLength(0);
+  });
+
   it('marks the draft sent with a save until its text changes, and settles it by the answer (v23–v26)', () => {
     const sent = markSaving(
       [draft(at(10, 24), 'Sent words'), draft(at(40, 54), 'Not sent')],

@@ -1,0 +1,68 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        clickBlock,
+        clipboard,
+        compose,
+        enter,
+        host,
+        isFile,
+        open,
+        others,
+        press,
+        select,
+        settled,
+        type,
+        visible,
+      } from './editing-host.js';
+      import { AT_SPEEDS, SENTENCES, isMenuClosed } from './sentences.js';
+
+      // Whole sentences with commands in them typed in Editing: the file has what was typed (KF
+      // D167). Real keys, at a person's speed. Invented content only.
+      await wait(300);
+      const file = (words) => START.replace('noon.', () => `noon.${words}`);
+      const begin = async (delay = 80) => {
+        await open();
+        host.delay = delay;
+        await select('noon.', { after: true });
+      };
+
+      for (const [which, gap, delay] of AT_SPEEDS)
+        scenario(
+          `KF-D167 v5: ${which.length} sentences with commands typed through, a key every ${gap} ms, the host ${delay} ms late`,
+          async () => {
+            for (const words of which.map((i) => SENTENCES[i])) {
+              await begin(delay);
+              await type(words, gap);
+              await settled();
+              isMenuClosed(visible(words));
+              await isFile(file(words), visible(words));
+            }
+          },
+        );
+
+      finish();
+    </script>
+  </body>
+</html>

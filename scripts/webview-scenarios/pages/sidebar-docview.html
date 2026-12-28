@@ -401,6 +401,33 @@
       );
 
       scenario(
+        'KF-D169 v8: words copied from a figure’s caption are pasted over all of an Edit box',
+        async () => {
+          button(revisionCard('REV-002'), 'Edit').click();
+          await wait(30);
+          const box = amendIn(revisionCard('REV-002'));
+          const rich = box.querySelector('.ptx-doc-snippet-editor .ProseMirror');
+          rich.focus();
+          getSelection().selectAllChildren(rich.querySelector('p'));
+          await wait(60);
+          const clipboardData = new DataTransfer();
+          clipboardData.setData('text/plain', 'A kettle.');
+          clipboardData.setData(
+            'text/html',
+            '<div class="palimtex-caption-block" data-caption-kind="figure" data-pm-slice="1 1 []">A kettle.</div>',
+          );
+          const event = { clipboardData, bubbles: true, cancelable: true };
+          rich.dispatchEvent(new ClipboardEvent('paste', event));
+          await wait(60);
+          button(box, 'Raw LaTeX').click();
+          const raw = box.querySelector('textarea.ptx-doc-snippet-raw');
+          check(raw.value.trim() === 'A kettle.', `pasted: ${raw.value}`);
+          button(revisionCard('REV-002'), 'Close Edit').click();
+          await wait(30);
+        },
+      );
+
+      scenario(
         'KF-D137 v23: a percent sign typed in an Edit box is the sign, and LaTeX’s in Raw LaTeX',
         async () => {
           button(revisionCard('REV-002'), 'Edit').click();

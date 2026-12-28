@@ -515,14 +515,24 @@ function makeRawNode(block: Block, blockId: string): PMNode {
   });
 }
 
+/**
+ * What keeps words after a command apart from its name, which a letter would go on: `\LaTeX{}x`
+ * (KF D170). `last`: what stands before them; `before`: the LaTeX up to there, when it is known.
+ */
+export function afterCommand(last: PMNode | undefined, words: string, before?: string): string {
+  const command = last?.isText === false ? String(last.attrs.raw) : '';
+  if (!/^\\[A-Za-z]+$/.test(command) || !/^[A-Za-z]/.test(words)) return '';
+  return before === undefined || before.endsWith(command) ? '{}' : '';
+}
+
+type Piece = 'word' | 'open' | 'close' | 'apart';
+
 /** The LaTeX of a run of words; `each` hears every piece: a word's, or a command's. */
-function serializeInlineNodes(
-  node: PMNode,
-  each?: (chunk: string, kind: 'word' | 'open' | 'close') => void,
-): string {
+function serializeInlineNodes(node: PMNode, each?: (chunk: string, kind: Piece) => void): string {
   let out = '';
+  let last: PMNode | undefined;
   let openFormatMarks: Mark[] = [];
-  const write = (chunk: string, kind: 'word' | 'open' | 'close') => {
+  const write = (chunk: string, kind: Piece) => {
     out += chunk;
     each?.(chunk, kind);
   };
@@ -566,7 +576,11 @@ function serializeInlineNodes(
       }
     }
 
-    write(child.isText ? (child.text ?? '') : String(child.attrs.raw ?? ''), 'word');
+    const words = child.isText ? (child.text ?? '') : String(child.attrs.raw ?? '');
+    const apart = afterCommand(last, words, out);
+    if (apart) write(apart, 'apart');
+    write(words, 'word');
+    last = child;
   });
 
   closeMarksTo(0);

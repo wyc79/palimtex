@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        acceptAll,
+        activeOn,
+        answerAfter,
+        caretIn,
+        loadDoc,
+        settleHost,
+        type,
+        visible,
+      } from './suggesting-host.js';
+      import { SENTENCES, SUGGESTED_AT_SPEEDS, isMenuClosed } from './sentences.js';
+
+      // Whole sentences with commands in them typed in Suggesting: stored, and accepted the file has
+      // what was typed (KF D167). Real keys, at a person's speed. Invented content only.
+      await wait(300);
+      let docs = 0;
+      for (const [which, gap, delay] of SUGGESTED_AT_SPEEDS)
+        scenario(
+          `KF-D167 v11: ${which.length} sentences with commands typed through in Suggesting, a key every ${gap} ms, the host ${delay} ms late`,
+          async () => {
+            for (const words of which.map((i) => SENTENCES[i])) {
+              docs += 1;
+              const relPath = `sentence-${docs}.tex`;
+              await loadDoc(relPath, 'It sang.\n\nTwo cups.\n');
+              await caretIn('It sang.', 'It sang.'.length);
+              const stop = answerAfter(delay);
+              await typeKeys(words, gap);
+              isMenuClosed(visible(words));
+              await wait(1000 + delay);
+              stop();
+              await settleHost();
+              const { length } = activeOn(relPath);
+              check(length === 1, `${visible(words)}: ${length} suggestions`);
+              const text = await acceptAll(relPath);
+              check(text === `It sang.${words}\n\nTwo cups.\n`, `accepted: ${visible(text)}`);
+            }
+          },
+        );
+
+      finish();
+    </script>
+  </body>
+</html>

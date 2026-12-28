@@ -17,10 +17,20 @@
     <script src="suggesting-host-inbox.js"></script>
     <script type="module" src="webview-doc.js"></script>
     <script type="module">
-      import { beside, press, select } from './suggesting-host.js';
+      import {
+        acceptAll,
+        beside,
+        caretIn,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        type,
+        visible,
+      } from './suggesting-host.js';
 
-      // ⌘B, ⌘I and ⌘U in Suggesting, in the paragraph of an agent's suggestion (KF D143). Real keys.
-      // Invented content only.
+      // ⌘B, ⌘I and ⌘U in Suggesting, in the paragraph of an agent's suggestion (KF D143), and with
+      // nothing selected (KF D170). Real keys. Invented content only.
       await wait(300);
       const LIST =
         '\\begin{itemize}\n  \\item One small cup\n  \\item Two large pots\n  \\item Three lids\n\\end{itemize}';
@@ -46,6 +56,31 @@
               2,
             ),
         );
+
+      scenario(
+        'KF-D170 v8: ⌘B with nothing selected, the word before it is stored, and the next word is bold',
+        async () => {
+          for (const [text, words] of [
+            ['It sang and more.\n\nTwo cups.\n', ' and more'],
+            ['We use \\LaTeX\\ and more.\n\nTwo cups.\n', 'and more'],
+          ]) {
+            const relPath = `d170-v8-${text.length}.tex`;
+            await loadDoc(relPath, text);
+            await caretIn(words, 0);
+            await type(' hot ');
+            await press('b');
+            await settleHost();
+            await type('red');
+            await press('b');
+            await settleHost();
+            await type(' pot');
+            await settleHost();
+            const now = text.replace(words, () => ` hot \\textbf{red} pot${words}`);
+            const accepted = await acceptAll(relPath);
+            check(accepted === now, `accepted, the file has ${visible(accepted)}`);
+          }
+        },
+      );
 
       finish();
     </script>
