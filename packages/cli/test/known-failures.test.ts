@@ -6092,3 +6092,75 @@ describe('KF-D154 one damaged line in the history locks all of it', () => {
     );
   });
 });
+
+describe('KF-D190 (250): an agent proposing half of a pair is warned, not refused', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const propose = (dir: string, body: unknown, ...extra: string[]) => {
+    const file = path.join(dir, 'proposal-half.json');
+    fs.writeFileSync(file, JSON.stringify(body));
+    try {
+      return cli(dir, 'revisions', 'propose', '--file', file, '--author', 'helper', ...extra);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  };
+  it.each([
+    ['unclosed {', 'shortened the slowest', 'shortened {the slowest', '{', '}'],
+    [
+      'unclosed \\begin',
+      'shortened the slowest',
+      '\\begin{itemize}\n\\item shortened the slowest',
+      '\\begin{itemize}',
+      '\\end{itemize}',
+    ],
+    ['unmatched }', 'shortened the slowest', 'shortened} the slowest', '}', '{'],
+  ])(
+    'records %s and returns a plain-language warning in CLI JSON',
+    (_label, expectedOriginal, replacement, half, other) => {
+      const dir = project({ init: true });
+      const payload = {
+        revisions: [
+          {
+            explanation: 'Incomplete pair test',
+            sourceOps: [{ relPath: FINDINGS, expectedOriginal, replacement }],
+          },
+        ],
+      };
+      const dry = data<{
+        recorded: boolean;
+        warnings: Array<{ kind: string; half: string; other: string; message: string }>;
+      }>(propose(dir, payload, '--dry-run'));
+      expect(dry.recorded).toBe(false);
+      expect(dry.warnings).toEqual([
+        expect.objectContaining({
+          kind: 'half_pair',
+          half,
+          other,
+          message: expect.stringMatching(/may break.*compilation/i) as string,
+        }),
+      ]);
+
+      const real = data<{
+        revisions: Array<{ revisionId: string; status: string }>;
+        warnings?: Array<{
+          kind: string;
+          revisionId: string;
+          half: string;
+          other: string;
+          message: string;
+        }>;
+      }>(propose(dir, payload));
+      expect(real.revisions).toHaveLength(1);
+      expect(real.revisions[0]!.status).toBe('pending');
+      expect(real.warnings).toEqual([
+        expect.objectContaining({
+          kind: 'half_pair',
+          revisionId: real.revisions[0]!.revisionId,
+          half,
+          other,
+          message: expect.stringMatching(/may break.*compilation/i) as string,
+        }),
+      ]);
+    },
+  );
+});

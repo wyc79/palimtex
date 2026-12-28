@@ -14,6 +14,7 @@ import {
   drawCheckedQuote,
   drawSaid,
   followColors,
+  halfPairMessage,
   hasCalmLook,
   hasDraftContent,
   hasDraftText,
@@ -1631,6 +1632,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     explanation.className = 'ptx-sb-amend-explanation';
     explanation.placeholder = 'Amendment explanation...';
     explanation.value = rev.explanation;
+    const warning = document.createElement('div');
+    warning.className = 'ptx-sb-amend-warning';
+    warning.setAttribute('role', 'alert');
+    warning.hidden = true;
     const actions = document.createElement('div');
     actions.className = 'ptx-sb-actions';
     const save = document.createElement('button');
@@ -1640,12 +1645,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const cancel = document.createElement('button');
     cancel.textContent = 'Cancel';
     actions.append(save, cancel);
-    element.append(head, editorHost, explanation, actions);
+    element.append(head, editorHost, explanation, warning, actions);
 
     const changedExplanation = () => explanation.value.trim() !== rev.explanation.trim();
     const submit = () => {
       const { latex, changed } = editor.getValue();
       if (!changed && !changedExplanation()) return;
+      const problem = halfPairMessage(rev.editableText ?? '', latex);
+      if (problem) {
+        warning.textContent = problem;
+        warning.hidden = false;
+        editor.focus();
+        return;
+      }
       const why = explanation.value.trim();
       const requestId = requestIdFor('amend');
       const box = amendBox!;
@@ -1672,8 +1684,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       });
     };
     const editor = createDocSnippetEditor(editorHost, {
-      onChange: (_latex, changed) => {
+      onChange: (latex, changed) => {
         save.disabled = !changed && !changedExplanation();
+        if (!warning.hidden) {
+          const next = halfPairMessage(rev.editableText ?? '', latex);
+          warning.textContent = next ?? '';
+          warning.hidden = !next;
+        }
       },
       onSubmit: submit,
     });

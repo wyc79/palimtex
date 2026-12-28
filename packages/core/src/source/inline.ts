@@ -1,4 +1,5 @@
 import { findBalanced } from '../latex/commands.js';
+import { type TextChange, applyTextChanges } from './edit-history.js';
 
 export type InlineTokenKind =
   'text' | 'math' | 'cite' | 'ref' | 'label' | 'format' | 'macro' | 'comment' | 'escape';
@@ -390,4 +391,196 @@ export function withDollarSigns(words: string, was = ''): string {
         : `${paragraph.slice(0, sign)}\\${paragraph.slice(sign)}`;
     })
     .join('');
+}
+
+/** One edit of a file's text, as a suggestion makes it. */
+export interface SuggestedEdit {
+  from: number;
+  to: number;
+  replacement: string;
+}
+
+const PAIRED =
+  /(?<skipped>\\[\\{}$%]|%.*)|(?<paragraphEnd>\n[ \t]*\r?\n)|\\(?:begin|end)\{[^{}]*\}|\\[()[\]]|\$|(?:\\[A-Za-z]+)?\{|\}/g;
+/** What an edit can put in or take out for a pair to lose one half; or it is in a command's name. */
+const PAIR_SIGNS = /[{}$%\n\\]/;
+const IN_COMMAND = /\\(?:[A-Za-z]*|(?:begin|end)\{[^{}\n]*)$/;
+const CLOSING = /^(?:\}|\\end\{.*\}|\\[)\]])$/s;
+const FORMAT = /^\\(?:textbf|emph|textit|underline)\{$/;
+const FORMULA = /^(?:\$|\\\()$/;
+const PARAGRAPH_END = '\n\n';
+
+const otherHalf = (opening: string): string => {
+  // Its name not yet whole, it is a brace as any other.
+  if (/^\\begin\{.*\}$/s.test(opening)) return opening.replace('begin', 'end');
+  if (opening === '\\(' || opening === '\\[') return opening === '\\(' ? '\\)' : '\\]';
+  return opening === '$' ? opening : '}';
+};
+
+const firstHalf = (closing: string): string => {
+  if (closing.startsWith('\\end')) return closing.replace('end', 'begin');
+  if (closing === '\\)' || closing === '\\]') return closing === '\\)' ? '\\(' : '\\[';
+  return '{';
+};
+
+/**
+ * The halves in `latex` whose other half is not there: of braces, with the command before one, of
+ * environments and of formulas. `open`: those still open at its end, the outermost first; a
+ * paragraph's end ends formats and formulas.
+ */
+function halvesIn(latex: string): { closed: RegExpExecArray[]; open: RegExpExecArray[] } {
+  const open: RegExpExecArray[] = [];
+  const closed: RegExpExecArray[] = [];
+  const endsHere = (half?: RegExpExecArray) =>
+    half !== undefined && (FORMAT.test(half[0]) || FORMULA.test(half[0]));
+  for (const token of latex.matchAll(PAIRED)) {
+    const { skipped, paragraphEnd } = token.groups!;
+    const last = open.at(-1);
+    if (skipped) continue;
+    if (paragraphEnd) while (endsHere(open.at(-1))) closed.push(open.pop()!);
+    else if (last && otherHalf(last[0]) === token[0]) open.pop();
+    else if (CLOSING.test(token[0])) {
+      // It ends what is around those still open: they are the ones alone, not it.
+      const i = open.map(({ 0: half }) => otherHalf(half)).lastIndexOf(token[0]);
+      closed.push(...(i < 0 ? [token] : open.splice(i).slice(1)));
+    } else open.push(token);
+  }
+  return { closed, open };
+}
+
+/**
+ * `words` to be put in `text` at `at`: where a paragraph ends in them inside formats, those end
+ * with it and begin again in the next one, as the editor writes it; a formula is not cut in two.
+ */
+export function endingFormats(text: string, at: number, words: string): string {
+  const before = text
+    .slice(0, at)
+    .split(/\n[ \t]*\r?\n/)
+    .at(-1)!;
+  return words.split(PARAGRAPH_END).reduce((put, part) => {
+    const { open } = halvesIn(before + put);
+    if (open.some(({ 0: half }) => FORMULA.test(half))) return `${put} ${part}`;
+    const isFormat = open.map(({ 0: half }) => FORMAT.test(half));
+    const formats = open.slice(isFormat.lastIndexOf(false) + 1);
+    const again = formats.map(({ 0: half }) => half).join('');
+    return `${put}${'}'.repeat(formats.length)}${PARAGRAPH_END}${again}${part}`;
+  });
+}
+
+/** `latex` but for each half of a pair whose other half is not there. */
+export function withPairs(latex: string): string {
+  const { closed, open } = halvesIn(latex);
+  let out = '';
+  let at = 0;
+  for (const { 0: half, index } of [...closed, ...open].sort((a, b) => a.index - b.index)) {
+    out += latex.slice(at, index);
+    at = index + half.length;
+  }
+  return out + latex.slice(at);
+}
+
+/** Whether a place is in the name of a command, or of an environment where it begins or ends. */
+export const isInCommand = (source: string, at: number): boolean =>
+  IN_COMMAND.test(source.slice(Math.max(0, at - 40), at));
+
+/** A half as it is one with any of its kind: a format's brace is a brace. */
+const signOf = ({ 0: half }: RegExpExecArray): string => half.replace(/^\\[A-Za-z]+\{$/, '{');
+
+/**
+ * The halves of pairs that `edits` of `source`, made together, leave without the other that has it
+ * there now, in the text they make; undefined when two are over each other: they cannot be.
+ */
+export function halvesLeft(
+  source: string,
+  edits: readonly SuggestedEdit[],
+): RegExpExecArray[] | undefined {
+  const changes = edits
+    .map(({ from, to, replacement }) => ({
+      from,
+      removed: source.slice(from, to),
+      inserted: replacement,
+    }))
+    .sort((a, b) => a.from - b.from || a.removed.length - b.removed.length);
+  const canLeave = changes.some(
+    ({ from, removed, inserted }) =>
+      PAIR_SIGNS.test(removed + inserted) || isInCommand(source, from),
+  );
+  if (!canLeave) return [];
+  // Over each other they cannot be made together: neither is the other half.
+  const isOver = ({ from }: TextChange, i: number) =>
+    i > 0 && from < changes[i - 1]!.from + changes[i - 1]!.removed.length;
+  if (changes.some(isOver)) return undefined;
+  const halves = (latex: string) => {
+    const { closed, open } = halvesIn(latex);
+    return [...closed, ...open];
+  };
+  const before = halves(source).map(signOf);
+  let grown = 0;
+  const putIn = changes.map(({ from, removed, inserted }) => {
+    const at = from + grown;
+    grown += inserted.length - removed.length;
+    return [at, at + inserted.length] as const;
+  });
+  const isPutIn = ({ index }: RegExpExecArray) =>
+    putIn.some(([from, to]) => from <= index && index < to);
+  // Of two alike, the one that was there is not the one that was typed.
+  return halves(applyTextChanges(source, changes))
+    .sort((a, b) => Number(isPutIn(a)) - Number(isPutIn(b)) || a.index - b.index)
+    .filter((half) => {
+      const i = before.indexOf(signOf(half));
+      if (i >= 0) before.splice(i, 1);
+      return i < 0;
+    });
+}
+
+/**
+ * Whether `edits` of `source`, made together, leave half of a pair without the other that has it
+ * there now (KF D144): LaTeX would no longer build.
+ */
+export const leavesHalf = (source: string, edits: readonly SuggestedEdit[]): boolean =>
+  halvesLeft(source, edits)?.length !== 0;
+
+/** A half without the other, for a person: what is missing to it, and the words beside it. */
+export interface HalfAlone {
+  half: string;
+  other: string;
+  /** The words after it, or those before it when it ends something. */
+  words: string;
+  isEnd: boolean;
+}
+
+/** The first half that `edits` leave alone. */
+export function halfAlone(source: string, edits: readonly SuggestedEdit[]): HalfAlone | undefined {
+  const [first] = (halvesLeft(source, edits) ?? []).sort((a, b) => a.index - b.index);
+  if (!first) return undefined;
+  const half = signOf(first);
+  const isEnd = CLOSING.test(half);
+  const line = isEnd
+    ? /[^\n]*$/.exec(first.input.slice(0, first.index))![0]
+    : /^[^\n]*/.exec(first.input.slice(first.index + first[0].length))![0];
+  const words = line.trim().split(/\s+/);
+  const some = isEnd ? words.slice(-4) : words.slice(0, 4);
+  return { half, other: isEnd ? firstHalf(half) : otherHalf(half), words: some.join(' '), isEnd };
+}
+
+/** What waits for the other half of a pair (KF D144, D190): which one, and what to do. */
+export function waitsForHalf(alone: HalfAlone | undefined): string {
+  if (!alone)
+    return 'Not a suggestion yet: a change leaves one half of a pair in the LaTeX without the other. It is kept here until the other half is there, or this one is taken out too.';
+  const { half, other, words, isEnd } = alone;
+  const which = `the ${half}${words && ` ${isEnd ? 'after' : 'before'} “${words}”`}`;
+  return half === '$'
+    ? `Not a suggestion yet: ${which}. A second $ makes it a formula. Once you leave the paragraph, it is a dollar sign.`
+    : `Not a suggestion yet: ${which} has no ${other}. What you typed there is kept here, and is suggested once you type the ${other}, or take the ${half} out.`;
+}
+
+/**
+ * Whether replacing `was` with `next` (after turning a lone `$` into `\$`, as the host does)
+ * leaves half of a pair without the other; if so, the plain-language message Document View uses.
+ */
+export function halfPairMessage(was: string, next: string): string | undefined {
+  const checked = withDollarSigns(next, was);
+  const edit = { from: 0, to: was.length, replacement: checked };
+  if (!leavesHalf(was, [edit])) return undefined;
+  return waitsForHalf(halfAlone(was, [edit]));
 }

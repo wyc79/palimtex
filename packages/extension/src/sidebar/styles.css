@@ -80,7 +80,8 @@ body,
 }
 
 /* Why a card's button did nothing, on that card. */
-.ptx-sb-refused {
+.ptx-sb-refused,
+.ptx-sb-amend-warning {
   margin-top: 8px;
   padding: 6px 8px;
   border: 1px solid var(--vscode-inputValidation-errorBorder, #dc2626);
@@ -438,6 +439,11 @@ body,
   flex-direction: column;
   gap: 5px;
   cursor: auto;
+}
+
+.ptx-sb-amend-warning {
+  margin-top: 2px;
+  font-size: 11px;
 }
 
 .ptx-sb-amend-explanation {

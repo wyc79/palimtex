@@ -4,6 +4,7 @@ import {
   canEditSnippetAsRichDoc,
   computeMinimalSnippetDiff,
   computeSnippetLatexFromDoc,
+  halfPairMessage,
   palimtexSchema,
   projectLatexToDoc,
 } from '@palimtex/webview-doc';
@@ -132,5 +133,20 @@ describe('Doc snippet editor helpers (single-region PDF replace)', () => {
       expectedOriginal: ' and stayed calibrated',
       replacement: '',
     });
+  });
+
+  it('KF-D190 (250): holds back half of a pair in Edit/Replace boxes while allowing balanced pairs and $5', () => {
+    expect(halfPairMessage('fast kettle', 'fast {kettle')).toBe(
+      'Not a suggestion yet: the { before “kettle” has no }. What you typed there is kept here, and is suggested once you type the }, or take the { out.',
+    );
+    expect(halfPairMessage('One line.', '\\begin{itemize}\n  \\item One line.')).toBe(
+      'Not a suggestion yet: the \\begin{itemize} has no \\end{itemize}. What you typed there is kept here, and is suggested once you type the \\end{itemize}, or take the \\begin{itemize} out.',
+    );
+    expect(halfPairMessage('fast kettle', 'fast} kettle')).toBe(
+      'Not a suggestion yet: the } after “fast” has no {. What you typed there is kept here, and is suggested once you type the {, or take the } out.',
+    );
+    expect(halfPairMessage('fast kettle', 'fast {kettle}')).toBeUndefined();
+    expect(halfPairMessage('costs five', 'costs $5')).toBeUndefined();
+    expect(halfPairMessage('left {open', 'left {open')).toBeUndefined();
   });
 });

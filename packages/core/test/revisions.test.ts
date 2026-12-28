@@ -1329,9 +1329,9 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
     expect(preview.revisions[0]).toMatchObject({ revisionId: 'draft-1', status: 'pending' });
     expect(preview.revisions[0]!.sourceOps[0]).toMatchObject({ from: idx, line: 4 });
     expect(plainIds(preview.conflicts.map((c) => c.revisionIds))).toEqual([['REV-001', 'draft-1']]);
-    expect(preview.warnings.map((w) => [w.revisionId, w.codePoint])).toEqual([
-      ['draft-1', 'U+00A0'],
-    ]);
+    expect(
+      preview.warnings.map((w) => [w.revisionId, 'codePoint' in w ? w.codePoint : undefined]),
+    ).toEqual([['draft-1', 'U+00A0']]);
     // A real proposal names the round it joined.
     const proposed = proposeRevisions(dir, agent, {
       revisions: [
@@ -2000,5 +2000,100 @@ describe('a note on a change of one’s own (0.2 plan)', () => {
     expect(refusal(ana, 'REV-099')).toBe('REVISION_NOT_FOUND');
     rejectRevision(root, ana, own);
     expect(refusal(ana, own)).toBe('INVALID_REVISION_STATE');
+  });
+});
+
+describe('KF-D190 (250): agent proposing half of a pair is warned, not refused', () => {
+  const introRel = 'sections/introduction.tex';
+  const agent = { kind: 'agent' as const, name: 'codex' };
+  it.each([
+    ['unclosed {', 'reconciling direct', 'reconciling {direct', '{', '}'],
+    [
+      'unclosed \\begin',
+      'reconciling direct',
+      '\\begin{itemize}\n\\item reconciling direct',
+      '\\begin{itemize}',
+      '\\end{itemize}',
+    ],
+    ['unmatched }', 'reconciling direct', 'reconciling} direct', '}', '{'],
+  ])(
+    'records %s and returns a plain-language warning on proposeRevisions and dry-run',
+    (_label, original, replacement, half, other) => {
+      const dir = copyBasicPaper();
+      const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+      const input = {
+        revisions: [
+          {
+            sourceOps: [
+              placeProposalOp(intro, {
+                relPath: introRel,
+                expectedOriginal: original,
+                replacement,
+              }),
+            ],
+            explanation: 'Incomplete pair',
+          },
+        ],
+      };
+
+      const preview = validateProposalInputs(dir, agent, input);
+      expect(preview.warnings).toEqual([
+        expect.objectContaining({
+          kind: 'half_pair',
+          revisionId: 'draft-1',
+          relPath: introRel,
+          half,
+          other,
+          message: expect.stringMatching(/may break.*compilation/i) as string,
+        }),
+      ]);
+
+      const proposed = proposeRevisions(dir, agent, input);
+      expect(proposed.revisions).toHaveLength(1);
+      expect(proposed.revisions[0]!.status).toBe('pending');
+      expect((proposed as { warnings?: unknown[] }).warnings).toEqual([
+        expect.objectContaining({
+          kind: 'half_pair',
+          revisionId: proposed.revisions[0]!.revisionId,
+          relPath: introRel,
+          half,
+          other,
+          message: expect.stringMatching(/may break.*compilation/i) as string,
+        }),
+      ]);
+    },
+  );
+
+  it('does not warn for balanced pairs or non-TeX files', () => {
+    const dir = copyBasicPaper();
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const balanced = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [
+            placeProposalOp(intro, {
+              relPath: introRel,
+              expectedOriginal: 'reconciling direct',
+              replacement: '\\textbf{reconciling} direct',
+            }),
+          ],
+          explanation: 'Balanced',
+        },
+      ],
+    });
+    expect((balanced as { warnings?: unknown[] }).warnings).toBeUndefined();
+
+    fs.writeFileSync(path.join(dir, 'script.py'), 'def f():\n    return 1\n', 'utf8');
+    const py = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [
+            makeOp('def f():\n    return 1\n', 'script.py', 13, 21, 'return {1', 'replace'),
+          ],
+          explanation: 'Python change',
+        },
+      ],
+    });
+    expect((py as { warnings?: unknown[] }).warnings).toBeUndefined();
   });
 });

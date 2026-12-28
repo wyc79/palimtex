@@ -43,6 +43,7 @@ import {
   textChanges,
   tokenizeInline,
   typedChange,
+  waitsForHalf,
   withShownNames,
   writersOf,
 } from '@palimtex/core/browser';
@@ -164,7 +165,6 @@ import { type WrittenRun, writerDecorations } from './who-wrote.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
-  type HalfAlone,
   patchRevisionIdsOnMarks,
   type SuggestedEdit,
   rewriteSuggestingTransaction,
@@ -190,16 +190,7 @@ const NOT_SAVED =
   'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
 const NOT_WRITTEN =
   'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
-/** What waits on the page for the other half of a pair (KF D144): which one, and what to do. */
-const waitsFor = (alone: HalfAlone | undefined): string => {
-  if (!alone)
-    return 'Not a suggestion yet: a change leaves one half of a pair in the LaTeX without the other. It is kept here until the other half is there, or this one is taken out too.';
-  const { half, other, words, isEnd } = alone;
-  const which = `the ${half}${words && ` ${isEnd ? 'after' : 'before'} “${words}”`}`;
-  return half === '$'
-    ? `Not a suggestion yet: ${which}. A second $ makes it a formula. Once you leave the paragraph, it is a dollar sign.`
-    : `Not a suggestion yet: ${which} has no ${other}. What you typed there is kept here, and is suggested once you type the ${other}, or take the ${half} out.`;
-};
+const waitsFor = waitsForHalf;
 const STAYS = ' Until then this stays in Suggesting.';
 
 interface VsCodeWebviewApi {

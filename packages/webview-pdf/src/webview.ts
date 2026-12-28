@@ -26,6 +26,7 @@ import {
   findDraft,
   followColors,
   forgetSaved,
+  halfPairMessage,
   hasCalmLook,
   hasDraftContent,
   keepEditHistoryInTextFields,
@@ -599,6 +600,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const popReplaceEditorHost = document.createElement('div');
   popReplaceEditorHost.className = 'ptx-pdf-replace-editor';
   popReplaceEditorHost.style.display = 'none';
+  const popReplaceWarning = document.createElement('div');
+  popReplaceWarning.className = 'ptx-pdf-popover-warning';
+  popReplaceWarning.setAttribute('role', 'alert');
+  popReplaceWarning.hidden = true;
   const popReplaceActions = document.createElement('div');
   popReplaceActions.className = 'ptx-pdf-popover-actions';
   const popReplaceBtn = document.createElement('button');
@@ -610,6 +615,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popReplaceHead,
     popReplaceStatus,
     popReplaceEditorHost,
+    popReplaceWarning,
     popReplaceActions,
   );
   // In the calm look the box is for a comment; the words' own text to change opens under it.
@@ -1412,6 +1418,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     const { latex, changed } = replaceEditor.getValue();
     const diff = computeMinimalSnippetDiff(res.from, res.rawLatex, latex);
     if (!changed || !diff) return;
+    const problem = halfPairMessage(res.rawLatex, latex);
+    if (problem) {
+      popReplaceWarning.textContent = problem;
+      popReplaceWarning.hidden = false;
+      placeBox();
+      replaceEditor.focus();
+      return;
+    }
     transport.postMessage({
       type: 'pdf.proposeReplace',
       selectionToken: res.selectionToken!,
@@ -1428,8 +1442,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   }
 
   const replaceEditor = createDocSnippetEditor(popReplaceEditorHost, {
-    onChange: (_latex, changed) => {
+    onChange: (latex, changed) => {
       popReplaceBtn.disabled = !changed;
+      if (!popReplaceWarning.hidden) {
+        const next = halfPairMessage(pendingSelection?.resolved?.rawLatex ?? '', latex);
+        popReplaceWarning.textContent = next ?? '';
+        popReplaceWarning.hidden = !next;
+        placeBox();
+      }
     },
     onSubmit: () => {
       if (!popReplaceBtn.disabled) {
@@ -1469,6 +1489,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   });
 
   function syncPopoverReplaceUI(): void {
+    popReplaceWarning.textContent = '';
+    popReplaceWarning.hidden = true;
     const resolved = pendingSelection?.resolved;
     if (!pendingSelection) {
       replaceEditor.clear();
@@ -1562,6 +1584,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popTodo.set(false);
     replaceEditor.clear();
     popReplaceEditorHost.style.display = 'none';
+    popReplaceWarning.textContent = '';
+    popReplaceWarning.hidden = true;
     popModeToggle.style.display = 'none';
     popReplaceBtn.disabled = true;
     pendingSelection = null;

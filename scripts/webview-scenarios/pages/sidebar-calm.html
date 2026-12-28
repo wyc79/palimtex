@@ -3565,6 +3565,59 @@
         },
       );
 
+      scenario(
+        'KF-D190 (250): Edit box holds back half of a pair, shows Document View message, keeps text until finished',
+        async () => {
+          await snapshot();
+          await open(revisionCard('REV-002'));
+          own(revisionCard('REV-002'), '[data-action="more"]')[0].click();
+          await choose('Edit');
+          const box = () => revisionCard('REV-002').querySelector('.ptx-sb-amend');
+          check(box(), 'no Edit box');
+          // Switch to Raw LaTeX so braces and environments are typed as raw LaTeX.
+          button(box(), 'Raw LaTeX').click();
+          const area = () => box().querySelector('textarea');
+          const setText = (val) => {
+            area().value = val;
+            area().dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          for (const [bad, expectedMsg] of [
+            ['even {more', 'the { before “more” has no }'],
+            ['\\begin{itemize}\n  \\item even more', 'the \\begin{itemize}'],
+            ['even} more', 'the } after “even” has no {'],
+          ]) {
+            setText(bad);
+            clearPosted();
+            button(box(), 'Save Amendment').click();
+            await wait(30);
+            check(posted('revision.amend').length === 0, `saved half-pair: ${bad}`);
+            check(box(), `Edit box closed for: ${bad}`);
+            check(area().value === bad, `text lost: ${area().value}`);
+            const warn = box().querySelector('[role="alert"]');
+            check(
+              warn && !warn.hidden && warn.textContent.includes(expectedMsg),
+              `bad warning: ${warn?.textContent}`,
+            );
+            check(
+              !/\b(?:ERR|OP|KF)-/i.test(warn.textContent),
+              `internal code in: ${warn.textContent}`,
+            );
+          }
+          // Finish the brace: warning clears and Save Amendment sends.
+          setText('even {more}');
+          await wait(20);
+          const warn = box().querySelector('[role="alert"]');
+          check(!warn || warn.hidden, `warning stayed: ${warn?.textContent}`);
+          clearPosted();
+          button(box(), 'Save Amendment').click();
+          await wait(20);
+          check(
+            posted('revision.amend')[0]?.replacement === 'even {more}',
+            'did not save after fix',
+          );
+        },
+      );
+
       finish();
     </script>
   </body>
