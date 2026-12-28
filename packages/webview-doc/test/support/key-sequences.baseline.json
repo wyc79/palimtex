@@ -748,7 +748,7 @@
       "paper": "plain",
       "timing": "every",
       "keys": "after(\"noon.\") type(\" & # _ ^ 5%\") ⌘Z ⌘⇧Z",
-      "text": "The slow kettle boiled over at noon. & # _ ^ 5\\%\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon. \\& \\# \\_ \\textasciicircum{} 5\\%\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-cur-special-chars-plain-end",
@@ -756,7 +756,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "after(\"noon.\") type(\" & # _ ^ 5%\") ⌘Z ⌘⇧Z",
-      "text": "The slow kettle boiled over at noon. & # _ ^ 5\\%\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon. \\& \\# \\_ \\textasciicircum{} 5\\%\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-cur-special-chars-plain-coauthor",
@@ -764,7 +764,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "after(\"noon.\") type(\" & # _ ^ 5%\") ⌘Z ⌘⇧Z",
-      "text": "The slow kettle boiled over at noon. & # _ ^ 5\\%\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n"
+      "text": "The slow kettle boiled over at noon. \\& \\# \\_ \\textasciicircum{} 5\\%\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n"
     },
     {
       "id": "S-cur-special-chars-plain-every",
@@ -800,7 +800,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "after(\"copper\") type(\" & # _ ^\") after(\"Opening text.\") type(\" a_1^2 & #1\")",
-      "text": "Opening text. a_1^2 & #1\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper & # _ ^} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text. a\\_1\\textasciicircum{}2 \\& \\#1\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper \\& \\# \\_ \\textasciicircum{}} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-cur-special-chars-heading-caption-end",
@@ -808,7 +808,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "after(\"copper\") type(\" & # _ ^\") after(\"Opening text.\") type(\" a_1^2 & #1\")",
-      "text": "Opening text. a_1^2 & #1\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper & # _ ^} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text. a\\_1\\textasciicircum{}2 \\& \\#1\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper \\& \\# \\_ \\textasciicircum{}} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-cur-special-chars-heading-caption-coauthor",
@@ -816,7 +816,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "after(\"copper\") type(\" & # _ ^\") after(\"Opening text.\") type(\" a_1^2 & #1\")",
-      "text": "Opening text. a_1^2 & #1\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper & # _ ^} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text. a\\_1\\textasciicircum{}2 \\& \\#1\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper \\& \\# \\_ \\textasciicircum{}} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "S-cur-special-chars-heading-caption-every",
@@ -852,7 +852,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "before(\"water.\") type(\" & # _ ^ \") after(\"Morning\") type(\" _a^2 & #b\")",
-      "text": "Morning _a^2 & #b notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm}  & # _ ^ water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning \\_a\\textasciicircum{}2 \\& \\#b notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm}  \\& \\# \\_ \\textasciicircum{} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-cur-special-chars-list-heading-end",
@@ -860,7 +860,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "before(\"water.\") type(\" & # _ ^ \") after(\"Morning\") type(\" _a^2 & #b\")",
-      "text": "Morning _a^2 & #b notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm}  & # _ ^ water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning \\_a\\textasciicircum{}2 \\& \\#b notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm}  \\& \\# \\_ \\textasciicircum{} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-cur-special-chars-list-heading-coauthor",
@@ -868,7 +868,7 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "before(\"water.\") type(\" & # _ ^ \") after(\"Morning\") type(\" _a^2 & #b\")",
-      "text": "Morning _a^2 & #b notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm}  & # _ ^ water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n"
+      "text": "Morning \\_a\\textasciicircum{}2 \\& \\#b notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm}  \\& \\# \\_ \\textasciicircum{} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n"
     },
     {
       "id": "S-cur-special-chars-list-heading-every",
@@ -1415,7 +1415,7 @@
       "paper": "plain",
       "timing": "every",
       "keys": "spot(6,3) type(\" & #\") Enter type(\"a\") ⌦ type(\" \\\\underline{cup} on\") type(\" 5%\") ⌘U type(\"a\")",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n & #\n\na \\underline{cup} on 5\\%\\underline{a}dy saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n \\& \\#\n\na \\underline{cup} on 5\\%\\underline{a}dy saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-every-04",
@@ -1463,7 +1463,7 @@
       "paper": "plain",
       "timing": "every",
       "keys": "spot(53) type(\" & #\") ⌦ ⌦ ⌫",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside. & \n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside. \\& \\#\n"
     },
     {
       "id": "E-rnd-plain-every-10",
@@ -1527,7 +1527,7 @@
       "paper": "plain",
       "timing": "every",
       "keys": "spot(30,3) type(\" & #\") ⌘Z ⌫ ⌦ ⌘U ⌥⌫ Enter",
-      "text": "The slow kettle boiled over at noon.\n\n \n\ny station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\n \n\n\\&y station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-every-18",
@@ -1543,7 +1543,7 @@
       "paper": "plain",
       "timing": "every",
       "keys": "spot(96) ⌘Z Enter type(\" _^\") type(\"a\") ⌥⌫ type(\" _^\") paste(\"Pasted note.\") Enter ⌘I",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n\n\n  _^Pasted note.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n\n\n \\_\\textasciicircum{} \\_\\textasciicircum{}Pasted note.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-every-20",
@@ -1591,7 +1591,7 @@
       "paper": "plain",
       "timing": "every",
       "keys": "spot(10) type(\" & #\") paste(\"Pasted note.\") ⌥⌫ Enter type(\" \\\\underline{cup} on\") ⌥⌫",
-      "text": "The slow kettle bo & #Pasted \n\n \\underline{cup} iled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle bo \\& \\#Pasted \n\n \\underline{cup} iled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-01",
@@ -1623,7 +1623,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(61) type(\" \\\\LaTeX \") Enter type(\" _^\") type(\" $5\") ⌦ type(\" _^\") ⌘⇧Z",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em \\LaTeX \n\n _^ \\$5 _^ty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em \\LaTeX \n\n \\_\\textasciicircum{} \\$5 _^ty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-05",
@@ -1631,7 +1631,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(43) ⌘Z type(\" \\\\LaTeX \") paste(\"Pasted note.\") type(\" _^\") ⌘U",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em \\LaTeX Pasted note. _^pty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em \\LaTeX Pasted note. \\_\\textasciicircum{}pty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-06",
@@ -1639,7 +1639,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(20) type(\"x \") ⌘⌫ ⌘Z type(\" & #\") Enter type(\" \\\\underline{cup} on\") type(\" 5%\") type(\"a\")",
-      "text": "The slow kettle boiled over at noon.x  & #\n\n \\underline{cup} on 5\\%a\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.x  \\& \\#\n\n \\underline{cup} on 5\\%a\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-07",
@@ -1655,7 +1655,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(88) ⌫ type(\" _^\") ⌥⌫ ⌫ type(\" _^\") Enter ⌘B",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the e _^\n\npty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the e \\_ \\_\\textasciicircum{}\n\npty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-09",
@@ -1671,7 +1671,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(86) ⌥⌫ paste(\"Pasted note.\") ⌫ Enter type(\"x \") ⌘B type(\" _^\") ⌘⇧Z ⌘Z Enter",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one Pasted note\n\nx \\textbf{ _}\n\n\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one Pasted note\n\nx \\textbf{ \\_}\n\n\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-11",
@@ -1687,7 +1687,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(27) ⌘⇧Z type(\" & #\") ⌘I type(\" _^\") type(\"a\") down type(\" 5%\") ⌫ type(\" 5%\") ⌦",
-      "text": " & #\\emph{ _^a 5 5\\%}he slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": " \\& \\#\\emph{ \\_\\textasciicircum{}a 5 5\\%}he slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-13",
@@ -1711,7 +1711,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(38) ⌥⌫ type(\" \\\\underline{cup} on\") ⌥⌫ type(\" 5%\") ⌘Z type(\" _^\") ⌫ type(\" _^\") ⌫",
-      "text": "The slow kettle boiled over at  \\underline{cup}  5 _ _\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at  \\underline{cup}  5 \\_ \\_\\textasciicircum{}\n\nEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-16",
@@ -1743,7 +1743,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(13) paste(\"Pasted note.\") Enter ⌘I ⌦ type(\" \\\\underline{cup} on\") Enter type(\" _^\") type(\"a\") type(\" \\\\LaTeX \")",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timPasted note.\n\n \\underline{cup} on\n\n _^a \\LaTeX d twice by one clerk.\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timPasted note.\n\n \\underline{cup} on\n\n \\_\\textasciicircum{}a \\LaTeX d twice by one clerk.\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-20",
@@ -1767,7 +1767,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(16) Enter ⌘Z ⌘B type(\" & #\") ⌘⇧Z",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em\\textbf{ & #}pty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em\\textbf{ \\& \\#}pty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-23",
@@ -1783,7 +1783,7 @@
       "paper": "plain",
       "timing": "end",
       "keys": "spot(86,3) ⌘B ⌫ Enter type(\" _^\") ⌘⇧Z ⌘B ⌘B ⌘U",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk\n\n _^\n\nNobody saw the empty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk\n\n \\_\\textasciicircum{}\n\nNobody saw the empty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-end-25",
@@ -1839,7 +1839,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(7) type(\" _^\") type(\" & #\") spot(95) ⌘Z ⌘Z",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em _^ &pty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em \\_\\textasciicircum{} \\&pty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-coauthor-07",
@@ -1847,7 +1847,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(44) type(\" \\\\underline{cup} on\") ⌘I ⌘⌫ spot(54) ⌫ ⌘B type(\" \\\\LaTeX \") type(\" 5%\") type(\" & #\") spot(76,2)",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk\\textbf{ \\LaTeX  5\\% & #}\n\n\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk\\textbf{ \\LaTeX  5\\% \\& \\#}\n\n\n"
     },
     {
       "id": "E-rnd-plain-coauthor-08",
@@ -1935,7 +1935,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(71,3) type(\"x \") down type(\" 5%\") ⌫ type(\"a\") type(\"a\") Enter type(\" & #\") ⌘U type(\" \\\\LaTeX \")",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.x  5aa\n\n & #\\underline{ \\LaTeX }\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.x  5aa\n\n \\& \\#\\underline{ \\LaTeX }\n"
     },
     {
       "id": "E-rnd-plain-coauthor-19",
@@ -1943,7 +1943,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(25,3) ⌘B ⌘B spot(52) Enter ⌘⌫ type(\" & #\") ⌘U ⌘I type(\"a\") ⌦",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em & #\\emph{\\underline{a}}ty bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the em \\& \\#\\emph{\\underline{a}}ty bench outside.\n"
     },
     {
       "id": "E-rnd-plain-coauthor-20",
@@ -1967,7 +1967,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(4) type(\" _^\") ⌥⌫ type(\"a\") type(\"x \")",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was tim ax ed twice by one clerk.\n\nNobody saw the quiet bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was tim \\_ax ed twice by one clerk.\n\nNobody saw the quiet bench outside.\n"
     },
     {
       "id": "E-rnd-plain-coauthor-23",
@@ -1983,7 +1983,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(80,3) ⌘Z type(\" _^\") type(\" _^\") type(\"a\") Enter",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside. _^ _^a\n\n\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside. \\_\\textasciicircum{} \\_\\textasciicircum{}a\n\n\n"
     },
     {
       "id": "E-rnd-plain-coauthor-25",
@@ -1999,7 +1999,7 @@
       "paper": "heading",
       "timing": "every",
       "keys": "spot(35) type(\" & #\") type(\" _^\") ⌘B type(\"a\") type(\"a\")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray. & # _^\\textbf{aa}\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray. \\& \\# \\_\\textasciicircum{}\\textbf{aa}\n"
     },
     {
       "id": "E-rnd-heading-every-02",
@@ -2063,7 +2063,7 @@
       "paper": "heading",
       "timing": "every",
       "keys": "spot(60) type(\" _^\") type(\"a\") ⌘I down",
-      "text": "\\section{ _^aBoiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{ \\_\\textasciicircum{}aBoiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-every-10",
@@ -2079,7 +2079,7 @@
       "paper": "heading",
       "timing": "every",
       "keys": "spot(80) ⌥⌫ type(\" 5%\") Enter ⌦ ⌫ ⌥⌫ type(\" _^\") ⌘Z type(\" 5%\")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{ 5 _ 5\\%Two ceramic cups waited on the tray.}\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{ 5 \\_ 5\\%Two ceramic cups waited on the tray.}\n"
     },
     {
       "id": "E-rnd-heading-every-12",
@@ -2103,7 +2103,7 @@
       "paper": "heading",
       "timing": "every",
       "keys": "spot(96) ⌦ type(\" $5\") type(\" & #\") type(\"x \") ⌘Z paste(\"Pasted note.\") Enter type(\"a\") type(\" _^\") paste(\"Pasted note.\")",
-      "text": "\\section{ \\$5 & #xPasted note.}\\label{sec:boiling}\n\n\\section{a _^Pasted note.oiling water}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{ \\$5 & #xPasted note.}\\label{sec:boiling}\n\n\\section{a \\_\\textasciicircum{}Pasted note.oiling water}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-every-15",
@@ -2135,7 +2135,7 @@
       "paper": "heading",
       "timing": "every",
       "keys": "spot(28) type(\" \\\\LaTeX \") ⌘⌫ type(\" _^\") type(\"a\") ⌘I",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\n _^aove the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\n \\_\\textasciicircum{}aove the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-every-19",
@@ -2159,7 +2159,7 @@
       "paper": "heading",
       "timing": "every",
       "keys": "spot(39) type(\" _^\") ⌘B ⌦ ⌘Z type(\" & #\") ⌫ spot(87,2) spot(40)",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\n _^S & team rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\n \\_\\textasciicircum{}S \\& \\#team rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-every-22",
@@ -2183,7 +2183,7 @@
       "paper": "heading",
       "timing": "every",
       "keys": "spot(39) ⌘Z type(\" 5%\") type(\" & #\") ⌦ ⌘B paste(\"Pasted note.\") ⌘I ⌘⇧Z Enter",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\n 5\\% & #Pasted note.\n\nteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\n 5\\% \\& \\#Pasted note.\n\nteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-every-25",
@@ -2207,7 +2207,7 @@
       "paper": "heading",
       "timing": "end",
       "keys": "spot(35) ⌦ ⌦ type(\" _^\") ⌘I ⌥⌫ ⌘I Enter ⌫ type(\" \\\\LaTeX \")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.  \\LaTeX \n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray. \\_ \\LaTeX \\emph{\\textasciicircum{}}\n"
     },
     {
       "id": "E-rnd-heading-end-03",
@@ -2247,7 +2247,7 @@
       "paper": "heading",
       "timing": "end",
       "keys": "spot(39,3) type(\"a\") type(\" & #\") ⌦ type(\"a\")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\na & #am rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\na \\& \\#am rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-end-08",
@@ -2255,7 +2255,7 @@
       "paper": "heading",
       "timing": "end",
       "keys": "spot(61) ⌫ type(\" & #\") type(\" 5%\") type(\" _^\") type(\" _^\") paste(\"Pasted note.\") type(\" _^\") ⌫",
-      "text": "\\section{Boili & # 5\\% _^ _^Pasted note. _g water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boili \\& \\# 5\\% \\_\\textasciicircum{} \\_\\textasciicircum{}Pasted note. \\_\\textasciicircum{}g water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-end-09",
@@ -2295,7 +2295,7 @@
       "paper": "heading",
       "timing": "end",
       "keys": "spot(30) type(\"a\") ⌘Z type(\" _^\") ⌘B ⌦ paste(\"Pasted note.\")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{ _^Pasted note.ooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{ \\_\\textasciicircum{}Pasted note.ooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-end-14",
@@ -2351,7 +2351,7 @@
       "paper": "heading",
       "timing": "end",
       "keys": "spot(7) Enter type(\" & #\") type(\"a\") type(\"x \")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Coo}\n\n\\subsection{ & #ax ling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Coo}\n\n\\subsection{ \\& \\#ax ling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-end-21",
@@ -2359,7 +2359,7 @@
       "paper": "heading",
       "timing": "end",
       "keys": "spot(95) type(\" _^\") ⌘U Enter type(\" 5%\") type(\" _^\") Enter type(\" 5%\")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray. _^\n\n 5\\% _^\n\n 5\\%\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray. \\_\\textasciicircum{}\n\n 5\\% \\_\\textasciicircum{}\n\n 5\\%\n"
     },
     {
       "id": "E-rnd-heading-end-22",
@@ -2383,7 +2383,7 @@
       "paper": "heading",
       "timing": "end",
       "keys": "spot(52,3) ⌘Z type(\" _^\") type(\"a\") ⌘U type(\" & #\") ⌥⌫ ⌘U down",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly ab _^a\\underline{ & } the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly ab \\_\\textasciicircum{}a\\underline{ \\& }\\# the copper spout.\n\n\\subsection{Cooling}\nTwo ceramic cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-end-25",
@@ -2407,7 +2407,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(98,3) type(\" 5%\") type(\"a\") type(\"x \") type(\" 5%\") spot(41) type(\" _^\") ⌥⌫",
-      "text": "\\section{Boiling water 5\\%ax  5\\%}\\label{sec:boiling}\nSteam rose quickly above the copper spout. \n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{Boiling water 5\\%ax  5\\%}\\label{sec:boiling}\nSteam rose quickly above the copper spout. \\_\\textasciicircum{}\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-03",
@@ -2415,7 +2415,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(7) ⌘I type(\"x \") ⌥⌫ type(\" \\\\LaTeX \") paste(\"Pasted note.\") Enter type(\"a\") type(\" _^\") Enter Enter",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Coo \\LaTeX Pasted note.}\n\n\\subsection{a _^}\n\n\n\n\\subsection{ling}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Coo \\LaTeX Pasted note.}\n\n\\subsection{a \\_\\textasciicircum{}}\n\n\n\n\\subsection{ling}\nTwo painted cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-04",
@@ -2439,7 +2439,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(20) spot(84) type(\" & #\") ⌥⌫ Enter Enter type(\" 5%\")",
-      "text": "\\section{ & }\\label{sec:boiling}\n\n\n\n\\section{ 5\\%Boiling water}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{ \\& }\\label{sec:boiling}\n\n\n\n\\section{ 5\\%\\#Boiling water}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-07",
@@ -2471,7 +2471,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(49) type(\" & #\") type(\" & #\") ⌥⌫ ⌘B ⌫ type(\" 5%\") type(\" \\\\LaTeX \") ⌦ type(\" _^\") type(\" _^\")",
-      "text": "\\section{Boilin & # & 5\\% \\LaTeX  _^ _^ water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{Boilin \\& \\# \\&  5\\% \\LaTeX  \\_\\textasciicircum{} \\_\\textasciicircum{} water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-11",
@@ -2487,7 +2487,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(12) ⌘⌫ ⌥⌫ type(\" & #\") type(\"x \") type(\"x \") spot(96)",
-      "text": "\\section{ & #x x Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{ \\& \\#x x Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-13",
@@ -2527,7 +2527,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(80) ⌫ type(\" _^\") ⌘B ⌘I ⌘B spot(99,2) ⌦ type(\" & #\") ⌥⌫ type(\"x \")",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\n & x eam rose quickly above the copper spout.\n\n\\subsection{Coolin _^}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\n \\& x eam rose quickly above the copper spout.\n\n\\subsection{Coolin \\_\\textasciicircum{}}\nTwo painted cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-18",
@@ -2551,7 +2551,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(4) type(\" 5%\") Enter Enter ⌦ ⌥⌫ type(\" _^\") ⌘⇧Z",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly ab 5\\%\n\n _^ve the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly ab 5\\%\n\n \\_\\textasciicircum{}ve the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-21",
@@ -2607,7 +2607,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(80) ⌫ type(\" \\\\underline{cup} on\") ⌦ ⌦ type(\" \\\\LaTeX \") type(\" & #\") ⌘B ⌥⌫ type(\" _^\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water \\underline{cup} on \\LaTeX  &  _^ Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{itemize}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water \\underline{cup} on \\LaTeX  \\&  \\_\\textasciicircum{} Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{itemize}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-03",
@@ -2623,7 +2623,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(24) ⌘B type(\" & #\") type(\"a\") ⌘U ⌘⇧Z",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item \\textbf{ & #a}Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item \\textbf{ \\& \\#a}Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-05",
@@ -2631,7 +2631,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(19) ⌘U type(\" \\\\LaTeX \") ⌘U type(\" & #\") type(\" \\\\LaTeX \") ⌘I type(\" 5%\")",
-      "text": "Morning no\\underline{ \\LaTeX } & # \\LaTeX \\emph{ 5\\%}tes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning no\\underline{ \\LaTeX } \\& \\# \\LaTeX \\emph{ 5\\%}tes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-06",
@@ -2655,7 +2655,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(86,3) ⌘Z ⌘⇧Z ⌘U ⌘B type(\" & #\") ⌥⌫ ⌦ type(\" \\\\LaTeX \") ⌘I",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\\textbf{\\underline{ &  \\LaTeX }}\n  \\item All timers stopped cleanly.\n\\end{enumerate}\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\\textbf{\\underline{ \\&  \\LaTeX }}\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-09",
@@ -2671,7 +2671,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(27) ⌦ ⌘Z ⌘⇧Z type(\" _^\") Enter ⌘I ⌥⌫ ⌫",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item  _^inse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item  \\_\\textasciicircum{}inse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-11",
@@ -2679,7 +2679,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(60) down paste(\"Pasted note.\") ⌘⌫ type(\" \\\\underline{cup} on\") down ⌫ type(\"x \") ⌦ type(\" _^\") ⌥⌫",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item  \\underline{cup} ox  econd pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item  \\underline{cup} ox  \\_\\textasciicircum{}econd pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-12",
@@ -2687,7 +2687,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(3) Enter ⌘B type(\" & #\") ⌦ type(\" _^\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item \n  \\item \\textbf{ & # _^}irst kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item \n  \\item \\textbf{ \\& \\# \\_\\textasciicircum{}}irst kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-13",
@@ -2711,7 +2711,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(77,3) ⌦ ⌫ down ⌘U ⌥⌫ type(\" _^\") ⌘B ⌫",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$  _ Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$  \\_\\textasciicircum{} Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-16",
@@ -2727,7 +2727,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(38) ⌘I type(\" _^\") type(\" _^\") ⌦ ⌘I type(\" \\\\underline{cup} on\") paste(\"Pasted note.\") ⌫ type(\" & #\")",
-      "text": "Morning notes on tea.\\emph{ _^ _^} \\underline{cup} onPasted note & #\n\nFirst kettle at $t = 2$ minutes.\n\n\\begin{itemize}\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\\emph{ \\_\\textasciicircum{} \\_\\textasciicircum{}} \\underline{cup} onPasted note \\& \\#\n\nFirst kettle at $t = 2$ minutes.\n\n\\begin{itemize}\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-18",
@@ -2751,7 +2751,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(58,3) ⌘Z type(\"a\") ⌘U ⌘I ⌘⇧Z type(\" _^\") ⌘B type(\" \\\\LaTeX \")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle a\\emph{\\underline{ _^}}\\textbf{\\emph{\\underline{ \\LaTeX }}}$t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle a\\emph{\\underline{ \\_\\textasciicircum{}}}\\textbf{\\emph{\\underline{ \\LaTeX }}}$t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-21",
@@ -2767,7 +2767,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(77) type(\"x \") type(\" \\\\underline{cup} on\") spot(93) ⌦ type(\" \\\\LaTeX \") ⌦ ⌦ Enter ⌘Z type(\" & #\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item  \\LaTeX  & #st kettle at $t = 2$ minutes.x  \\underline{cup} on\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item  \\LaTeX  \\& \\#st kettle at $t = 2$ minutes.x  \\underline{cup} on\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-every-23",
@@ -2791,7 +2791,7 @@
       "paper": "list",
       "timing": "every",
       "keys": "spot(28,3) ⌫ type(\" $5\") ⌥⌫ type(\" & #\") ⌘Z type(\"a\") type(\" _^\") type(\" \\\\LaTeX \") type(\" _^\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the st  & a _^ \\LaTeX  _^ner once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the st  \\& a \\_\\textasciicircum{} \\LaTeX  \\_\\textasciicircum{}ner once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-01",
@@ -2799,7 +2799,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(98) ⌘U ⌘I spot(23) Enter ⌘U type(\" _^\") ⌦",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item \\underline{ _^} Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item \\underline{ \\_\\textasciicircum{}} Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-02",
@@ -2823,7 +2823,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(78) ⌘Z ⌘B ⌦ ⌘I type(\" \\\\LaTeX \") type(\" _^\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item \\emph{ \\LaTeX  _^}econd pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item \\emph{ \\LaTeX  \\_\\textasciicircum{}}econd pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-05",
@@ -2855,7 +2855,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(11) type(\" & #\") Enter type(\" & #\") type(\" \\\\LaTeX \") spot(30) spot(56) ⌘Z ⌦",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once. & #\n  \\item  & # Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once. \\& \\#\n  \\item  \\& \\# Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-09",
@@ -2879,7 +2879,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(14) ⌘Z ⌫ type(\" 5%\") type(\" & #\") Enter type(\"a\") ⌘U ⌘Z ⌘B ⌥⌫",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs 5\\% & #  \n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs 5\\% \\& \\#  \n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-12",
@@ -2895,7 +2895,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(27,3) Enter type(\" _^\") ⌥⌫ type(\" \\\\LaTeX \") type(\" _^\") type(\" & #\") ⌥⌫ ⌥⌫ Enter",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item \n  \\item   \\LaTeX  _^ \n  \\item se the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item \n  \\item  \\_ \\LaTeX  \\_\\textasciicircum{} \\& \n  \\item se the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-14",
@@ -2911,7 +2911,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(76) type(\"x \") ⌘⌫ paste(\"Pasted note.\") type(\" 5%\") ⌘⌫ type(\" 5%\") type(\" _^\") ⌫ type(\" & #\") ⌘Z",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item  5\\% _ & at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item  5\\% \\_ \\& at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-16",
@@ -2919,7 +2919,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(94) type(\" \\\\underline{cup} on\") type(\" & #\") type(\" \\\\underline{cup} on\") type(\"x \") Enter type(\" \\\\LaTeX \")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle  \\underline{cup} on & # \\underline{cup} onx \n  \\item  \\LaTeX at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle  \\underline{cup} on \\& \\# \\underline{cup} onx \n  \\item  \\LaTeX at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-17",
@@ -2927,7 +2927,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(73) type(\" 5%\") Enter type(\" 5%\") ⌘Z ⌫ type(\" _^\")",
-      "text": "Morning no 5\\%\n\n  _^tes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning no 5\\%\n\n  \\_\\textasciicircum{}tes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-18",
@@ -2935,7 +2935,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(98,3) type(\" _^\") ⌫ Enter ⌦",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water. _\n  \\item \n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{itemize}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water. \\_\n  \\item \\textasciicircum{}\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-19",
@@ -2975,7 +2975,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(91) ⌫ down type(\" _^\") ⌘Z Enter",
-      "text": "Morning n _\n\ntes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning n \\_\n\ntes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-24",
@@ -2983,7 +2983,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(54) type(\"x \") type(\" 5%\") type(\" \\\\LaTeX \") type(\"x \") ⌫ spot(0) type(\" & #\") ⌫ ⌘U type(\" \\\\LaTeX \")",
-      "text": " & \\underline{ \\LaTeX }x  5\\% \\LaTeX xMorning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": " \\& \\underline{ \\LaTeX }x  5\\% \\LaTeX xMorning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-end-25",
@@ -2991,7 +2991,7 @@
       "paper": "list",
       "timing": "end",
       "keys": "spot(67) type(\" & #\") ⌘⌫ type(\" & #\") type(\" $5\") ⌘U ⌥⌫ ⌘I type(\" $5\") ⌦",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item  & # \\emph{ \\$5} small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item  \\& \\# \\emph{ \\$5} small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n"
     },
     {
       "id": "E-rnd-list-coauthor-01",
@@ -3015,7 +3015,7 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "spot(33) ⌘B type(\" $5\") ⌘Z ⌘⌫ type(\"x \") type(\" 5%\") ⌘U type(\" _^\") Enter ⌫",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nx  5\\%\\underline{ _^}All timers stopped together.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nx  5\\%\\underline{ \\_\\textasciicircum{}}All timers stopped together.\n"
     },
     {
       "id": "E-rnd-list-coauthor-04",
@@ -3039,7 +3039,7 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "spot(22) type(\" _^\") ⌘I ⌥⌫ ⌘⇧Z ⌘⇧Z ⌦",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle  t $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle  \\_at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n"
     },
     {
       "id": "E-rnd-list-coauthor-07",
@@ -3167,7 +3167,7 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "spot(30) ⌘U spot(68) ⌦ ⌫ type(\" _^\") ⌘B type(\" \\\\underline{cup} on\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs _^\\textbf{ \\underline{cup} on}\n  \\item All timers stopped together.\n\\end{enumerate}\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs \\_\\textasciicircum{}\\textbf{ \\underline{cup} on}\n  \\item All timers stopped together.\n\\end{enumerate}\n"
     },
     {
       "id": "E-rnd-list-coauthor-23",
@@ -3175,7 +3175,7 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "spot(71,3) type(\" \\\\LaTeX \") type(\" & #\") ⌫ Enter type(\" $5\") type(\"x \") type(\" \\\\underline{cup} on\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together. \\LaTeX  & \n\n \\$5x  \\underline{cup} on\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together. \\LaTeX  \\& \n\n \\$5x  \\underline{cup} on\\#\n"
     },
     {
       "id": "E-rnd-list-coauthor-24",
@@ -3183,7 +3183,7 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "spot(61,3) ⌫ Enter Enter type(\" _^\") type(\" 5%\")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot wi\n  \\item \n  \\item \\textbf{ _^ 5\\%warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n"
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot wi\n  \\item \n  \\item \\textbf{ \\_\\textasciicircum{} 5\\%warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n"
     },
     {
       "id": "E-rnd-list-coauthor-25",
@@ -3207,7 +3207,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(81,3) spot(44) ⌘B type(\" _^\") paste(\"Pasted note.\") type(\"a\") type(\" & #\") spot(34,2) ⌘Z",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\\textbf{ _^}Pasted note.a & \n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\\textbf{ \\_\\textasciicircum{}}Pasted note.a \\& \n"
     },
     {
       "id": "E-rnd-formats-every-03",
@@ -3215,7 +3215,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(5) paste(\"Pasted note.\") type(\" & #\") Enter ⌥⌫ ⌦ type(\" _^\") ⌘B type(\" \\\\LaTeX \") ⌦",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.Pasted note. & # _^\\textbf{ \\LaTeX }ater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.Pasted note. \\& \\# \\_\\textasciicircum{}\\textbf{ \\LaTeX }ater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-every-04",
@@ -3223,7 +3223,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(31) type(\" & #\") ⌘I type(\" \\\\underline{cup} on\") ⌘Z Enter Enter ⌘I",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth & #\\emph{ \\underline{cup} o}\n\n\n\n covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth \\& \\#\\emph{ \\underline{cup} o}\n\n\n\n covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-every-05",
@@ -3231,7 +3231,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(45) paste(\"Pasted note.\") ⌘B ⌫ type(\" & #\") Enter ⌘Z ⌘B ⌘B ⌘I",
-      "text": "Pasted note & #The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "Pasted note \\& \\#The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-every-06",
@@ -3263,7 +3263,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(15) type(\" \\\\LaTeX \") type(\"a\") ⌫ ⌘Z Enter ⌦ ⌘B type(\" _^\") Enter Enter",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\n \\LaTeX a\n\n\\textbf{ _^}\n\n\n\nater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\n \\LaTeX a\n\n\\textbf{ \\_\\textasciicircum{}}\n\n\n\nater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-every-10",
@@ -3271,7 +3271,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(57) ⌦ type(\" \\\\underline{cup} on\") ⌦ type(\"x \") Enter type(\" & #\") ⌘⇧Z paste(\"Pasted note.\") ⌫",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\n \\underline{cup} onx \n\n\\emph{ & #}Pasted note\\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\n \\underline{cup} onx \n\n\\emph{ \\& \\#}Pasted note\\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-every-11",
@@ -3287,7 +3287,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(28) type(\"a\") ⌫ ⌦ type(\" _^\") ⌘Z type(\"a\") ⌫ ⌦ ⌘U ⌫",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} humme softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} humme \\_softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-every-13",
@@ -3343,7 +3343,7 @@
       "paper": "formats",
       "timing": "every",
       "keys": "spot(76) type(\"x \") type(\" _^\") ⌘U type(\"x \") ⌘I type(\"x \")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} clothx  _^\\underline{x }\\emph{\\underline{x }} covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} clothx  \\_\\textasciicircum{}\\underline{x }\\emph{\\underline{x }} covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-every-20",
@@ -3399,7 +3399,7 @@
       "paper": "formats",
       "timing": "end",
       "keys": "spot(54) spot(38) type(\" \\\\underline{cup} on\") ⌘U spot(30) paste(\"Pasted note.\") ⌘⌫ type(\" & #\")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}. \\underline{cup} on\n\n & #A \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}. \\underline{cup} on\n\n \\& \\#A \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-end-02",
@@ -3407,7 +3407,7 @@
       "paper": "formats",
       "timing": "end",
       "keys": "spot(10) type(\"a\") type(\" _^\") ⌦ ⌦ ⌘B Enter ⌫ down Enter ⌘B",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummea _^\n\nsoftly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummea \\_\\textasciicircum{}\n\nsoftly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-end-03",
@@ -3431,7 +3431,7 @@
       "paper": "formats",
       "timing": "end",
       "keys": "spot(94) Enter type(\" & #\") type(\" 5%\") type(\" \\\\LaTeX \") type(\"x \")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth\n\n & # 5\\% \\LaTeX x  covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth\n\n \\& \\# 5\\% \\LaTeX x  covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-end-06",
@@ -3495,7 +3495,7 @@
       "paper": "formats",
       "timing": "end",
       "keys": "spot(45) ⌥⌫ ⌥⌫ type(\" & #\") ⌦ ⌫ ⌦ ⌘⌫ Enter ⌥⌫ ⌥⌫",
-      "text": "e \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "he \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-end-14",
@@ -3567,7 +3567,7 @@
       "paper": "formats",
       "timing": "end",
       "keys": "spot(83,3) type(\" \\\\underline{cup} on\") ⌘Z type(\" 5%\") type(\" _^\") type(\"x \")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}. \\underline{cup} o 5\\% _^x \n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}. \\underline{cup} o 5\\% \\_\\textasciicircum{}x \n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-end-23",
@@ -3583,7 +3583,7 @@
       "paper": "formats",
       "timing": "end",
       "keys": "spot(94) type(\" & #\") ⌘B ⌫ ⌘U ⌫ ⌦ Enter ⌫",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth &covered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth \\& covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-end-25",
@@ -3591,7 +3591,7 @@
       "paper": "formats",
       "timing": "end",
       "keys": "spot(94) Enter ⌫ type(\" _^\") ⌥⌫ ⌦ ⌥⌫ type(\"a\") ⌘⌫",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\ncovered the tray.\n\nLater notes were filed calmly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\n covered the tray.\n\nLater notes were filed calmly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-01",
@@ -3607,7 +3607,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(6,3) type(\" _^\") type(\" _^\") Enter spot(58) spot(92) ⌦",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\n _^ _^er notes were filed neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\n \\_\\textasciicircum{} \\_\\textasciicircum{}er notes were filed neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-03",
@@ -3639,7 +3639,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(37) Enter ⌫ type(\"x \") type(\" \\\\LaTeX \") type(\" & #\") type(\"a\") type(\" $5\")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummex  \\LaTeX  & #a \\$5d softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummex  \\LaTeX  \\& \\#a \\$5d softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-07",
@@ -3647,7 +3647,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(79) ⌦ type(\"x \") ⌘B type(\" & #\") type(\" 5%\") down",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes werx \\textbf{ & # 5\\%} filed neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes werx \\textbf{ \\& \\# 5\\%} filed neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-08",
@@ -3679,7 +3679,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(91) paste(\"Pasted note.\") type(\"x \") type(\" _^\") paste(\"Pasted note.\") ⌥⌫ type(\" \\\\LaTeX \") type(\" 5%\") ⌘I ⌘⇧Z",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummePasted note.x  _^Pasted  \\LaTeX  5\\%d softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummePasted note.x  \\_\\textasciicircum{}Pasted  \\LaTeX  5\\%d softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-12",
@@ -3687,7 +3687,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(79) paste(\"Pasted note.\") Enter ⌘I type(\" _^\") ⌦ ⌦ ⌫ ⌘⌫ ⌦ ⌘U",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes werPasted note.\n\niled neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes werPasted note.\n\n\\emph{ \\_}iled neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-13",
@@ -3695,7 +3695,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(13,3) ⌘I ⌥⌫ type(\" & #\") type(\"a\") ⌘Z",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth & #vered the tray.\n\nLater notes were filed neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth \\& \\#vered the tray.\n\nLater notes were filed neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-14",
@@ -3719,7 +3719,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(91) ⌫ type(\" \\\\LaTeX \") ⌫ ⌘B type(\" & #\") ⌦ type(\" \\\\underline{cup} on\")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} humm \\LaTeX & # \\underline{cup} on softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} humm \\LaTeX \\& \\# \\underline{cup} on softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-17",
@@ -3751,7 +3751,7 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(42) ⌘⌫ type(\" & #\") ⌦ down ⌦ type(\" \\\\underline{cup} on\") ⌦ ⌥⌫",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray. & # \\underline{cup} er notes were filed neatly.\n"
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray. \\& \\# \\underline{cup} er notes were filed neatly.\n"
     },
     {
       "id": "E-rnd-formats-coauthor-21",
@@ -3807,7 +3807,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(2) type(\" _^\") Enter type(\" \\\\underline{cup} on\") ⌘⌫ ⌫ ⌥⌫ type(\"a\") ⌫",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove. \n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove. \\_\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-every-03",
@@ -3815,7 +3815,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(52) ⌘B type(\"a\") type(\" & #\") type(\" $5\")",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check \\textbf{a & # \\$5}on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check \\textbf{a \\& \\# \\$5}on the shelf.\n"
     },
     {
       "id": "E-rnd-math-every-04",
@@ -3839,7 +3839,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(86) ⌘B ⌫ ⌦ type(\" & #\") ⌘Z",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove & \n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove \\& \n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-every-07",
@@ -3863,7 +3863,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(66,3) ⌘Z Enter ⌘B type(\" & #\") spot(66) ⌘Z ⌫ type(\" \\\\underline{cup} on\") ⌦ type(\"x \")",
-      "text": "\n\n\\textbf{ & \\underline{cup} onx }ing words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "\n\n\\textbf{ \\& \\underline{cup} onx }ing words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-every-10",
@@ -3895,7 +3895,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(23) Enter type(\" \\\\underline{cup} on\") ⌘B paste(\"Pasted note.\") ⌦ type(\" _^\") ⌫ spot(34) type(\"a\") ⌫",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n\n \\underline{cup} onPasted note. _\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n\n \\underline{cup} onPasted note. \\_\\textasciicircum{}\n"
     },
     {
       "id": "E-rnd-math-every-14",
@@ -3919,7 +3919,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(92,3) spot(13) type(\" & #\") Enter type(\"a\") type(\" _^\") ⌫ type(\" \\\\LaTeX \")",
-      "text": "Opening words of $t = 4$ pot & #\n\na _ \\LaTeX s, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pot \\& \\#\n\na \\_ \\LaTeX s, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-every-17",
@@ -3935,7 +3935,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(64) paste(\"Pasted note.\") ⌥⌫ ⌘B type(\" _^\") ⌘Z",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check Pasted \\textbf{ _}on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check Pasted \\textbf{ \\_}on the shelf.\n"
     },
     {
       "id": "E-rnd-math-every-19",
@@ -3943,7 +3943,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(69) type(\" $5\") ⌫ paste(\"Pasted note.\") Enter ⌘U type(\"a\") type(\" & #\")",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n \\$Pasted note.\n\n\\underline{a & #}Final check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n \\$Pasted note.\n\n\\underline{a \\& \\#}Final check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-every-20",
@@ -3991,7 +3991,7 @@
       "paper": "math",
       "timing": "every",
       "keys": "spot(50) ⌦ spot(42) type(\" _^\") type(\" $5\")",
-      "text": " _^ \\$5Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": " \\_\\textasciicircum{} \\$5Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-01",
@@ -3999,7 +3999,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(35) ⌘Z ⌘⌫ type(\" & #\") type(\"a\") ⌥⌫ type(\" \\\\underline{cup} on\") type(\"x \") ⌘I",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n &  \\underline{cup} onx \n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n \\& \\# \\underline{cup} onx \n"
     },
     {
       "id": "E-rnd-math-end-02",
@@ -4023,7 +4023,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(78) ⌘Z type(\" _^\") ⌘⇧Z Enter",
-      "text": " _^\n\nOpening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": " \\_\\textasciicircum{}\n\nOpening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-05",
@@ -4039,7 +4039,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(85) ⌘Z Enter type(\" $5\") type(\" $5\") ⌘U Enter type(\" _^\") ⌘⇧Z",
-      "text": "Opening words of $t = 4$ pot\n\n $5 $5\n\n _^s, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pot\n\n $5 $5\n\n \\_\\textasciicircum{}s, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-07",
@@ -4047,7 +4047,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(23) type(\" $5\") type(\"a\") ⌘B type(\" 5%\") ⌫ type(\" $5\") type(\" _^\")",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf. $5a 5 $5 _^\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf. $5a 5 $5 \\_\\textasciicircum{}\n"
     },
     {
       "id": "E-rnd-math-end-08",
@@ -4071,7 +4071,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(18,3) type(\" & #\") ⌘I ⌘⇧Z spot(7) ⌘B ⌫ ⌥⌫",
-      "text": " & #ning words of $t = 4$ ts, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": " \\& \\#ning words of $t = 4$ ts, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-11",
@@ -4095,7 +4095,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(43) Enter ⌥⌫ type(\" _^\") ⌫ spot(34,2) ⌘⌫ ⌘I type(\" 5%\") ⌘B type(\" 5%\")",
-      "text": "Opening words of $t = 4$ pot _s, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check \\emph{ 5\\%}\\textbf{\\emph{ 5\\%}} the shelf.\n"
+      "text": "Opening words of $t = 4$ pot \\_\\textasciicircum{}s, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check \\emph{ 5\\%}\\textbf{\\emph{ 5\\%}} the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-14",
@@ -4103,7 +4103,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(54) ⌫ spot(45) ⌘U ⌫ ⌘Z ⌘I type(\" & #\") ⌫ ⌥⌫ ⌫",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n\\emph{\\underline{ \\&}}Final check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-15",
@@ -4111,7 +4111,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(19) ⌘Z ⌘B ⌘I ⌥⌫ ⌦ type(\" & #\") ⌥⌫ ⌥⌫ Enter",
-      "text": "Opening words of $t = 4$  \n\n, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$  \\& \n\n, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-16",
@@ -4151,7 +4151,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(8) ⌘I type(\" \\\\LaTeX \") type(\" 5%\") ⌘Z type(\" _^\") type(\" $5\") ⌦ type(\" & #\")",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\\emph{ \\LaTeX  5 _^ \\$5 & #}\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\\emph{ \\LaTeX  5 \\_\\textasciicircum{} \\$5 & #}\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-21",
@@ -4159,7 +4159,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(76) ⌘I paste(\"Pasted note.\") type(\" \\\\LaTeX \") type(\" & #\") type(\" _^\") type(\" _^\") type(\" \\\\underline{cup} on\") ⌫ type(\" \\\\underline{cup} on\")",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check Pasted note. \\LaTeX  & # _^ _^ \\underline{cup} o \\underline{cup} onon the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check Pasted note. \\LaTeX  \\& \\# \\_\\textasciicircum{} \\_\\textasciicircum{} \\underline{cup} o \\underline{cup} onon the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-22",
@@ -4183,7 +4183,7 @@
       "paper": "math",
       "timing": "end",
       "keys": "spot(56) type(\" _^\") ⌘B Enter ⌘I down spot(51) ⌦",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove. _^\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove. \\_\\textasciicircum{}\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check on the shelf.\n"
     },
     {
       "id": "E-rnd-math-end-25",
@@ -4239,7 +4239,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(96) type(\" & #\") ⌘I ⌦ Enter",
-      "text": " & #\n\npening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": " \\& \\#\n\npening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-07",
@@ -4247,7 +4247,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(36) type(\" _^\") type(\" \\\\underline{cup} on\") spot(79) ⌥⌫ type(\" $5\")",
-      "text": " _^ \\underline{cup} onOpening words  \\$5$t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": " \\_\\textasciicircum{} \\underline{cup} onOpening words  \\$5$t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-08",
@@ -4271,7 +4271,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(10) ⌘Z ⌫ ⌘⌫ spot(90) type(\" _^\") type(\" & #\") type(\" \\\\LaTeX \") ⌥⌫ type(\" \\\\underline{cup} on\") type(\" & #\")",
-      "text": " _^ & #  \\underline{cup} on & #Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nby the window.\n"
+      "text": " \\_\\textasciicircum{} \\& \\#  \\underline{cup} on \\& \\#Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nby the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-11",
@@ -4287,7 +4287,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(42) Enter Enter type(\" & #\") ⌘⇧Z",
-      "text": "\n\n\n\n & #Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": "\n\n\n\n \\& \\#Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-13",
@@ -4311,7 +4311,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(56) ⌘B ⌦ type(\" & #\") type(\" 5%\") ⌥⌫ ⌥⌫ ⌥⌫",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\\textbf{ & }\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\\textbf{ \\& \\#}\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-16",
@@ -4319,7 +4319,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(15) type(\"a\") ⌫ ⌦ ⌫ type(\" _^\") type(\" _^\") type(\" _^\") spot(46,2)",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n _^ _^ _^inal check by the window.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n \\_\\textasciicircum{} \\_\\textasciicircum{} \\_\\textasciicircum{}inal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-17",
@@ -4343,7 +4343,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(60) ⌫ type(\" _^\") type(\" & #\") type(\" \\\\LaTeX \") spot(20,2) ⌘U ⌘B type(\"a\") paste(\"Pasted note.\")",
-      "text": " _^ & # \\LaTeX Opening words of $t = 4$ pots, and $x$ on the stove.\\textbf{\\underline{a}}Pasted note.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": " \\_\\textasciicircum{} \\& \\# \\LaTeX Opening words of $t = 4$ pots, and $x$ on the stove.\\textbf{\\underline{a}}Pasted note.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-20",
@@ -4359,7 +4359,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(74,3) ⌘Z Enter type(\" $5\") ⌘⇧Z Enter Enter type(\" _^\") ⌘⇧Z ⌦ type(\"a\")",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n \\$5\n\n\n\n _^a\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n \\$5\n\n\n\n \\_\\textasciicircum{}a\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-22",
@@ -4375,7 +4375,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(12,3) ⌫ type(\" 5%\") ⌘Z ⌘⌫ type(\" \\\\underline{cup} on\") spot(95) ⌦ type(\" \\\\underline{cup} on\") type(\" _^\") type(\"a\")",
-      "text": " \\underline{cup} onning words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window. \\underline{cup} on _^a\n"
+      "text": " \\underline{cup} onning words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window. \\underline{cup} on \\_\\textasciicircum{}a\n"
     },
     {
       "id": "E-rnd-math-coauthor-24",
@@ -4383,7 +4383,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(45) down type(\"x \") type(\" _^\") ⌘I ⌘U type(\"x \") Enter",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nx  _^\\emph{\\underline{x }}\n\nFinal check by the window.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nx  \\_\\textasciicircum{}\\emph{\\underline{x }}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-25",
@@ -4391,7 +4391,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(48) ⌦ type(\" $5\") Enter Enter type(\" & #\") paste(\"Pasted note.\") ⌘B ⌘U ⌫",
-      "text": " \\$5\n\n\n\n & #Pasted notepening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": " \\$5\n\n\n\n \\& \\#Pasted notepening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-citations-every-01",
@@ -4399,7 +4399,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(84,3) ⌫ type(\" & #\") ⌦ type(\"a\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n & #a one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n \\& \\#a one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-02",
@@ -4415,7 +4415,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(92) Enter type(\" _^\") ⌘Z spot(53,2) type(\" & #\") ⌦ type(\"a\") type(\"a\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n _ & #aaLine one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n \\_ \\& \\#aaLine one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-04",
@@ -4423,7 +4423,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(33,3) spot(97) type(\" \\\\underline{cup} on\") type(\" 5%\") paste(\"Pasted note.\") ⌘⌫ ⌦ type(\" 5%\") type(\" & #\") ⌦",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\n 5\\% & #od nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\n 5\\% \\& \\#od nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-05",
@@ -4439,7 +4439,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(77) ⌘B ⌘Z ⌦ ⌘⌫ down type(\" _^\") type(\" & #\") type(\" $5\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n _^ & # \\$5Extra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n \\_\\textasciicircum{} \\& \\# \\$5Extra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-07",
@@ -4447,7 +4447,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(6) type(\"a\") ⌦ Enter type(\" _^\") ⌫ type(\" \\\\LaTeX \") type(\"a\") ⌦ ⌘B",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\na\n\n _ \\LaTeX atra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\na\n\n \\_ \\LaTeX atra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-08",
@@ -4455,7 +4455,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(58) Enter ⌘I type(\" & #\") type(\" \\\\LaTeX \") ⌥⌫ ⌘Z type(\"x \") type(\" $5\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\ lin\n\n\\emph{ & # \\LaTeX x  \\$5}e two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\ lin\n\n\\emph{ \\& \\# \\LaTeX x  \\$5}e two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-09",
@@ -4471,7 +4471,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(96) type(\" _^\") ⌘Z type(\" \\\\underline{cup} on\") ⌘I ⌘U",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\n _ \\underline{cup} onExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\n \\_ \\underline{cup} onExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-11",
@@ -4487,7 +4487,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(27) Enter ⌘⌫ ⌫ ⌘B paste(\"Pasted note.\") ⌥⌫ type(\" _^\") Enter type(\"a\")",
-      "text": "Pasted  _^\n\naWe use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "Pasted  \\_\\textasciicircum{}\n\naWe use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-13",
@@ -4495,7 +4495,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(1) ⌘⇧Z ⌘⇧Z spot(63) type(\" 5%\") ⌘B ⌦ type(\" _^\") spot(51,2) ⌘Z",
-      "text": " 5\\% _e use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": " 5\\% \\_e use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-14",
@@ -4511,7 +4511,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(48,3) ⌘Z type(\" \\\\underline{cup} on\") ⌘I spot(21) ⌘B paste(\"Pasted note.\") ⌘Z type(\" _^\") Enter ⌘⌫",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n _^ \\underline{cup} one one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n \\_\\textasciicircum{} \\underline{cup} one one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-every-16",
@@ -4591,7 +4591,7 @@
       "paper": "citations",
       "timing": "every",
       "keys": "spot(52) type(\" 5%\") Enter type(\" & #\") Enter type(\" 5%\") Enter type(\" 5%\") ⌦ ⌫ spot(85)",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs s 5\\%\n\n & #\n\n 5\\%\n\n 5ood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs s 5\\%\n\n \\& \\#\n\n 5\\%\n\n 5ood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-01",
@@ -4607,7 +4607,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(51) spot(87) ⌫ ⌦ ⌘Z type(\" _^\") ⌦ type(\" 5%\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\ line two follows.E _^ 5\\%tra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\ line two follows.E \\_\\textasciicircum{} 5\\%tra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-03",
@@ -4623,7 +4623,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(83) type(\" 5%\") ⌦ type(\" & #\") ⌘U type(\" $5\") type(\" & #\") ⌘I",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}. 5\\% & #\\underline{ \\$5 & #}Line one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}. 5\\% \\& \\#\\underline{ \\$5 & #}Line one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-05",
@@ -4631,7 +4631,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(37) type(\" $5\") spot(2,2) ⌦ type(\" $5\") Enter ⌫ type(\"x \") type(\" _^\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to  $5write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}. $5x  _^Line one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to  $5write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}. $5x  \\_\\textasciicircum{}Line one\\\\ line two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-06",
@@ -4639,7 +4639,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(8) ⌘U ⌘Z type(\"x \") Enter type(\" _^\") ⌫ ⌘⇧Z ⌘I type(\" _^\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\\underline{x }\n\n _\\emph{ _^}\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\\underline{x }\n\n \\_\\emph{ \\_\\textasciicircum{}}\n"
     },
     {
       "id": "E-rnd-citations-end-07",
@@ -4671,7 +4671,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(45) ⌘U ⌘⌫ Enter ⌦ type(\" \\\\underline{cup} on\") type(\" _^\") ⌥⌫ type(\" & #\") ⌥⌫ ⌫",
-      "text": "\n\n \\underline{cup} on  &e use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "\n\n \\underline{cup} on \\_ \\& e use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-11",
@@ -4679,7 +4679,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(63) type(\" & #\") type(\" _^\") ⌘B type(\" \\\\underline{cup} on\") type(\" \\\\underline{cup} on\")",
-      "text": " & # _^\\textbf{ \\underline{cup} on \\underline{cup} on}We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": " \\& \\# \\_\\textasciicircum{}\\textbf{ \\underline{cup} on \\underline{cup} on}We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-12",
@@ -4687,7 +4687,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(6,3) ⌦ down ⌘Z type(\" _^\") Enter ⌘I ⌥⌫ spot(27) ⌥⌫ ⌦",
-      "text": "e use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExt _^ra mugs stood nearby.\n"
+      "text": "e use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExt \\_\\textasciicircum{}ra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-13",
@@ -4711,7 +4711,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(44) type(\" \\\\LaTeX \") ⌥⌫ type(\" & #\") ⌘I ⌫ type(\" \\\\LaTeX \")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.  &  \\LaTeX \n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.  \\&  \\LaTeX \n"
     },
     {
       "id": "E-rnd-citations-end-16",
@@ -4735,7 +4735,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(59) type(\" & #\") ⌘U ⌘Z ⌦ ⌘⇧Z",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\ line two follows. & Extra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\ line two follows. \\& Extra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-19",
@@ -4743,7 +4743,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(2) type(\"x \") ⌘Z ⌫ Enter type(\" & #\") ⌘Z ⌫ ⌘I Enter",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n &\n\n\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\n \\&\n\n\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-20",
@@ -4751,7 +4751,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(63,3) ⌘⇧Z type(\" & #\") ⌥⌫ type(\" \\\\underline{cup} on\") type(\" \\\\underline{cup} on\") type(\" \\\\underline{cup} on\") ⌦ ⌦ type(\" 5%\") ⌥⌫",
-      "text": " &  \\underline{cup} on \\underline{cup} on \\underline{cup} on 5e \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": " \\&  \\underline{cup} on \\underline{cup} on \\underline{cup} on 5e \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-21",
@@ -4759,7 +4759,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(56) type(\" 5%\") ⌘Z type(\" \\\\LaTeX \") ⌥⌫ ⌫ type(\" _^\") type(\" 5%\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}. 5 _^ 5\\%\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}. 5 \\_\\textasciicircum{} 5\\%\n\nLine one\\\\\nline two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-22",
@@ -4775,7 +4775,7 @@
       "paper": "citations",
       "timing": "end",
       "keys": "spot(67) ⌦ Enter ⌥⌫ ⌥⌫ type(\" _^\") ⌘I type(\" $5\") ⌥⌫",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\n _^\\emph{ } two follows.\n\nExtra mugs stood nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\n \\_\\textasciicircum{}\\emph{ } two follows.\n\nExtra mugs stood nearby.\n"
     },
     {
       "id": "E-rnd-citations-end-24",
@@ -4807,7 +4807,7 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(63) paste(\"Pasted note.\") ⌘U type(\" _^\") type(\" _^\") type(\" _^\") ⌘B type(\"a\") ⌘I ⌥⌫",
-      "text": "Pasted note.\\underline{ _^ _^ _^}We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n"
+      "text": "Pasted note.\\underline{ \\_\\textasciicircum{} \\_\\textasciicircum{} \\_\\textasciicircum{}}We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n"
     },
     {
       "id": "E-rnd-citations-coauthor-03",
@@ -4815,7 +4815,7 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(42) ⌦ ⌘I paste(\"Pasted note.\") ⌘U type(\" _^\") type(\"a\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nPasted note.\\underline{ _^a}xtra mugs waited nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nPasted note.\\underline{ \\_\\textasciicircum{}a}xtra mugs waited nearby.\n"
     },
     {
       "id": "E-rnd-citations-coauthor-04",
@@ -4879,7 +4879,7 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(36) ⌥⌫ type(\"a\") type(\" _^\") ⌘B ⌫",
-      "text": "a _We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n"
+      "text": "a \\_\\textasciicircum{}We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n"
     },
     {
       "id": "E-rnd-citations-coauthor-12",
@@ -4911,7 +4911,7 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(89) down type(\" _^\") type(\"a\") ⌦ type(\"x \") ⌦ ⌫ ⌥⌫ ⌫ ⌫",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby. \\_\n"
     },
     {
       "id": "E-rnd-citations-coauthor-16",
@@ -4927,7 +4927,7 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(87) ⌦ ⌘⇧Z Enter type(\" & #\") spot(14,2) ⌘B ⌫ ⌘B ⌘⇧Z ⌦",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nlinwo follows.\n\n\n\n & #xtra mugs waited nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nlinwo follows.\n\n\n\n \\& \\#xtra mugs waited nearby.\n"
     },
     {
       "id": "E-rnd-citations-coauthor-18",
@@ -4967,7 +4967,7 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(56) ⌫ ⌘⌫ type(\" & #\") ⌘B ⌘⇧Z down ⌦ ⌦ Enter type(\" & #\")",
-      "text": " & #\n\n & #ine one\\\\ line two follows.\n\nExtra mugs waited nearby.\n"
+      "text": " \\& \\#\n\n \\& \\#ine one\\\\ line two follows.\n\nExtra mugs waited nearby.\n"
     },
     {
       "id": "E-rnd-citations-coauthor-23",
@@ -4983,7 +4983,7 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(38) ⌫ ⌦ type(\" 5%\") type(\" & #\") type(\" 5%\") ⌥⌫",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes} 5\\% & # 5Line one\\\\ line two follows.\n\nExtra mugs waited nearby.\n"
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes} 5\\% \\& \\# 5Line one\\\\ line two follows.\n\nExtra mugs waited nearby.\n"
     },
     {
       "id": "E-rnd-citations-coauthor-25",
@@ -5039,7 +5039,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(16) spot(23) type(\" \\\\underline{cup} on\") type(\" & #\") spot(16,2) ⌫ ⌫ Enter",
-      "text": "Openi\n\ntext.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text. \\underline{cup} on & #\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Openi\n\ntext.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text. \\underline{cup} on \\& \\#\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-every-07",
@@ -5047,7 +5047,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(31) type(\" & #\") type(\" _^\") type(\" $5\") type(\" 5%\") ⌘Z",
-      "text": "Openin & # _^ \\$5 5g text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Openin \\& \\# \\_\\textasciicircum{} \\$5 5g text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-every-08",
@@ -5071,7 +5071,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(57) ⌦ type(\" & #\") type(\" \\\\underline{cup} on\") type(\"a\") type(\" 5%\")",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n & # \\underline{cup} ona 5\\%uiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n \\& \\# \\underline{cup} ona 5\\%uiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-every-11",
@@ -5095,7 +5095,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(69) type(\" _^\") ⌘Z ⌘U ⌘U type(\" _^\") type(\" \\\\underline{cup} on\") ⌘B ⌘Z spot(50) type(\"x \")",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.x }\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{ _ _^ \\underline{cup} oTwo porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.x }\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{ \\_ \\_\\textasciicircum{} \\underline{cup} oTwo porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-every-14",
@@ -5127,7 +5127,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(29) ⌦ type(\" _^\") ⌘I type(\"x \") type(\"a\") spot(72) Enter Enter",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n\n\n\n\nQuiet tail line. _^\\emph{x a}\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n\n\n\n\nQuiet tail line. \\_\\textasciicircum{}\\emph{x a}\n"
     },
     {
       "id": "E-rnd-figure-every-18",
@@ -5143,7 +5143,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(29) ⌘U ⌦ Enter ⌫ ⌥⌫ ⌫ type(\" \\\\underline{cup} on\") type(\" & #\")",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail \\underline{cup} on & #\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail \\underline{cup} on \\& \\#\n"
     },
     {
       "id": "E-rnd-figure-every-20",
@@ -5151,7 +5151,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(30) spot(21,2) ⌘Z ⌫ Enter ⌘⇧Z ⌫ type(\" _^\")",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\n _^re text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\n \\_\\textasciicircum{}re text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-every-21",
@@ -5159,7 +5159,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(66) ⌦ ⌘I ⌘B spot(47,2) Enter type(\" _^\") ⌦ type(\" & #\")",
-      "text": "Opening text.\n\n _^ & #\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\n \\_\\textasciicircum{} \\& \\#\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-every-22",
@@ -5167,7 +5167,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(42) type(\" _^\") type(\" $5\") type(\" & #\") ⌦ Enter type(\" \\\\underline{cup} on\") spot(47) Enter",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n _^ \\$5 & #\n\n \\underline{cup} onuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n \\_\\textasciicircum{} \\$5 & #\n\n \\underline{cup} onuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-every-23",
@@ -5191,7 +5191,7 @@
       "paper": "figure",
       "timing": "every",
       "keys": "spot(68) type(\" & #\") ⌫ ⌘⇧Z type(\" _^\")",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text. &  _^\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text. \\&  \\_\\textasciicircum{}\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-01",
@@ -5207,7 +5207,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(61) paste(\"Pasted note.\") type(\" & #\") ⌥⌫ down ⌦",
-      "text": "OpeninPasted note. & g text.\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "OpeninPasted note. \\& \\#g text.\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-03",
@@ -5231,7 +5231,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(25) type(\" & #\") ⌘U ⌘Z type(\" & #\") ⌦",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porce &  & #ain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porce \\&  \\& \\#ain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-06",
@@ -5263,7 +5263,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(21) type(\"x \") type(\" _^\") Enter type(\" 5%\") type(\" 5%\") type(\" $5\") paste(\"Pasted note.\") type(\"x \") ⌘U",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nx  _^\n\n 5\\% 5\\% \\$5Pasted note.x More text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nx  \\_\\textasciicircum{}\n\n 5\\% 5\\% \\$5Pasted note.x More text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-10",
@@ -5271,7 +5271,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(74,3) ⌘Z type(\" & #\") type(\" $5\") ⌘I",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line. & # \\$5\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line. \\& \\# \\$5\n"
     },
     {
       "id": "E-rnd-figure-end-11",
@@ -5279,7 +5279,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(12) type(\" & #\") ⌦ type(\" \\\\underline{cup} on\") type(\" 5%\") type(\" \\\\underline{cup} on\") ⌘Z ⌘B type(\"x \") Enter",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n & # \\underline{cup} on 5\\% \\underline{cup} o\\textbf{x }\n\nuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n \\& \\# \\underline{cup} on 5\\% \\underline{cup} o\\textbf{x }\n\nuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-12",
@@ -5319,7 +5319,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(99) ⌘⇧Z ⌘I ⌘B ⌘Z ⌦ type(\" & #\") type(\" _^\") ⌘Z",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{ & # _wo porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{ \\& \\# \\_wo porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-17",
@@ -5343,7 +5343,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(82) ⌘Z type(\" _^\") down type(\" \\\\underline{cup} on\") ⌘Z",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore  _^text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n \\underline{cup} o\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore  \\_\\textasciicircum{}text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\n \\underline{cup} o\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-20",
@@ -5367,7 +5367,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(58,3) type(\" \\\\underline{cup} on\") type(\" _^\") spot(4,2) ⌥⌫ Enter spot(91) ⌫",
-      "text": "Openig text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper}ettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet ta \\underline{cup} on _^line.\n"
+      "text": "Openig text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper}ettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet ta \\underline{cup} on \\_\\textasciicircum{}line.\n"
     },
     {
       "id": "E-rnd-figure-end-23",
@@ -5375,7 +5375,7 @@
       "paper": "figure",
       "timing": "end",
       "keys": "spot(97,3) ⌘B type(\" & #\") ⌦ type(\" \\\\LaTeX \") type(\" $5\") ⌦",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore \\textbf{ & # \\LaTeX  \\$5}\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore \\textbf{ \\& \\# \\LaTeX  \\$5}\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two porcelain cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-end-24",
@@ -5399,7 +5399,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(71) ⌘I ⌘U ⌘U ⌘Z type(\" _^\") ⌘⇧Z ⌘I ⌘Z ⌥⌫ ⌫",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.\\emph{ }}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-coauthor-02",
@@ -5415,7 +5415,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(18,3) ⌫ down type(\" & #\") ⌘I type(\"a\") ⌘B ⌦",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{\\emph{opper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\n & #\\emph{a}Quiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{\\emph{opper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\n \\& \\#\\emph{a}Quiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-coauthor-04",
@@ -5455,7 +5455,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(38) type(\" 5%\") ⌘U ⌘Z type(\" _^\") type(\"a\") Enter ⌘U ⌦ Enter Enter",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text. 5 _^a\n\n\n\n\n\n\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text. 5 \\_\\textasciicircum{}a\n\n\n\n\n\n\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-coauthor-09",
@@ -5519,7 +5519,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(73) ⌘B ⌦ ⌘⇧Z ⌥⌫ type(\" _^\") type(\" $5\") ⌘U type(\" \\\\underline{cup} on\") type(\" _^\") ⌦",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet  _^ \\$5\\underline{ cup} on _^ line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet  \\_\\textasciicircum{} \\$5\\underline{ cup} on _^ line.\n"
     },
     {
       "id": "E-rnd-figure-coauthor-17",
@@ -5543,7 +5543,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(77) ⌫ type(\" _^\") ⌘I type(\" $5\") type(\" _^\") type(\" 5%\")",
-      "text": "Opening text _^\\emph{ \\$5 _^ 5\\%}\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text \\_\\textasciicircum{}\\emph{ \\$5 _^ 5\\%}\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-coauthor-20",
@@ -5559,7 +5559,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(9) paste(\"Pasted note.\") type(\" _^\") type(\" _^\") ⌘B",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Pasted note. _^ _^Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Pasted note. \\_\\textasciicircum{} \\_\\textasciicircum{}Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-coauthor-22",
@@ -5583,7 +5583,7 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(5) ⌘⇧Z type(\" \\\\LaTeX \") spot(34) type(\"a\") type(\"x \") ⌘⌫ ⌫ type(\" _^\") ⌘B type(\" 5%\")",
-      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{ _^\\textbf{ 5\\%}tle. \\LaTeX }\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
+      "text": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{ \\_\\textasciicircum{}\\textbf{ 5\\%}tle. \\LaTeX }\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n"
     },
     {
       "id": "E-rnd-figure-coauthor-25",
@@ -5599,7 +5599,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(57) paste(\"Pasted note.\") Enter type(\" \\\\underline{cup} on\") type(\" \\\\LaTeX \") type(\" & #\") type(\" & #\") type(\" _^\")",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Pasted note. \\underline{cup} on \\LaTeX  & # & # _^Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Pasted note. \\underline{cup} on \\LaTeX  \\& \\# \\& \\# \\_\\textasciicircum{}Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-every-02",
@@ -5631,7 +5631,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(0,3) type(\"x \") type(\" $5\") ⌦ ⌘⌫ type(\" _^\") spot(22) ⌥⌫",
-      "text": " _^ary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial rations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": " \\_\\textasciicircum{}ary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial rations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-every-06",
@@ -5639,7 +5639,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(84) type(\"a\") ⌘Z type(\" \\\\underline{cup} on\") ⌘B Enter ⌘⇧Z type(\" & #\") ⌘I ⌫ ⌫",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ \\underline{cup} on\\textbf{ &}Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ \\underline{cup} on\\textbf{ \\& }Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-every-07",
@@ -5647,7 +5647,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(35) type(\" _^\") type(\"x \") ⌫ ⌘Z ⌦ spot(42,2) type(\"x \") ⌦",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nx sing note here. _^x \n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nx sing note here. \\_\\textasciicircum{}x \n"
     },
     {
       "id": "E-rnd-table-every-08",
@@ -5663,7 +5663,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(9) ⌘B type(\" _^\") type(\" \\\\LaTeX \") ⌘⇧Z type(\" & #\") spot(68)",
-      "text": "\\textbf{ _^ \\LaTeX  & #}Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "\\textbf{ \\_\\textasciicircum{} \\LaTeX  \\& \\#}Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-every-10",
@@ -5695,7 +5695,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(69) ⌦ Enter ⌘B type(\" _^\") type(\" 5%\") ⌥⌫ ⌫ ⌦ type(\" \\\\LaTeX \")",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\n\n\n\\textbf{ _^  \\LaTeX }osing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\n\n\n\\textbf{ \\_\\textasciicircum{}  \\LaTeX }osing note here.\n"
     },
     {
       "id": "E-rnd-table-every-14",
@@ -5727,7 +5727,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(20) down ⌫ ⌫ type(\" _^\") type(\" _^\") type(\" _^\") ⌫",
-      "text": "Summary of trials. _^ _^ _Closing note here.\n"
+      "text": "Summary of trials. \\_\\textasciicircum{} \\_\\textasciicircum{} \\_\\textasciicircum{}Closing note here.\n"
     },
     {
       "id": "E-rnd-table-every-18",
@@ -5743,7 +5743,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(48) ⌘Z Enter ⌘⇧Z type(\" & #\")",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ & #Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ \\& \\#Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-every-20",
@@ -5767,7 +5767,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(1) ⌘Z ⌘B ⌘U type(\" & #\") type(\" 5%\") ⌘Z type(\" \\\\LaTeX \")",
-      "text": "Summary o\\textbf{\\underline{ & # 5 \\LaTeX }}f trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary o\\textbf{\\underline{ \\& \\# 5 \\LaTeX }}f trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-every-23",
@@ -5783,7 +5783,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(66) type(\" & #\") type(\"x \") ⌫ ⌘⇧Z type(\" & #\") ⌥⌫ ⌫ type(\"x \")",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ & #x &x Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ \\& \\#x \\& x Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-every-25",
@@ -5791,7 +5791,7 @@
       "paper": "table",
       "timing": "every",
       "keys": "spot(83,3) ⌥⌫ ⌘U ⌫ type(\" & #\") type(\" 5%\") Enter type(\" 5%\") type(\" $5\")",
-      "text": "Summary of & # 5\\%\n\n 5\\% \\$5\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of \\& \\# 5\\%\n\n 5\\% \\$5\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-end-01",
@@ -5807,7 +5807,7 @@
       "paper": "table",
       "timing": "end",
       "keys": "spot(96) down type(\"x \") ⌦ type(\" 5%\") type(\" & #\")",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nx  5\\% & #losing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nx  5\\% \\& \\#losing note here.\n"
     },
     {
       "id": "E-rnd-table-end-03",
@@ -5823,7 +5823,7 @@
       "paper": "table",
       "timing": "end",
       "keys": "spot(52) type(\" \\\\LaTeX \") ⌦ type(\" \\\\underline{cup} on\") type(\" & #\") type(\"a\") ⌥⌫ ⌘I ⌫",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing n \\LaTeX  \\underline{cup} on &te here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing n \\LaTeX  \\underline{cup} on \\& \\#te here.\n"
     },
     {
       "id": "E-rnd-table-end-05",
@@ -5887,7 +5887,7 @@
       "paper": "table",
       "timing": "end",
       "keys": "spot(33,3) Enter type(\"x \") type(\" _^\") ⌦ type(\" \\\\LaTeX \") type(\" & #\") ⌥⌫ ⌥⌫ ⌘U down",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\n\n\nx  _^ \\LaTeX  ing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\n\n\nx  \\_\\textasciicircum{} \\LaTeX  \\& ing note here.\n"
     },
     {
       "id": "E-rnd-table-end-13",
@@ -5911,7 +5911,7 @@
       "paper": "table",
       "timing": "end",
       "keys": "spot(21) ⌘⌫ type(\" & #\") type(\" \\\\LaTeX \") Enter type(\" 5%\") ⌫ ⌘B",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ & # \\LaTeX  5Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ \\& \\# \\LaTeX  5Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-end-16",
@@ -5959,7 +5959,7 @@
       "paper": "table",
       "timing": "end",
       "keys": "spot(32) Enter ⌦ type(\" _^\") ⌘B type(\" 5%\") ⌫ type(\"a\")",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations. _^\\textbf{ 5a}}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations. \\_\\textasciicircum{}\\textbf{ 5a}}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-end-22",
@@ -5983,7 +5983,7 @@
       "paper": "table",
       "timing": "end",
       "keys": "spot(30) Enter type(\" & #\") ⌫ type(\" & #\") type(\"a\") type(\" $5\") ⌦ ⌥⌫ type(\" _^\") ⌘U",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ &  & #a  _^rial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{ \\&  \\& \\#a  \\_\\textasciicircum{}rial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-end-25",
@@ -5991,7 +5991,7 @@
       "paper": "table",
       "timing": "end",
       "keys": "spot(38) ⌥⌫ type(\" _^\") ⌘B ⌘B",
-      "text": "Summary of  _^\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
+      "text": "Summary of  \\_\\textasciicircum{}\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note here.\n"
     },
     {
       "id": "E-rnd-table-coauthor-01",
@@ -5999,7 +5999,7 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(90) ⌘Z type(\" & #\") ⌘B Enter",
-      "text": " & #\n\nSummary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n"
+      "text": " \\& \\#\n\nSummary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n"
     },
     {
       "id": "E-rnd-table-coauthor-02",
@@ -6015,7 +6015,7 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(41) paste(\"Pasted note.\") type(\" & #\") ⌫ paste(\"Pasted note.\") spot(87) type(\"a\")",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.Pasted note. & Pasted note.}\n\\end{table}\n\naClosing note now.\n"
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.Pasted note. \\& Pasted note.}\n\\end{table}\n\naClosing note now.\n"
     },
     {
       "id": "E-rnd-table-coauthor-04",
@@ -6111,7 +6111,7 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(1) ⌘U ⌘B type(\" _^\") type(\" _^\") type(\"a\") ⌘U",
-      "text": "Summary o\\textbf{\\underline{ _^ _^a}}f trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n"
+      "text": "Summary o\\textbf{\\underline{ \\_\\textasciicircum{} \\_\\textasciicircum{}a}}f trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n"
     },
     {
       "id": "E-rnd-table-coauthor-16",
@@ -6183,7 +6183,7 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(74) ⌘⇧Z ⌥⌫ type(\" $5\") type(\" $5\") ⌘U paste(\"Pasted note.\") type(\" _^\") ⌘U type(\" _^\")",
-      "text": "Summary of  $5 $5Pasted note. _^\\underline{ _^}\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n"
+      "text": "Summary of  $5 $5Pasted note. \\_\\textasciicircum{}\\underline{ \\_\\textasciicircum{}}\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n"
     },
     {
       "id": "E-rnd-table-coauthor-25",
@@ -6239,7 +6239,7 @@
       "paper": "preamble",
       "timing": "every",
       "keys": "spot(9) ⌥⌫ ⌘⌫ Enter type(\" \\\\LaTeX \") ⌘Z type(\" _^\") type(\"a\") ⌥⌫ type(\" $5\") Enter",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\n\n   \\$5\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\n\n  \\_\\textasciicircum{} \\$5\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-every-07",
@@ -6263,7 +6263,7 @@
       "paper": "preamble",
       "timing": "every",
       "keys": "spot(13,3) ⌘⌫ ⌘B type(\"a\") type(\" \\\\underline{cup} on\") type(\" _^\") down ⌘Z ⌦",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled\\textbf{a \\underline{cup} on _}the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled\\textbf{a \\underline{cup} on \\_}the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-every-10",
@@ -6335,7 +6335,7 @@
       "paper": "preamble",
       "timing": "every",
       "keys": "spot(31) type(\" & #\") ⌘I type(\"a\") ⌫ type(\" \\\\underline{cup} on\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled & # \\underline{cup} on on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled \\& \\# \\underline{cup} on on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-every-19",
@@ -6343,7 +6343,7 @@
       "paper": "preamble",
       "timing": "every",
       "keys": "spot(24) ⌦ type(\" & #\") paste(\"Pasted note.\") Enter ⌘I",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n & #Pasted note.\n\nne pot boiled on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n \\& \\#Pasted note.\n\nne pot boiled on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-every-20",
@@ -6367,7 +6367,7 @@
       "paper": "preamble",
       "timing": "every",
       "keys": "spot(49) type(\" 5%\") ⌘U ⌦ type(\" \\\\underline{cup} on\") type(\" & #\") type(\" \\\\LaTeX \") type(\"x \") ⌘Z ⌫",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled 5\\% \\underline{cup} on & # \\LaTeX on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled 5\\% \\underline{cup} on \\& \\# \\LaTeX on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-every-23",
@@ -6391,7 +6391,7 @@
       "paper": "preamble",
       "timing": "every",
       "keys": "spot(77) ⌘I ⌘I type(\" \\\\LaTeX \") type(\"x \") ⌥⌫ type(\" _^\") type(\" _^\") ⌫ ⌘⌫",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested beside it. \\LaTeX  \\_\\textasciicircum{} \\_\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-01",
@@ -6415,7 +6415,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(30,3) Enter type(\" _^\") ⌦ Enter ⌘Z type(\" $5\") spot(48) type(\" _^\") ⌘I type(\" \\\\LaTeX \")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\n\n _^ \\$5pot boiled on the stove.\n\nTwo cups rested beside it. _^\\emph{ \\LaTeX }\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\n\n \\_\\textasciicircum{} \\$5pot boiled on the stove.\n\nTwo cups rested beside it. \\_\\textasciicircum{}\\emph{ \\LaTeX }\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-04",
@@ -6447,7 +6447,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(40) ⌘Z ⌘U ⌫ type(\" _^\") spot(30) ⌦",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nne pot boiled on the stove.\n\nTwo cups res _^ed beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nne pot boiled on the stove.\n\nTwo cups res \\_\\textasciicircum{}ed beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-08",
@@ -6495,7 +6495,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(72) spot(69) ⌫ type(\"a\") paste(\"Pasted note.\") type(\" _^\") type(\"x \") type(\" 5%\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.aPasted note. _^x  5\\%Two cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.aPasted note. \\_\\textasciicircum{}x  5\\%Two cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-14",
@@ -6503,7 +6503,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(65) ⌘I type(\"a\") ⌘Z ⌫ type(\" _^\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested beside it _^\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested beside it \\_\\textasciicircum{}\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-15",
@@ -6519,7 +6519,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(87) type(\" & #\") ⌘U type(\"x \") ⌫ ⌦ type(\" $5\") Enter Enter",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n & #\\underline{x \\$5}\n\n\n\nwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n \\& \\#\\underline{x \\$5}\n\n\n\nwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-17",
@@ -6535,7 +6535,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(13) type(\" _^\") type(\"x \") ⌘Z ⌘Z ⌫ spot(14,2) ⌘⇧Z ⌘Z spot(88,2)",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled _^ on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled \\_\\textasciicircum{} on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-19",
@@ -6543,7 +6543,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(79) paste(\"Pasted note.\") ⌘B paste(\"Pasted note.\") ⌘U type(\" & #\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiledPasted note.Pasted note.\\underline{ & #} on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiledPasted note.Pasted note.\\underline{ \\& \\#} on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-20",
@@ -6559,7 +6559,7 @@
       "paper": "preamble",
       "timing": "end",
       "keys": "spot(97) ⌫ ⌫ ⌘⇧Z ⌘Z type(\" \\\\LaTeX \") type(\" _^\") type(\" $5\") ⌥⌫",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boile \\LaTeX  _^  on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boile \\LaTeX  \\_\\textasciicircum{}  on the stove.\n\nTwo cups rested beside it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-end-22",
@@ -6607,7 +6607,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(1) ⌘U type(\" & #\") ⌫ ⌘⌫ type(\" $5\") ⌘U spot(83,2) type(\" 5%\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n \\$5 on the stove.\n\nTwo cups rested near it. 5\\%\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled\\underline{ \\&  \\$5} on the stove.\n\nTwo cups rested near it. 5\\%\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-03",
@@ -6647,7 +6647,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(25) Enter ⌥⌫ spot(66) type(\" & #\") ⌥⌫ ⌘I paste(\"Pasted note.\") ⌘⌫ type(\" _^\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n _^One pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n \\_\\textasciicircum{}One pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-08",
@@ -6655,7 +6655,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(60) ⌥⌫ Enter ⌘Z ⌫ type(\" & #\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n & #One pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n \\& \\#One pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-09",
@@ -6663,7 +6663,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(49) ⌦ type(\" _^\") ⌦ ⌦",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled _^ the stove.\n\nTwo cups rested near it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled \\_\\textasciicircum{} the stove.\n\nTwo cups rested near it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-10",
@@ -6679,7 +6679,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(7) ⌘Z down type(\"a\") type(\" & #\") Enter type(\" 5%\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\na & #\n\n 5\\%\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\na \\& \\#\n\n 5\\%\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-12",
@@ -6695,7 +6695,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(89) ⌘B ⌘⌫ ⌥⌫ ⌦ type(\" _^\") ⌘Z ⌫ spot(73) type(\"a\") type(\" _^\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boileda _^ on the stove. \n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled a \\_\\textasciicircum{}on the stove. \\_\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-14",
@@ -6711,7 +6711,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(4,3) ⌫ Enter Enter Enter type(\" _^\") ⌘B",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rest\n\n\n\n\n\n _^near it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rest\n\n\n\n\n\n \\_\\textasciicircum{}near it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-16",
@@ -6743,7 +6743,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(35,3) Enter type(\" _^\") ⌦ Enter ⌘I ⌘B",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\n _^\n\n\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\n \\_\\textasciicircum{}\n\n\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-20",

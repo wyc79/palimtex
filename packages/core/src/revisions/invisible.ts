@@ -1,3 +1,4 @@
+import { halfAlone } from '../source/inline.js';
 import type { SourceOp } from '../source/ops.js';
 import { isProposedRevision } from './status.js';
 import type { Revision } from './types.js';
@@ -92,6 +93,57 @@ export function findAddedInvisibleCharacters(
           message: `${revision.revisionId} adds a ${name} (${codePoint}) to ${op.relPath}${line !== undefined ? ` at line ${line}` : ''}: "${excerpt}". Accepting it puts an invisible character into the file; if it was meant as an ordinary space or nothing, propose the text again without it.`,
         });
       }
+    }
+  }
+  return findings;
+}
+
+export interface HalfPairWarning {
+  kind: 'half_pair';
+  revisionId: string;
+  relPath: string;
+  half: string;
+  other: string;
+  message: string;
+}
+
+export type ProposalWarning = InvisibleCharacterFinding | HalfPairWarning;
+
+const TEX_EXT_RE = /\.(?:tex|ltx|sty|cls)$/i;
+
+/**
+ * LaTeX suggestions that leave half of a pair (`{` without `}`, `\begin{...}` without `\end{...}`,
+ * unmatched `}`, or lone `$`) in a TeX file: a plain-language warning for agents (KF D190),
+ * never a refusal.
+ */
+export function findHalfPairWarnings(
+  revisions: ReadonlyArray<Pick<Revision, 'revisionId' | 'status' | 'sourceOps'>>,
+  textOf: (relPath: string) => string | undefined,
+): HalfPairWarning[] {
+  const findings: HalfPairWarning[] = [];
+  for (const revision of revisions) {
+    if (!isProposedRevision(revision)) continue;
+    const opsByFile = new Map<string, SourceOp[]>();
+    for (const op of revision.sourceOps) {
+      if (!TEX_EXT_RE.test(op.relPath)) continue;
+      const list = opsByFile.get(op.relPath);
+      if (list) list.push(op);
+      else opsByFile.set(op.relPath, [op]);
+    }
+    for (const [relPath, ops] of opsByFile) {
+      const text = textOf(relPath);
+      if (text === undefined) continue;
+      const alone = halfAlone(text, ops);
+      if (!alone) continue;
+      const where = alone.words ? ` ${alone.isEnd ? 'after' : 'before'} “${alone.words}”` : '';
+      findings.push({
+        kind: 'half_pair',
+        revisionId: revision.revisionId,
+        relPath,
+        half: alone.half,
+        other: alone.other,
+        message: `${revision.revisionId} leaves ${alone.half}${where} in ${relPath} without a matching ${alone.other} and may break LaTeX compilation. Add the ${alone.other} or remove the ${alone.half}.`,
+      });
     }
   }
   return findings;

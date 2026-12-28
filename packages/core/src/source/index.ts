@@ -12,12 +12,22 @@ export {
   type TextSelectionRange,
 } from './edit-history.js';
 export {
+  endingFormats,
+  halfAlone,
+  halfPairMessage,
+  halvesLeft,
+  isInCommand,
+  leavesHalf,
   loneDollar,
   tokenizeInline,
+  waitsForHalf,
   withDollarSigns,
+  withPairs,
+  type HalfAlone,
   type InlineToken,
   type InlineTokenKind,
   type InlineTokenMeta,
+  type SuggestedEdit,
 } from './inline.js';
 export {
   OpError,

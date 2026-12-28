@@ -10,6 +10,7 @@ import {
   NativeEditingController,
   SuggestedText,
   createNativeEditingPlugins,
+  diffProjectedBlocksToSourceOps,
   palimtexSchema,
   percentInWords,
   projectLatexToDoc,
@@ -22,6 +23,8 @@ import {
   toggleUnderlineCommand,
   wordsAsLatex,
 } from '@palimtex/webview-doc';
+import { Page } from './support/editing.js';
+import { markOf } from '../src/layout.js';
 import { drawnAnew, formatsAfter, selectionAfter, textOfPage } from '../src/redrawn.js';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
@@ -691,4 +694,104 @@ describe('M7: \\underline{...} typed by hand ends underline after }', () => {
       expect(applyOps(source, ops)).toBe(expected);
     },
   );
+});
+
+describe('KF-D189 (207): &, #, _, ^ typed among words in Editing are written as LaTeX signs', () => {
+  const PAPER = [
+    '\\section{Boiling}',
+    '',
+    'It \\textbf{sang} by $t^2$.',
+    '',
+    '\\begin{itemize}',
+    '  \\item Cups',
+    '\\end{itemize}',
+    '',
+    '\\begin{figure}',
+    '\\includegraphics{kettle}',
+    '\\caption{A kettle.}',
+    '\\end{figure}',
+    '',
+    '\\begin{equation}',
+    '  a = b^2',
+    '\\end{equation}',
+    '',
+  ].join('\n');
+
+  const at = (words: string, source = PAPER, mode: 'editing' | 'suggesting' = 'editing') => {
+    const controller = new NativeEditingController({ relPath: 'main.tex', source, mode });
+    const { doc, tr } = controller.getState();
+    const place = findTextCursor(controller, words);
+    controller.dispatch(tr.setSelection(TextSelection.create(doc, place)));
+    return controller;
+  };
+
+  it.each(['Boiling', 'It ', 'sang', 'Cups', 'A kettle.'])(
+    'escapes typed &, #, _, ^ after “%s” and round-trips losslessly',
+    (words) => {
+      const controller = at(words);
+      controller.typeText(' R&D #1 a_b x^2');
+      const expected = PAPER.replace(words, `${words} R\\&D \\#1 a\\_b x\\textasciicircum{}2`);
+      expect(controller.getSource()).toBe(expected);
+      const proj = projectLatexToDoc(controller.getSource());
+      expect(diffProjectedBlocksToSourceOps(expected, 'main.tex', proj, proj.doc)).toEqual([]);
+      expect(markOf('\\textasciicircum{}')).toBe('^');
+
+      const page = new Page(PAPER, { nativePlugins: true }).at(words);
+      for (const ch of ' R&D #1 a_b x^2') page.typeKeys(ch).drawn();
+      expect(page.text).toBe(expected);
+    },
+  );
+
+  it('does not escape &, #, _, ^ when pasted', () => {
+    const controller = at('Cups');
+    const { tr } = controller.getState();
+    controller.dispatch(
+      tr.insertText(' & # _ ^ 5%').setMeta('paste', true).setMeta('uiEvent', 'paste'),
+    );
+    expect(controller.getSource()).toBe(PAPER.replace('Cups', 'Cups & # _ ^ 5\\%'));
+  });
+
+  it('does not escape &, #, _, ^ in Suggesting mode', () => {
+    const controller = at('Cups', PAPER, 'suggesting');
+    for (const ch of ' & # _ ^') controller.typeText(ch);
+    const words = controller.getState().doc.textBetween(0, controller.getState().doc.content.size);
+    expect(words).toContain('Cups & # _ ^');
+  });
+
+  it('never escapes inside math ($...$, \\(...\\), \\[...\\])', () => {
+    const dollar = at('It ');
+    for (const ch of '$x_1^2 & #1$ ') dollar.typeText(ch);
+    expect(dollar.getSource()).toContain('It $x_1^2 & #1$ \\textbf{sang}');
+
+    const paren = at('It ');
+    for (const ch of '\\(a_1^2\\) ') paren.typeText(ch);
+    expect(paren.getSource()).toContain('It \\(a_1^2\\) \\textbf{sang}');
+
+    const bracket = at('It ');
+    for (const ch of '\\[b_1^2\\] ') bracket.typeText(ch);
+    expect(bracket.getSource()).toContain('It \\[b_1^2\\] \\textbf{sang}');
+  });
+
+  it('never escapes inside URLs', () => {
+    const url = at('It ');
+    for (const ch of 'See https://example.com/a_b?x=1&y=2#sec then a_b') url.typeText(ch);
+    expect(url.getSource()).toContain('See https://example.com/a_b?x=1&y=2#sec then a\\_b');
+
+    const www = at('Cups');
+    for (const ch of ' www.example.org/foo^bar&q=1') www.typeText(ch);
+    expect(www.getSource()).toContain('Cups www.example.org/foo^bar&q=1');
+  });
+
+  it('never escapes inside \\verb or command names/arguments or \\^', () => {
+    const verb = at('It ');
+    for (const ch of '\\verb|a_b#c&d^e| and x_1') verb.typeText(ch);
+    expect(verb.getSource()).toContain('\\verb|a_b#c&d^e| and x\\_1');
+
+    const cite = at('It ');
+    for (const ch of '\\cite{smith_2020} \\ref{sec_1} \\foo[opt_1]{arg_1#2} \\^o')
+      cite.typeText(ch);
+    expect(cite.getSource()).toContain(
+      '\\cite{smith_2020} \\ref{sec_1} \\foo[opt_1]{arg_1#2} \\^o',
+    );
+  });
 });

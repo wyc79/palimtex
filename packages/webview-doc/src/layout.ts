@@ -47,6 +47,7 @@ const MARKS: Record<string, string> = {
   S: '\u00a7',
   LaTeX: 'LaTeX',
   TeX: 'TeX',
+  textasciicircum: '^',
 };
 
 /** The mark a command stands for (`\textbullet{}` is a bullet), or null. */

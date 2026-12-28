@@ -43,6 +43,7 @@ import {
   textChanges,
   tokenizeInline,
   typedChange,
+  waitsForHalf,
   withShownNames,
   writersOf,
 } from '@palimtex/core/browser';
@@ -79,6 +80,7 @@ import {
   type PicturePlace,
   PictureTray,
   WebviewPictureDesk,
+  pastedFiles,
   showPictureLarge,
 } from './pictures.js';
 import {
@@ -94,6 +96,7 @@ import {
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
+  typedSigns,
   wordsAsLatex,
 } from './editing.js';
 import { copiedText, createClipboardPlugin, hasSuggestion } from './copied-text.js';
@@ -162,7 +165,6 @@ import { type WrittenRun, writerDecorations } from './who-wrote.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
-  type HalfAlone,
   patchRevisionIdsOnMarks,
   type SuggestedEdit,
   rewriteSuggestingTransaction,
@@ -188,16 +190,7 @@ const NOT_SAVED =
   'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
 const NOT_WRITTEN =
   'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
-/** What waits on the page for the other half of a pair (KF D144): which one, and what to do. */
-const waitsFor = (alone: HalfAlone | undefined): string => {
-  if (!alone)
-    return 'Not a suggestion yet: a change leaves one half of a pair in the LaTeX without the other. It is kept here until the other half is there, or this one is taken out too.';
-  const { half, other, words, isEnd } = alone;
-  const which = `the ${half}${words && ` ${isEnd ? 'after' : 'before'} “${words}”`}`;
-  return half === '$'
-    ? `Not a suggestion yet: ${which}. A second $ makes it a formula. Once you leave the paragraph, it is a dollar sign.`
-    : `Not a suggestion yet: ${which} has no ${other}. What you typed there is kept here, and is suggested once you type the ${other}, or take the ${half} out.`;
-};
+const waitsFor = waitsForHalf;
 const STAYS = ' Until then this stays in Suggesting.';
 
 interface VsCodeWebviewApi {
@@ -3264,6 +3257,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const composed = [room.selection.from, view.state.selection.to] as const;
       const signs = percentSigns(view.state, [composed]);
       if (signs) view.updateState(view.state.apply(signs));
+      if (currentMode === 'editing') {
+        const more = typedSigns(view.state, [composed]);
+        if (more) view.updateState(view.state.apply(more));
+      }
       if (currentMode === 'suggesting') suggestComposed(before);
     }
     for (const msg of heldWhileComposing.splice(0)) receive(msg);
@@ -3833,7 +3830,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
       void handleImageFile(file);
     }
   });
+  editorHost.addEventListener(
+    'paste',
+    (e: ClipboardEvent) => {
+      if (!docBoxShown()) return;
+      const files = e.clipboardData ? pastedFiles(e.clipboardData) : [];
+      const file = files.find((f) => f.type.startsWith('image/'));
+      if (file) {
+        e.preventDefault();
+        e.stopPropagation();
+        popPictures.give([file]);
+      }
+    },
+    true,
+  );
   editorHost.addEventListener('paste', (e: ClipboardEvent) => {
+    if (docBoxShown()) return;
     const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
     if (file) {
       e.preventDefault();

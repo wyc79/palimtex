@@ -2831,4 +2831,32 @@ describe('the tools', () => {
       '{"at":"~\\\\other"}',
     );
   });
+
+  it('KF-D190 (250): suggest_edits with half of a pair records and warns, does not refuse', async () => {
+    const result = await use('suggest_edits', {
+      summary: 'Left brace open',
+      edits: [
+        {
+          file: 'sections/introduction.tex',
+          original: 'round-trip fidelity rate',
+          replacement: '{round-trip fidelity rate',
+          reason: 'Test half pair warning',
+        },
+      ],
+    });
+    expect(result.failed).toBeUndefined();
+    const body = JSON.parse(result.text) as {
+      suggestions: string[];
+      warnings?: Array<{ kind: string; half: string; other: string; message: string }>;
+    };
+    expect(body.suggestions).toHaveLength(1);
+    expect(body.warnings).toEqual([
+      expect.objectContaining({
+        kind: 'half_pair',
+        half: '{',
+        other: '}',
+        message: expect.stringMatching(/may break.*compilation/i) as string,
+      }),
+    ]);
+  });
 });

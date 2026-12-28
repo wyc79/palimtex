@@ -83,7 +83,11 @@ import {
 } from '../source/ops.js';
 import { opsAfter } from '../source/edit-history.js';
 import { linePatch } from '../source/line-diff.js';
-import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
+import {
+  findAddedInvisibleCharacters,
+  findHalfPairWarnings,
+  type ProposalWarning,
+} from './invisible.js';
 import { withoutMark } from '../util/encoding.js';
 import { listed } from '../util/format.js';
 import { canonicalJson } from '../util/canonical-json.js';
@@ -172,7 +176,10 @@ export {
 export {
   INVISIBLE_CHARACTERS,
   findAddedInvisibleCharacters,
+  findHalfPairWarnings,
+  type HalfPairWarning,
   type InvisibleCharacterFinding,
+  type ProposalWarning,
 } from './invisible.js';
 
 export type {
@@ -2020,7 +2027,12 @@ export function proposeRevisions(
   root: string,
   actor: EventActor,
   input: ProposeRevisionsInput,
-): { batch: RevisionBatch; revisions: Revision[]; round: ProposalRound | null } {
+): {
+  batch: RevisionBatch;
+  revisions: Revision[];
+  round: ProposalRound | null;
+  warnings?: ProposalWarning[];
+} {
   let result:
     { batch: RevisionBatch; revisions: Revision[]; round: ProposalRound | null } | undefined;
 
@@ -2035,7 +2047,12 @@ export function proposeRevisions(
     return built.drafts;
   });
 
-  return result!;
+  const textOf = textReader(root, input.unsavedTexts);
+  const warnings: ProposalWarning[] = [
+    ...findAddedInvisibleCharacters(result!.revisions, textOf),
+    ...findHalfPairWarnings(result!.revisions, textOf),
+  ];
+  return warnings.length > 0 ? { ...result!, warnings } : result!;
 }
 
 /**
@@ -2257,13 +2274,21 @@ export function supersedeRevisions(
   batch: RevisionBatch;
   revisions: Revision[];
   round: ProposalRound | null;
+  warnings?: ProposalWarning[];
 } {
   const uniqueOldIds = [...new Set(oldRevisionIds)];
   if (uniqueOldIds.length === 0) {
     throw new ReviewError('REVISION_NOT_FOUND', 'At least one revisionId is required to supersede');
   }
 
-  let out: ReturnType<typeof supersedeRevisions> | undefined;
+  let out:
+    | {
+        supersededRevisionIds: string[];
+        batch: RevisionBatch;
+        revisions: Revision[];
+        round: ProposalRound | null;
+      }
+    | undefined;
 
   transact(root, actor, (state) => {
     assertMayReplace(root, state, actor, uniqueOldIds);
@@ -2296,7 +2321,12 @@ export function supersedeRevisions(
     return [...before, ...built.drafts, ...after];
   });
 
-  return out!;
+  const textOf = textReader(root, replacementInput.unsavedTexts);
+  const warnings: ProposalWarning[] = [
+    ...findAddedInvisibleCharacters(out!.revisions, textOf),
+    ...findHalfPairWarnings(out!.revisions, textOf),
+  ];
+  return warnings.length > 0 ? { ...out!, warnings } : out!;
 }
 
 export function supersedeRevision(
@@ -2693,8 +2723,8 @@ export interface ProposalPreview {
   revisions: DraftRevision[];
   /** Overlaps of the draft with active suggestions or with itself. */
   conflicts: BatchConflict[];
-  /** Invisible characters the draft would add. */
-  warnings: InvisibleCharacterFinding[];
+  /** Invisible characters or half-pairs the draft would add. */
+  warnings: ProposalWarning[];
 }
 
 /**
@@ -2737,7 +2767,10 @@ export function validateProposalInputs(
       ...[...state.revisions.values()].filter((rev) => !replaces.includes(rev.revisionId)),
       ...revisions,
     ]).filter((conflict) => conflict.revisionIds.some((id) => drafts.has(id))),
-    warnings: findAddedInvisibleCharacters(revisions, textOf),
+    warnings: [
+      ...findAddedInvisibleCharacters(revisions, textOf),
+      ...findHalfPairWarnings(revisions, textOf),
+    ],
   };
 }
 
