@@ -61,7 +61,42 @@ const fixtures = path.join(repoRoot, 'tests', 'fixtures');
 /** The built core, for a stand-in host that does what the extension does with it: /core/. */
 const core = path.join(repoRoot, 'packages', 'core', 'dist');
 const diff = path.join(repoRoot, 'node_modules', 'diff', 'libesm');
+const pagesDir = process.env.WEBVIEW_SCENARIOS_PAGES_DIR || path.join(here, 'pages');
 const filter = process.argv[2] ?? '';
+
+/** Wait for `<profile>/DevToolsActivePort` and return the page target WebSocket URL. */
+async function waitForPageTarget(profile, getExitState, wait) {
+  const activePortPath = path.join(profile, 'DevToolsActivePort');
+  let debugPort = null;
+  for (let i = 0; i < 50 && debugPort === null; i += 1) {
+    const exitState = getExitState();
+    if (exitState) throw new Error(exitState);
+    if (fs.existsSync(activePortPath)) {
+      const lines = fs.readFileSync(activePortPath, 'utf8').split(/\r?\n/);
+      const parsed = Number.parseInt((lines[0] ?? '').trim(), 10);
+      if (lines.length >= 2 && Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        debugPort = parsed;
+        break;
+      }
+    }
+    await wait(200);
+  }
+  if (debugPort === null) throw new Error(`timed out waiting for ${activePortPath}`);
+  const listUrl = `http://127.0.0.1:${debugPort}/json/list`;
+  for (let i = 0; i < 50; i += 1) {
+    const exitState = getExitState();
+    if (exitState) throw new Error(exitState);
+    try {
+      const targets = await (await fetch(listUrl)).json();
+      const target = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (target) return target.webSocketDebuggerUrl;
+    } catch {
+      // Chrome is still starting its DevTools HTTP endpoint.
+    }
+    await wait(200);
+  }
+  throw new Error(`no DevTools page target found at ${listUrl}`);
+}
 
 function findChrome() {
   const candidates = [
@@ -178,6 +213,20 @@ async function main() {
       return 1;
     }
   }
+  const pages = fs.existsSync(pagesDir)
+    ? fs
+        .readdirSync(pagesDir)
+        .filter((p) => p.endsWith('.html') && p.includes(filter))
+        .sort()
+    : [];
+  if (pages.length === 0) {
+    console.error(
+      filter
+        ? `webview scenarios: no pages matched filter "${filter}"`
+        : `webview scenarios: no scenario pages found in ${pagesDir}`,
+    );
+    return 1;
+  }
   const pdfs = {
     'scenario.pdf': await makeScenarioPdf(),
     'moved.pdf': await makeScenarioPdf({ moved: true }),
@@ -208,8 +257,8 @@ async function main() {
                 ? path.join(diff, url.pathname.slice('/diff/'.length))
                 : name === 'app-theme.css'
                   ? appTheme
-                  : fs.existsSync(path.join(here, 'pages', name))
-                    ? path.join(here, 'pages', name)
+                  : fs.existsSync(path.join(pagesDir, name))
+                    ? path.join(pagesDir, name)
                     : fs.existsSync(path.join(here, name))
                       ? path.join(here, name)
                       : path.join(dist, name);
@@ -230,7 +279,6 @@ async function main() {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-webview-scenarios-'));
-  const debugPort = 9300 + Math.floor(Math.random() * 500);
   const browser = spawn(
     chrome,
     [
@@ -239,41 +287,76 @@ async function main() {
       '--no-first-run',
       `--user-data-dir=${profile}`,
       '--window-size=1400,1200',
-      `--remote-debugging-port=${debugPort}`,
+      '--remote-debugging-port=0',
       'about:blank',
     ],
     { stdio: 'ignore' },
   );
+  let browserExited = null;
+  let browserError = null;
+  browser.once('exit', (code, signal) => {
+    browserExited = { code, signal };
+  });
+  browser.once('error', (error) => {
+    browserError = error;
+  });
+  const getExitState = () => {
+    if (browserError) return `Chrome failed to start: ${browserError.message}`;
+    if (browserExited) {
+      return `Chrome exited early before DevTools was ready (code=${browserExited.code}, signal=${browserExited.signal})`;
+    }
+    return null;
+  };
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let failures = 0;
+  let total = 0;
   try {
-    let targets = [];
-    for (let i = 0; i < 50 && targets.length === 0; i += 1) {
-      try {
-        targets = (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).filter(
-          (t) => t.type === 'page',
-        );
-      } catch {
-        // Chrome is still starting.
-      }
-      if (targets.length === 0) await wait(200);
+    let wsUrl;
+    try {
+      wsUrl = await waitForPageTarget(profile, getExitState, wait);
+    } catch (error) {
+      console.error(`webview scenarios: ${error.message}`);
+      return 1;
     }
-    const ws = new WebSocket(targets[0].webSocketDebuggerUrl);
-    await new Promise((resolve) => ws.addEventListener('open', resolve));
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', () => reject(new Error('DevTools WebSocket error')), {
+        once: true,
+      });
+      ws.addEventListener('close', () => reject(new Error('DevTools WebSocket closed')), {
+        once: true,
+      });
+    });
     let id = 0;
     const pending = new Map();
     const errors = [];
+    let wsClosed = false;
+    ws.addEventListener('close', () => {
+      wsClosed = true;
+      for (const resolve of pending.values()) resolve({ error: { message: 'WebSocket closed' } });
+      pending.clear();
+    });
     ws.addEventListener('message', (event) => {
       const msg = JSON.parse(event.data);
       if (msg.id && pending.has(msg.id)) {
         pending.get(msg.id)(msg);
         pending.delete(msg.id);
       }
-      if (msg.method === 'Runtime.exceptionThrown')
-        errors.push(msg.params.exceptionDetails.exception?.description ?? 'exception');
+      if (msg.method === 'Runtime.exceptionThrown') {
+        errors.push(
+          msg.params.exceptionDetails?.exception?.description ??
+            msg.params.exceptionDetails?.text ??
+            'exception',
+        );
+      }
     });
     const send = (method, params = {}) =>
       new Promise((resolve) => {
+        if (wsClosed || ws.readyState !== WebSocket.OPEN) {
+          resolve({ error: { message: 'WebSocket closed' } });
+          return;
+        }
         id += 1;
         pending.set(id, resolve);
         ws.send(JSON.stringify({ id, method, params }));
@@ -301,34 +384,64 @@ async function main() {
       if (asked.method.startsWith('Input.')) await send(asked.method, asked.params);
       await send('Runtime.evaluate', { expression: `window.__devtoolsDone(${asked.id})` });
     });
-    const pages = fs
-      .readdirSync(path.join(here, 'pages'))
-      .filter((p) => p.endsWith('.html') && p.includes(filter))
-      .sort();
     for (const page of pages) {
       errors.length = 0;
       await send('Page.navigate', { url: `http://127.0.0.1:${port}/${page}` });
-      let results = null;
-      for (let i = 0; i < 300 && !results; i += 1) {
+      const expectedPort = String(port);
+      const expectedPath = `/${page}`;
+      const evalExpr = `(() => {
+        if (location.port !== ${JSON.stringify(expectedPort)} || location.pathname !== ${JSON.stringify(expectedPath)}) return null;
+        if (!window.__done) return null;
+        return JSON.stringify({
+          results: window.__results,
+          expectedCount: window.__expectedCount,
+        });
+      })()`;
+      let payload = null;
+      for (let i = 0; i < 300 && !payload && !wsClosed; i += 1) {
         await wait(200);
         const r = await send('Runtime.evaluate', {
-          expression: 'window.__done ? JSON.stringify(window.__results) : null',
+          expression: evalExpr,
           returnByValue: true,
         });
-        if (r.result?.result?.value) results = JSON.parse(r.result.result.value);
+        if (r.result?.result?.value) payload = JSON.parse(r.result.result.value);
       }
-      if (!results) {
+      if (!payload) {
         failures += 1;
-        console.log(`✗ ${page}: did not finish${errors.length ? ` (${errors[0]})` : ''}`);
+        const reason = errors.length ? ` (${errors[0]})` : wsClosed ? ' (Chrome closed)' : '';
+        console.log(`✗ ${page}: did not finish${reason}`);
+        for (const error of errors) console.log(`  page error: ${error}`);
+        continue;
+      }
+      const { results, expectedCount } = payload;
+      if (!Array.isArray(results)) {
+        failures += 1;
+        console.log(`✗ ${page}: invalid results (expected array, got ${typeof results})`);
+        for (const error of errors) console.log(`✗ ${page} page error: ${error}`);
         continue;
       }
       for (const result of results) {
+        total += 1;
         if (!result.pass) failures += 1;
         console.log(
           `${result.pass ? '✓' : '✗'} ${page} ${result.name}${result.pass ? '' : `\n    ${result.detail}`}`,
         );
       }
-      for (const error of errors) console.log(`  page error: ${error}`);
+      if (results.length === 0) {
+        failures += 1;
+        console.log(
+          `✗ ${page}: ran 0 scenarios (expected ${typeof expectedCount === 'number' ? expectedCount : 'number'}, got 0)`,
+        );
+      } else if (typeof expectedCount !== 'number' || results.length !== expectedCount) {
+        failures += 1;
+        console.log(
+          `✗ ${page}: scenario count mismatch (expected ${expectedCount}, got ${results.length})`,
+        );
+      }
+      if (errors.length > 0) {
+        failures += errors.length;
+        for (const error of errors) console.log(`✗ ${page} page error: ${error}`);
+      }
     }
     ws.close();
   } finally {
@@ -343,7 +456,9 @@ async function main() {
     }
   }
   console.log(
-    failures === 0 ? 'webview scenarios: all passed' : `webview scenarios: ${failures} failed`,
+    failures === 0
+      ? `webview scenarios: all ${total} passed (${pages.length} pages)`
+      : `webview scenarios: ${failures} failed (${total} scenarios, ${pages.length} pages)`,
   );
   return failures === 0 ? 0 : 1;
 }

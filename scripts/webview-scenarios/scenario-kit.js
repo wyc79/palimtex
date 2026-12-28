@@ -6,6 +6,8 @@
  */
 window.__posted = [];
 window.__results = [];
+window.__expectedCount = 0;
+window.__page = location.pathname;
 window.acquireVsCodeApi = () => ({
   postMessage: (m) => window.__posted.push(m),
   getState: () => window.__vscodeState,
@@ -14,7 +16,11 @@ window.acquireVsCodeApi = () => ({
   },
 });
 const queue = [];
-window.scenario = (name, fn) => queue.push({ name, fn });
+let finishing = false;
+window.scenario = (name, fn) => {
+  queue.push({ name, fn });
+  if (!finishing) window.__expectedCount = queue.length;
+};
 window.wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 window.posted = (type) => window.__posted.filter((m) => m.type === type);
 /** Messages without the number each has for its answer. */
@@ -222,6 +228,8 @@ window.giveUpWord = async (letters, gap = 0) => {
 };
 
 window.finish = async () => {
+  finishing = true;
+  window.__expectedCount = queue.length;
   for (const { name, fn } of queue) {
     try {
       await fn();
