@@ -33,15 +33,19 @@ export {
 export {
   extractTrackedRuns,
   findAdjacentRevisionId,
+  halfAlone,
   hydrateInlineRevisionsIntoDoc,
   isHydratableInlineRevision,
+  leavesHalf,
   patchRevisionIdsOnMarks,
   planSuggestingSync,
   rewriteSuggestingTransaction,
   trackChangesMetaKey,
   type ExtractedTrackedRun,
+  type HalfAlone,
   type SuggestingSyncPlan,
 } from './track-changes.js';
+export { halfPairMessage, waitsForHalf } from '@palimtex/core/browser';
 export {
   SuggestedText,
   parseHeldTexts,

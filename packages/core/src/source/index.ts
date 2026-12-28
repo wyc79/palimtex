@@ -12,12 +12,22 @@ export {
   type TextSelectionRange,
 } from './edit-history.js';
 export {
+  endingFormats,
+  halfAlone,
+  halfPairMessage,
+  halvesLeft,
+  isInCommand,
+  leavesHalf,
   loneDollar,
   tokenizeInline,
+  waitsForHalf,
   withDollarSigns,
+  withPairs,
+  type HalfAlone,
   type InlineToken,
   type InlineTokenKind,
   type InlineTokenMeta,
+  type SuggestedEdit,
 } from './inline.js';
 export {
   OpError,
@@ -27,6 +37,7 @@ export {
   locateTextAnchor,
   makeOp,
   mapThroughOps,
+  occurrenceOf,
   offsetToLineCol,
   isOnSameWords,
   rangesOverlap,
@@ -42,5 +53,6 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type SourceOpOccurrence,
   type ValidateOpResult,
 } from './ops.js';

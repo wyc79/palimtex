@@ -559,6 +559,70 @@
         },
       );
 
+      scenario(
+        'KF-D190 (250): Replace box holds back half of a pair, shows Document View message, keeps text until finished',
+        async () => {
+          spanWith('shortened the slowest').scrollIntoView({ block: 'center' });
+          await wait(120);
+          await select('shortened the slowest');
+          popover.querySelector('[data-action="suggest-change"]').click();
+          window.postMessage(
+            {
+              type: 'pdf.selectionResolved',
+              requestId: posted('pdf.resolveSelection').at(-1)?.requestId,
+              status: 'valid',
+              relPath: 'article.tex',
+              from: 10,
+              to: 31,
+              rawLatex: 'shortened the slowest',
+              confidence: 1,
+              buildId: 'BLD-000001',
+              sourceSnapshotId: 'SNAP-1',
+              selectionToken: 'token-250',
+            },
+            '*',
+          );
+          await wait(150);
+          const rawBtn = popover.querySelector('.ptx-pdf-mode-toggle');
+          if (rawBtn && rawBtn.textContent === 'Raw LaTeX') rawBtn.click();
+          const area = () => popover.querySelector('.ptx-doc-snippet-raw');
+          const setText = (val) => {
+            area().value = val;
+            area().dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          for (const [bad, expectedMsg] of [
+            ['shortened {the slowest', 'the { before “the slowest” has no }'],
+            ['\\begin{itemize}\n\\item shortened the slowest', 'the \\begin{itemize}'],
+            ['shortened} the slowest', 'the } after “shortened” has no {'],
+          ]) {
+            setText(bad);
+            clearPosted();
+            popover.querySelector('.ptx-pdf-popover-section button.primary').click();
+            await wait(30);
+            check(posted('pdf.proposeReplace').length === 0, `proposed half-pair: ${bad}`);
+            check(boxShown(), `popover closed for: ${bad}`);
+            check(area().value === bad, `text lost: ${area().value}`);
+            const warn = popover.querySelector('.ptx-pdf-popover-warning');
+            check(
+              warn && !warn.hidden && warn.textContent.includes(expectedMsg),
+              `bad warning: ${warn?.textContent}`,
+            );
+          }
+          setText('shortened {the slowest}');
+          await wait(20);
+          const warn = popover.querySelector('.ptx-pdf-popover-warning');
+          check(!warn || warn.hidden, `warning stayed: ${warn?.textContent}`);
+          clearPosted();
+          popover.querySelector('.ptx-pdf-popover-section button.primary').click();
+          await wait(20);
+          check(
+            posted('pdf.proposeReplace')[0]?.replacement === '{the slowest}',
+            JSON.stringify(posted('pdf.proposeReplace')),
+          );
+          await cancel();
+        },
+      );
+
       finish();
     </script>
   </body>

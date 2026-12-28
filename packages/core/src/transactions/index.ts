@@ -37,7 +37,13 @@ import type { TextStep } from '../anchors/index.js';
 import { assertCanKeepWholeFile } from '../snapshots/checkpoints.js';
 import { TextNotStoredError } from '../snapshots/index.js';
 import { textChanges } from '../source/edit-history.js';
-import { type SourceOp, makeOp, transformOp, validateOp } from '../source/ops.js';
+import {
+  type SourceOp,
+  findAllOccurrences,
+  makeOp,
+  transformOp,
+  validateOp,
+} from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
 import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -445,9 +451,22 @@ function carryOtherRevisions(
     const carried: SourceOp[] = [];
     for (const op of rev.sourceOps) {
       const rel = toPosix(op.relPath);
+      const stepList = stepsSince(op);
+      const lastText = stepList.at(-1)?.textAfter;
       let current: SourceOp | undefined = op;
-      for (const step of stepsSince(op)) {
-        current = current && transformOp(current, step.ops, step.textAfter);
+      if (
+        !isAccept &&
+        lastText !== undefined &&
+        op.occurrence &&
+        op.occurrence.total > 1 &&
+        findAllOccurrences(lastText, op.contextPrefix + op.expectedOriginal + op.contextSuffix)
+          .length < op.occurrence.total
+      ) {
+        current = undefined;
+      } else {
+        for (const step of stepList) {
+          current = current && transformOp(current, step.ops, step.textAfter);
+        }
       }
       if (!current) {
         const what = isAccept
@@ -1051,7 +1070,7 @@ export function carryThroughPutBack(
   const steps = new Map([[relPath, [{ ops, textAfter: after }]]]);
   return [
     ...carryOtherRevisions(root, state, [], steps, new Map([[relPath, after]])),
-    ...carryCommentsThrough(state, steps, new Map([[relPath, before]])),
+    ...carryCommentsThrough(state, steps, new Map([[relPath, before]]), { isPutBack: true }),
   ];
 }
 

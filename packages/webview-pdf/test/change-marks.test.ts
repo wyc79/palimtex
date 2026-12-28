@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { halfPairMessage } from '@palimtex/core/browser';
 import {
   type PdfOverlayPin,
   changePreview,
@@ -67,5 +68,15 @@ describe('a suggestion’s mark in the Proposed PDF (KF D22)', () => {
     expect(pinPreview(mark(undefined))).toBe(
       'Suggestion: Say by how much\nclaude · 4 · click to show it in the review sidebar',
     );
+  });
+
+  it('KF-D190 (250): PDF Replace shares halfPairMessage to hold back half-pairs in plain words', () => {
+    expect(halfPairMessage('shortened the slowest', 'shortened {the slowest')).toMatch(
+      /^Not a suggestion yet: the \{ before “the slowest” has no \}\./,
+    );
+    expect(halfPairMessage('shortened the slowest', 'shortened} the slowest')).toMatch(
+      /^Not a suggestion yet: the \} after “shortened” has no \{\./,
+    );
+    expect(halfPairMessage('shortened the slowest', 'shortened {the slowest}')).toBeUndefined();
   });
 });

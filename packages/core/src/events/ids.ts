@@ -92,6 +92,7 @@ export const PLAIN: ReadonlySet<string> = new Set([
   ...['proposedParentSnapshotId', 'canonicalParentSnapshotId', 'buildAssociation', 'fileId'],
   ...['opId', 'assetOpId', 'replyId', 'txId', 'moveId', 'reviewSessionId', 'taskId'],
   ...['logicalPath', 'sourceInventoryRootTex', 'delegatedDecisions', 'inPlaceOf', 'without'],
+  ...['occurrence', 'index', 'total'],
   'cleanup',
 ]);
 /** Paths as the project sees them. */

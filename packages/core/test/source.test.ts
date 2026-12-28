@@ -9,6 +9,7 @@ import {
   applyOps,
   buildDiffSourceOps,
   invertOp,
+  locateTextAnchor,
   makeOp,
   offsetToLineCol,
   offsetToOneBasedLineCol,
@@ -748,5 +749,65 @@ describe('comparing texts line by line', () => {
       expect(performance.now() - started, `${rows} rows`).toBeLessThan(3000);
       expect(ops).toHaveLength(edits);
     }
+  });
+
+  it('KF-D188: records occurrence only when words and context repeat, and conflicts when a copy vanishes', () => {
+    const unique = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa.';
+    const uFrom = unique.indexOf('delta');
+    const uOp = makeOp(unique, 'a.tex', uFrom, uFrom + 5, 'DELTA', 'replace');
+    expect('occurrence' in uOp).toBe(false);
+
+    const para =
+      'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+    const twoCopies = `Intro.\n\n${para}\n\n${para}\n\nOutro.\n`;
+    const firstFrom = twoCopies.indexOf('kappa');
+    const secondFrom = twoCopies.lastIndexOf('kappa');
+    const opFirst = makeOp(twoCopies, 'a.tex', firstFrom, firstFrom + 5, 'KAPPA', 'replace');
+    const opSecond = makeOp(twoCopies, 'a.tex', secondFrom, secondFrom + 5, 'KAPPA', 'replace');
+    expect((opFirst as unknown as Record<string, unknown>).occurrence).toEqual({
+      index: 0,
+      total: 2,
+    });
+    expect((opSecond as unknown as Record<string, unknown>).occurrence).toEqual({
+      index: 1,
+      total: 2,
+    });
+
+    // Shifted with both copies intact -> maps cleanly to matches[index]
+    const shifted = `Preamble.\n\n${twoCopies}`;
+    const rSecond = rebaseOp(shifted, opSecond);
+    expect(rSecond.status).toBe('rebased');
+    expect(rSecond.op!.from).toBe(shifted.lastIndexOf('kappa'));
+    expect((rSecond.op as unknown as Record<string, unknown>).occurrence).toEqual({
+      index: 1,
+      total: 2,
+    });
+
+    // One copy deleted -> conflict (never jumps to remaining paragraph 1!)
+    const oneCopy = `Intro.\n\n${para}\n\nOutro.\n`;
+    expect(rebaseOp(oneCopy, opSecond)).toEqual({ status: 'conflict', confidence: 0 });
+    expect(validateOp(oneCopy, opFirst)).toEqual({ ok: false, code: 'context_mismatch' });
+    expect(rebaseOp(oneCopy, opFirst)).toEqual({ status: 'conflict', confidence: 0 });
+    expect(() => applyOps(oneCopy, [opFirst])).toThrowError(OpError);
+
+    // Older ops without occurrence behave identically to main
+    const legacyOp: SourceOp = { ...opSecond };
+    delete (legacyOp as unknown as Record<string, unknown>).occurrence;
+    expect(rebaseOp(oneCopy, legacyOp)).toMatchObject({
+      status: 'rebased',
+      op: { from: oneCopy.indexOf('kappa') },
+    });
+
+    // locateTextAnchor with occurrence mirrors the same rule
+    const locGone = locateTextAnchor(
+      oneCopy,
+      secondFrom,
+      secondFrom + 5,
+      'kappa',
+      opSecond.contextPrefix,
+      opSecond.contextSuffix,
+      (opSecond as unknown as { occurrence?: { index: number; total: number } }).occurrence,
+    );
+    expect(locGone).toMatchObject({ status: 'not_found', confidence: 0, candidateCount: 0 });
   });
 });

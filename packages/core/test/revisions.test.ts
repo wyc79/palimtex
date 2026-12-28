@@ -1329,9 +1329,9 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
     expect(preview.revisions[0]).toMatchObject({ revisionId: 'draft-1', status: 'pending' });
     expect(preview.revisions[0]!.sourceOps[0]).toMatchObject({ from: idx, line: 4 });
     expect(plainIds(preview.conflicts.map((c) => c.revisionIds))).toEqual([['REV-001', 'draft-1']]);
-    expect(preview.warnings.map((w) => [w.revisionId, w.codePoint])).toEqual([
-      ['draft-1', 'U+00A0'],
-    ]);
+    expect(
+      preview.warnings.map((w) => [w.revisionId, 'codePoint' in w ? w.codePoint : undefined]),
+    ).toEqual([['draft-1', 'U+00A0']]);
     // A real proposal names the round it joined.
     const proposed = proposeRevisions(dir, agent, {
       revisions: [
@@ -2000,5 +2000,210 @@ describe('a note on a change of one’s own (0.2 plan)', () => {
     expect(refusal(ana, 'REV-099')).toBe('REVISION_NOT_FOUND');
     rejectRevision(root, ana, own);
     expect(refusal(ana, own)).toBe('INVALID_REVISION_STATE');
+  });
+});
+
+describe('KF-D188 pasted 20-word paragraph copy never saved, deleted, or moved', () => {
+  const PARA =
+    'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+  const SAVED = `\\section{Intro}\n\n${PARA}\n\n\\section{Outro}\n`;
+  const PASTED_AFTER = `\\section{Intro}\n\n${PARA}\n\n${PARA}\n\n\\section{Outro}\n`;
+  const PASTED_BEFORE = `\\section{Intro}\n\n${PARA}\n\n${PARA}\n\n\\section{Outro}\n`;
+  const ana = { kind: 'human' as const, name: 'Ana' };
+  const sys = { kind: 'system' as const, name: 'check' };
+  const REL = 'sections/introduction.tex';
+
+  function setupPaper(saved = SAVED) {
+    const dir = copyBasicPaper();
+    fs.writeFileSync(path.join(dir, REL), saved, 'utf8');
+    return dir;
+  }
+
+  it('unsaved pasted copy (after or before paragraph 1) becomes conflicting/orphaned when never saved; Accept never edits paragraph 1', () => {
+    for (const [label, shown, pasteIndex] of [
+      ['pasted after', PASTED_AFTER, PASTED_AFTER.lastIndexOf('kappa')],
+      ['pasted before', PASTED_BEFORE, PASTED_BEFORE.indexOf('kappa')],
+    ] as const) {
+      const dir = setupPaper();
+      const op = makeOp(shown, REL, pasteIndex, pasteIndex + 5, 'KAPPA', 'replace');
+      const rev = proposeRevisions(dir, ana, {
+        revisions: [{ explanation: 'Fix word in pasted copy', sourceOps: [op] }],
+        unsavedTexts: { [REL]: shown },
+      }).revisions[0]!;
+      const comment = createComment(dir, ana, {
+        body: 'Check this pasted copy.',
+        anchor: { relPath: REL, from: pasteIndex, to: pasteIndex + 5 },
+        unsavedTexts: { [REL]: shown },
+      });
+
+      // While editor still holds unsaved copy: comment and suggestion resolve to the pasted copy
+      const [shownPlaced] = placeComments(dir, [comment], { unsavedTexts: { [REL]: shown } });
+      expect(shownPlaced!.anchor.current.from, label).toBe(pasteIndex);
+      expect(shownPlaced!.anchor.current.status, label).toBe('valid');
+
+      // Editor closed without saving: disk only has paragraph 1
+      const diskCheck = checkRevisionsAgainstDisk(dir, { relPaths: [REL], actor: sys });
+      expect(
+        diskCheck.conflicted.map((c) => c.revisionId),
+        label,
+      ).toContain(rev.revisionId);
+
+      const state = readCurrentState(dir);
+      expect(state.revisions.get(rev.revisionId)!.status, label).toBe('conflicting');
+      expect(state.comments.get(comment.commentId)!.anchor.current, label).toMatchObject({
+        status: 'orphaned',
+        confidence: 0,
+      });
+
+      // Accept must refuse and never mutate paragraph 1!
+      expect(() => acceptRevisions(dir, ana, [rev.revisionId])).toThrow(/conflicting/i);
+      expect(fs.readFileSync(path.join(dir, REL), 'utf8'), label).toBe(SAVED);
+    }
+  });
+
+  it('saved pasted copy deleted later becomes conflicting/orphaned; keeping both copies and shifting above maps cleanly to the pasted copy', () => {
+    const dir = setupPaper(PASTED_AFTER);
+    const secondAt = PASTED_AFTER.lastIndexOf('kappa');
+    const op = makeOp(PASTED_AFTER, REL, secondAt, secondAt + 5, 'KAPPA', 'replace');
+    const rev = proposeRevisions(dir, ana, {
+      revisions: [{ explanation: 'Edit copy 2', sourceOps: [op] }],
+    }).revisions[0]!;
+    const comment = createComment(dir, ana, {
+      body: 'Note on copy 2.',
+      anchor: { relPath: REL, from: secondAt, to: secondAt + 5 },
+    });
+
+    // Shift both copies down by typing above paragraph 1
+    const shifted = `% Leading note.\n\n${PASTED_AFTER}`;
+    fs.writeFileSync(path.join(dir, REL), shifted, 'utf8');
+    checkRevisionsAgainstDisk(dir, { relPaths: [REL], actor: sys });
+    let state = readCurrentState(dir);
+    expect(state.revisions.get(rev.revisionId)!.status).toBe('pending');
+    expect(state.revisions.get(rev.revisionId)!.sourceOps[0]!.from).toBe(
+      shifted.lastIndexOf('kappa'),
+    );
+    expect(state.comments.get(comment.commentId)!.anchor.current).toMatchObject({
+      from: shifted.lastIndexOf('kappa'),
+      confidence: 1,
+    });
+
+    // Now delete the pasted copy
+    const deleted = `% Leading note.\n\n${SAVED}`;
+    fs.writeFileSync(path.join(dir, REL), deleted, 'utf8');
+    checkRevisionsAgainstDisk(dir, { relPaths: [REL], actor: sys });
+    state = readCurrentState(dir);
+    expect(state.revisions.get(rev.revisionId)!.status).toBe('conflicting');
+    expect(state.comments.get(comment.commentId)!.anchor.current).toMatchObject({
+      status: 'orphaned',
+      confidence: 0,
+    });
+    expect(() => acceptRevisions(dir, ana, [rev.revisionId])).toThrow(/conflicting/i);
+    expect(fs.readFileSync(path.join(dir, REL), 'utf8')).toBe(deleted);
+
+    // Pasting the copy back restores both onto copy 2, and Accept edits ONLY copy 2
+    fs.writeFileSync(path.join(dir, REL), shifted, 'utf8');
+    checkRevisionsAgainstDisk(dir, { relPaths: [REL], actor: sys });
+    state = readCurrentState(dir);
+    expect(state.revisions.get(rev.revisionId)!.status).toBe('pending');
+    expect(state.comments.get(comment.commentId)!.anchor.current.status).toBe('rebased');
+    acceptRevisions(dir, ana, [rev.revisionId]);
+    const finalSource = fs.readFileSync(path.join(dir, REL), 'utf8');
+    expect(finalSource.indexOf('kappa')).toBe(shifted.indexOf('kappa'));
+    expect(finalSource.indexOf('KAPPA')).toBe(shifted.lastIndexOf('kappa'));
+  });
+});
+
+describe('KF-D190 (250): agent proposing half of a pair is warned, not refused', () => {
+  const introRel = 'sections/introduction.tex';
+  const agent = { kind: 'agent' as const, name: 'codex' };
+  it.each([
+    ['unclosed {', 'reconciling direct', 'reconciling {direct', '{', '}'],
+    [
+      'unclosed \\begin',
+      'reconciling direct',
+      '\\begin{itemize}\n\\item reconciling direct',
+      '\\begin{itemize}',
+      '\\end{itemize}',
+    ],
+    ['unmatched }', 'reconciling direct', 'reconciling} direct', '}', '{'],
+  ])(
+    'records %s and returns a plain-language warning on proposeRevisions and dry-run',
+    (_label, original, replacement, half, other) => {
+      const dir = copyBasicPaper();
+      const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+      const input = {
+        revisions: [
+          {
+            sourceOps: [
+              placeProposalOp(intro, {
+                relPath: introRel,
+                expectedOriginal: original,
+                replacement,
+              }),
+            ],
+            explanation: 'Incomplete pair',
+          },
+        ],
+      };
+
+      const preview = validateProposalInputs(dir, agent, input);
+      expect(preview.warnings).toEqual([
+        expect.objectContaining({
+          kind: 'half_pair',
+          revisionId: 'draft-1',
+          relPath: introRel,
+          half,
+          other,
+          message: expect.stringMatching(/may break.*compilation/i) as string,
+        }),
+      ]);
+
+      const proposed = proposeRevisions(dir, agent, input);
+      expect(proposed.revisions).toHaveLength(1);
+      expect(proposed.revisions[0]!.status).toBe('pending');
+      expect((proposed as { warnings?: unknown[] }).warnings).toEqual([
+        expect.objectContaining({
+          kind: 'half_pair',
+          revisionId: proposed.revisions[0]!.revisionId,
+          relPath: introRel,
+          half,
+          other,
+          message: expect.stringMatching(/may break.*compilation/i) as string,
+        }),
+      ]);
+    },
+  );
+
+  it('does not warn for balanced pairs or non-TeX files', () => {
+    const dir = copyBasicPaper();
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const balanced = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [
+            placeProposalOp(intro, {
+              relPath: introRel,
+              expectedOriginal: 'reconciling direct',
+              replacement: '\\textbf{reconciling} direct',
+            }),
+          ],
+          explanation: 'Balanced',
+        },
+      ],
+    });
+    expect((balanced as { warnings?: unknown[] }).warnings).toBeUndefined();
+
+    fs.writeFileSync(path.join(dir, 'script.py'), 'def f():\n    return 1\n', 'utf8');
+    const py = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [
+            makeOp('def f():\n    return 1\n', 'script.py', 13, 21, 'return {1', 'replace'),
+          ],
+          explanation: 'Python change',
+        },
+      ],
+    });
+    expect((py as { warnings?: unknown[] }).warnings).toBeUndefined();
   });
 });

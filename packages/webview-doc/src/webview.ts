@@ -43,6 +43,7 @@ import {
   textChanges,
   tokenizeInline,
   typedChange,
+  waitsForHalf,
   withShownNames,
   writersOf,
 } from '@palimtex/core/browser';
@@ -79,6 +80,7 @@ import {
   type PicturePlace,
   PictureTray,
   WebviewPictureDesk,
+  pastedFiles,
   showPictureLarge,
 } from './pictures.js';
 import {
@@ -94,6 +96,7 @@ import {
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
+  typedSigns,
   wordsAsLatex,
 } from './editing.js';
 import { copiedText, createClipboardPlugin, hasSuggestion } from './copied-text.js';
@@ -162,7 +165,6 @@ import { type WrittenRun, writerDecorations } from './who-wrote.js';
 import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
-  type HalfAlone,
   patchRevisionIdsOnMarks,
   type SuggestedEdit,
   rewriteSuggestingTransaction,
@@ -188,16 +190,7 @@ const NOT_SAVED =
   'The last change is not stored yet: the words around it are not saved, or were just changed. It is stored once the paper is saved.';
 const NOT_WRITTEN =
   'The last change is not stored yet: PalimTeX could not write to its folder beside the paper, “palimtex”. It is on this page, and is stored by itself once that works again.';
-/** What waits on the page for the other half of a pair (KF D144): which one, and what to do. */
-const waitsFor = (alone: HalfAlone | undefined): string => {
-  if (!alone)
-    return 'Not a suggestion yet: a change leaves one half of a pair in the LaTeX without the other. It is kept here until the other half is there, or this one is taken out too.';
-  const { half, other, words, isEnd } = alone;
-  const which = `the ${half}${words && ` ${isEnd ? 'after' : 'before'} “${words}”`}`;
-  return half === '$'
-    ? `Not a suggestion yet: ${which}. A second $ makes it a formula. Once you leave the paragraph, it is a dollar sign.`
-    : `Not a suggestion yet: ${which} has no ${other}. What you typed there is kept here, and is suggested once you type the ${other}, or take the ${half} out.`;
-};
+const waitsFor = waitsForHalf;
 const STAYS = ' Until then this stays in Suggesting.';
 
 interface VsCodeWebviewApi {
@@ -2058,6 +2051,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       // Where the words that changed end, not where the paragraph after them starts.
       showDoc(doc, end === undefined ? end : Selection.near(doc.resolve(end), -1).head);
       view.dispatch(view.state.tr.scrollIntoView());
+      keepHeld();
       suggestSoon();
     } else if (currentMode === 'editing') {
       const done = editHistory[step]();
@@ -3071,6 +3065,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   /** A change made beside the text, in Suggesting: an equation's LaTeX, a figure's card. */
   const suggestBeside = (edit: SuggestedEdit) => {
     readable(() => suggested.changed(edit, view.state.doc));
+    keepHeld();
     view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
     flushSuggestingNow();
   };
@@ -3132,12 +3127,19 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   /**
-   * What waits for the other half of a pair, for each file: kept in the view's state and by the
-   * host, as comments' drafts are, and on the page again when the file is shown again (KF D144).
+   * What is typed and not yet stored on the host (debounced, in-flight, or waiting for the other
+   * half of a pair), for each file: kept in the view's state and by the host, as comments' drafts
+   * are, and on the page again when the file is shown again (KF D144, D187).
    */
   const keepHeld = () => {
-    if (currentMode !== 'suggesting' || !vscode) return;
-    const held = readable(() => (suggested.isHeld ? suggested.heldIn(view.state.doc) : undefined));
+    if (currentMode !== 'suggesting' || !currentRelPath || !vscode) return;
+    let ok = false;
+    const held = readable(() => {
+      const next = suggested.heldIn(view.state.doc);
+      ok = true;
+      return next;
+    });
+    if (!ok) return;
     const others = heldTexts.filter(({ relPath }) => relPath !== currentRelPath);
     if (!held && others.length === heldTexts.length) return;
     heldTexts = held ? [...others, held] : others;
@@ -3178,6 +3180,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       isWritten = true;
     }
     if (!isWritten || !isSuggesting) return;
+    keepHeld();
     if (hasLeft) flushSuggestingNow();
     else suggestSoon();
   };
@@ -3222,6 +3225,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const typed = editAfterCard(before, put) ?? put(before);
     showDoc(typed.doc, typed.selection.head);
     readable(() => suggested.edited(typed.doc, { typing: true, at: Date.now() }));
+    keepHeld();
     suggestSoon();
   };
 
@@ -3253,6 +3257,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const composed = [room.selection.from, view.state.selection.to] as const;
       const signs = percentSigns(view.state, [composed]);
       if (signs) view.updateState(view.state.apply(signs));
+      if (currentMode === 'editing') {
+        const more = typedSigns(view.state, [composed]);
+        if (more) view.updateState(view.state.apply(more));
+      }
       if (currentMode === 'suggesting') suggestComposed(before);
     }
     for (const msg of heldWhileComposing.splice(0)) receive(msg);
@@ -3285,6 +3293,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       return;
     }
 
+    keepHeld();
     draftBadge.textContent = 'Syncing suggestion...';
     draftBadge.style.display = 'inline-block';
     vscode.postMessage({ type: 'suggest.sync', syncId: syncTracker.begin(), ops });
@@ -3755,6 +3764,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           if (heldWhileComposing.length === 0) sendTypedEdits(typedIn(effectiveTr), isAtEnd);
         } else if (currentMode === 'suggesting') {
           readable(() => suggested.edited(nextState.doc, { typing: isTyping(tr), at: Date.now() }));
+          keepHeld();
           suggestSoon();
         }
       }
@@ -3820,7 +3830,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
       void handleImageFile(file);
     }
   });
+  editorHost.addEventListener(
+    'paste',
+    (e: ClipboardEvent) => {
+      if (!docBoxShown()) return;
+      const files = e.clipboardData ? pastedFiles(e.clipboardData) : [];
+      const file = files.find((f) => f.type.startsWith('image/'));
+      if (file) {
+        e.preventDefault();
+        e.stopPropagation();
+        popPictures.give([file]);
+      }
+    },
+    true,
+  );
   editorHost.addEventListener('paste', (e: ClipboardEvent) => {
+    if (docBoxShown()) return;
     const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
     if (file) {
       e.preventDefault();
@@ -4361,6 +4386,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         initSuggestingController();
         if (currentMode === 'suggesting' && wasSuggesting && sameFile) {
           readSuggested();
+          keepHeld();
           view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         } else rebuildEditorView(sameFile ? undefined : 0);
         if (typedAfter.length > 0) {
@@ -4383,7 +4409,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
         storeDocDrafts();
         const isKeptHere = ({ relPath }: HeldText) =>
           heldTexts.some((here) => here.relPath === relPath);
-        heldTexts.push(...parseHeldTexts(msg.held).filter((held) => !isKeptHere(held)));
+        const addedHeld = parseHeldTexts(msg.held).filter((held) => !isKeptHere(held));
+        heldTexts.push(...addedHeld);
+        if (
+          currentMode === 'suggesting' &&
+          currentRelPath &&
+          addedHeld.some(({ relPath }) => relPath === currentRelPath) &&
+          !suggested.heldIn(view.state.doc)
+        ) {
+          rebuildEditorView(0);
+        }
         if (!docBoxShown()) {
           reopenDraft ??= docDrafts.find((draft) => draft.open)?.anchor ?? null;
           if (currentRelPath) placeDocDrafts(null);
@@ -4414,6 +4449,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           readSuggested(msg);
           const isWanted = syncTracker.takeResync() || (modeToCome && suggestFlushTimer);
           if (msg.refused?.length) {
+            keepHeld();
             refusals += 1;
             // The text it was made on is changing: sent again with the one that comes.
             if (msg.isFailed) sayNotStored(NOT_WRITTEN);
@@ -4422,6 +4458,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             if (!suggestFlushTimer) suggestSoon(notStored ? 5000 : 1000);
           } else if (isWanted) flushSuggestingNow();
           else if (!suggestFlushTimer) allStored();
+          else keepHeld();
         } else {
           syncTracker.takeResync();
           draftBadge.style.display = 'none';

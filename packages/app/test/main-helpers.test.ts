@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { makePng } from '../../core/test/support/images.js';
 import { messagePictures } from '../src/agent/message-pictures.js';
 import { hostEnvironment } from '../src/main/host-environment.js';
+import { FileMemento } from '../src/host/vscode/memento.js';
 import { appDataFolder, withPathEntries } from '../src/platform/index.js';
 import { parseEnvOutput } from '../src/platform/posix.js';
 
@@ -263,5 +264,33 @@ describe('platform', () => {
     expect(appDataFolder('/Users/someone/Library/Application Support')).toBe(
       '/Users/someone/Library/Application Support/PalimTeX/desktop',
     );
+  });
+
+  it('flushes pending FileMemento updates on finish before host exit (KF-D187)', async () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-memento-'));
+    try {
+      const stateFile = path.join(temp, 'workspace', 'state.json');
+      const memento = new FileMemento(stateFile);
+      void memento.update('palimtex.commentDrafts:docview:main.tex:held', [
+        {
+          relPath: 'main.tex',
+          source: 'Words.',
+          edits: [{ from: 5, to: 5, replacement: ' now' }],
+          goesOnFrom: [],
+        },
+      ]);
+      await memento.finish();
+      const reopened = new FileMemento(stateFile);
+      expect(reopened.get('palimtex.commentDrafts:docview:main.tex:held')).toEqual([
+        {
+          relPath: 'main.tex',
+          source: 'Words.',
+          edits: [{ from: 5, to: 5, replacement: ' now' }],
+          goesOnFrom: [],
+        },
+      ]);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   });
 });

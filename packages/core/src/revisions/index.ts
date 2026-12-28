@@ -83,7 +83,11 @@ import {
 } from '../source/ops.js';
 import { opsAfter } from '../source/edit-history.js';
 import { linePatch } from '../source/line-diff.js';
-import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
+import {
+  findAddedInvisibleCharacters,
+  findHalfPairWarnings,
+  type ProposalWarning,
+} from './invisible.js';
 import { withoutMark } from '../util/encoding.js';
 import { listed } from '../util/format.js';
 import { canonicalJson } from '../util/canonical-json.js';
@@ -172,7 +176,10 @@ export {
 export {
   INVISIBLE_CHARACTERS,
   findAddedInvisibleCharacters,
+  findHalfPairWarnings,
+  type HalfPairWarning,
   type InvisibleCharacterFinding,
+  type ProposalWarning,
 } from './invisible.js';
 
 export type {
@@ -1139,7 +1146,15 @@ function opsToRecord(root: string, ops: SourceOp[], unsavedTexts: UnsavedTexts =
     // Its words are other ones in the editor, or the editor has the file as it is saved.
     if (!here || shown === saved) continue;
     const inSaved = saved === undefined ? undefined : opsAfter(here, shown, saved);
-    const back = inSaved && fitRevisionOps(inSaved, () => shown);
+    const canKeepInSaved =
+      inSaved &&
+      !here.some(
+        (op, i) =>
+          op.occurrence &&
+          op.occurrence.total > 1 &&
+          inSaved[i]!.occurrence?.total !== op.occurrence.total,
+      );
+    const back = canKeepInSaved && fitRevisionOps(inSaved, () => shown);
     const isBack = back && 'ops' in back && back.ops.every((op, i) => op.from === here[i]!.from);
     inFile.forEach((op, i) => {
       recorded.set(op, (isBack ? inSaved : here)[i]!);
@@ -1581,6 +1596,7 @@ export function carryCommentsThrough(
   state: ProjectedState,
   steps: ReadonlyMap<string, readonly TextStep[]>,
   textBefore: ReadonlyMap<string, string>,
+  { isPutBack = false }: { isPutBack?: boolean } = {},
 ): EventDraft[] {
   const work = placingWork();
   return [...state.comments.values()].filter(isOpenComment).flatMap((comment) => {
@@ -1588,6 +1604,11 @@ export function carryCommentsThrough(
     const made = relPath ? steps.get(relPath) : undefined;
     const before = relPath ? textBefore.get(relPath) : undefined;
     if (!made || before === undefined) return [];
+    const occurrence = comment.anchor.current.occurrence ?? comment.anchor.historical.occurrence;
+    if (isPutBack && occurrence && occurrence.total > 1) {
+      const followed = followAnchor(comment.anchor, made.at(-1)!.textAfter);
+      if (followed.current.status === 'orphaned') return followedDraft(comment, followed);
+    }
     return followedDraft(comment, carryAnchor(comment.anchor, before, made, work));
   });
 }
@@ -2006,7 +2027,12 @@ export function proposeRevisions(
   root: string,
   actor: EventActor,
   input: ProposeRevisionsInput,
-): { batch: RevisionBatch; revisions: Revision[]; round: ProposalRound | null } {
+): {
+  batch: RevisionBatch;
+  revisions: Revision[];
+  round: ProposalRound | null;
+  warnings?: ProposalWarning[];
+} {
   let result:
     { batch: RevisionBatch; revisions: Revision[]; round: ProposalRound | null } | undefined;
 
@@ -2021,7 +2047,12 @@ export function proposeRevisions(
     return built.drafts;
   });
 
-  return result!;
+  const textOf = textReader(root, input.unsavedTexts);
+  const warnings: ProposalWarning[] = [
+    ...findAddedInvisibleCharacters(result!.revisions, textOf),
+    ...findHalfPairWarnings(result!.revisions, textOf),
+  ];
+  return warnings.length > 0 ? { ...result!, warnings } : result!;
 }
 
 /**
@@ -2243,13 +2274,21 @@ export function supersedeRevisions(
   batch: RevisionBatch;
   revisions: Revision[];
   round: ProposalRound | null;
+  warnings?: ProposalWarning[];
 } {
   const uniqueOldIds = [...new Set(oldRevisionIds)];
   if (uniqueOldIds.length === 0) {
     throw new ReviewError('REVISION_NOT_FOUND', 'At least one revisionId is required to supersede');
   }
 
-  let out: ReturnType<typeof supersedeRevisions> | undefined;
+  let out:
+    | {
+        supersededRevisionIds: string[];
+        batch: RevisionBatch;
+        revisions: Revision[];
+        round: ProposalRound | null;
+      }
+    | undefined;
 
   transact(root, actor, (state) => {
     assertMayReplace(root, state, actor, uniqueOldIds);
@@ -2282,7 +2321,12 @@ export function supersedeRevisions(
     return [...before, ...built.drafts, ...after];
   });
 
-  return out!;
+  const textOf = textReader(root, replacementInput.unsavedTexts);
+  const warnings: ProposalWarning[] = [
+    ...findAddedInvisibleCharacters(out!.revisions, textOf),
+    ...findHalfPairWarnings(out!.revisions, textOf),
+  ];
+  return warnings.length > 0 ? { ...out!, warnings } : out!;
 }
 
 export function supersedeRevision(
@@ -2679,8 +2723,8 @@ export interface ProposalPreview {
   revisions: DraftRevision[];
   /** Overlaps of the draft with active suggestions or with itself. */
   conflicts: BatchConflict[];
-  /** Invisible characters the draft would add. */
-  warnings: InvisibleCharacterFinding[];
+  /** Invisible characters or half-pairs the draft would add. */
+  warnings: ProposalWarning[];
 }
 
 /**
@@ -2723,7 +2767,10 @@ export function validateProposalInputs(
       ...[...state.revisions.values()].filter((rev) => !replaces.includes(rev.revisionId)),
       ...revisions,
     ]).filter((conflict) => conflict.revisionIds.some((id) => drafts.has(id))),
-    warnings: findAddedInvisibleCharacters(revisions, textOf),
+    warnings: [
+      ...findAddedInvisibleCharacters(revisions, textOf),
+      ...findHalfPairWarnings(revisions, textOf),
+    ],
   };
 }
 

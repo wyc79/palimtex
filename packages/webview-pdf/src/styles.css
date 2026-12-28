@@ -519,6 +519,17 @@ body,
   color: var(--palimtex-muted);
 }
 
+.ptx-pdf-popover-warning {
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-inputValidation-errorBorder, #dc2626);
+  background: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.14));
+  color: var(--vscode-inputValidation-errorForeground, inherit);
+  overflow-wrap: anywhere;
+}
+
 .ptx-pdf-replace-editor {
   width: 100%;
 }

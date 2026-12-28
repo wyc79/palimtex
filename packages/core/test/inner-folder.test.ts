@@ -14,6 +14,7 @@ import {
   captureDocumentVersion,
   applyProjectLayout,
   captureSession,
+  checkRevisionsAgainstDisk,
   cleanupPdfArchive,
   closeAppliedRevision,
   computeProposalFingerprint,
@@ -2415,5 +2416,52 @@ describe('for any two projects', () => {
       ([key, value]) => !isKnownField(key) && !idKindOf(String(value)),
     );
     expect(unknown.map(([key]) => key).sort()).toEqual([]);
+  });
+
+  it('KF-D188: inner-folder merge preserves occurrence on suggestions and comments', () => {
+    const outerDir = tempDir();
+    fs.writeFileSync(
+      path.join(outerDir, 'main.tex'),
+      '\\documentclass{article}\n\\input{chapters/part}\n',
+    );
+    initProject(outerDir);
+
+    const innerDir = path.join(outerDir, 'chapters');
+    fs.mkdirSync(innerDir, { recursive: true });
+    const para =
+      'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+    const twoCopies = `Intro.\n\n${para}\n\n${para}\n\nOutro.\n`;
+    const partPath = path.join(innerDir, 'part.tex');
+    fs.writeFileSync(
+      path.join(innerDir, 'chapter.tex'),
+      '\\documentclass{article}\n\\input{part}\n',
+    );
+    fs.writeFileSync(partPath, twoCopies);
+    initProject(innerDir);
+
+    const secondKappa = twoCopies.lastIndexOf('kappa');
+    const op = makeOp(twoCopies, 'part.tex', secondKappa, secondKappa + 5, 'KAPPA', 'replace');
+    const writer = person('Ann');
+    proposeRevisions(innerDir, writer, {
+      revisions: [{ explanation: 'Edit copy 2', sourceOps: [op] }],
+    });
+    createComment(innerDir, writer, {
+      body: 'Check copy 2.',
+      anchor: { relPath: 'part.tex', from: secondKappa, to: secondKappa + 5 },
+    });
+
+    expect(consolidateNestedPalimtex(outerDir, { actor: writer })).toMatchObject({
+      consolidatedDirs: ['chapters'],
+      refused: [],
+    });
+
+    const outerPart = path.join(outerDir, 'chapters/part.tex');
+    fs.writeFileSync(outerPart, `Intro.\n\n${para}\n\nOutro.\n`);
+    checkRevisionsAgainstDisk(outerDir, { relPaths: ['chapters/part.tex'], actor: writer });
+    const state = readCurrentState(outerDir);
+    const rev = [...state.revisions.values()][0]!;
+    const comment = [...state.comments.values()][0]!;
+    expect(rev.status).toBe('conflicting');
+    expect(comment.anchor.current).toMatchObject({ status: 'orphaned', confidence: 0 });
   });
 });
