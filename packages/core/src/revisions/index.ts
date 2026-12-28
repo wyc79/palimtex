@@ -26,6 +26,7 @@ import {
   type ProjectedState,
   type RoundRecord,
 } from '../events/index.js';
+import { anchorStandsAlone, inShort, opsStandAlone } from '../events/moved.js';
 import { isPersonHere, writerHere } from '../events/names.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
@@ -1399,7 +1400,11 @@ function planDiskCheck(
   absRoot: string,
   state: ProjectedState,
   opts: RevisionDiskCheckOptions,
-): { drafts: EventDraft[]; result: RevisionDiskCheck } {
+): {
+  drafts: EventDraft[];
+  result: RevisionDiskCheck;
+  textOf: (relPath: string) => string | undefined;
+} {
   const wanted = opts.relPaths ? new Set(opts.relPaths.map(toPosix)) : undefined;
   const unsaved = new Map(
     Object.entries(opts.unsavedTexts ?? {}).map(([relPath, text]) => [toPosix(relPath), text]),
@@ -1453,10 +1458,16 @@ function planDiskCheck(
         reason: `${fit.applied.replace(/\.$/, '')}, but not the figure it brings. Reject it, or suggest the change again.`,
       };
     }
+    // Its place in a whole entry, before a version that does not know the short ones (`moved.ts`)
+    // could no longer find it by its words, or would take it up again from an older place.
+    const { revisionId, sourceOps } = rev;
+    const inWhole: EventDraft[] = state.onlyMoved?.has(revisionId)
+      ? [{ type: 'revision.rebased', payload: { revisionId, sourceOps, again: true } }]
+      : [];
     if ('applied' in fit) {
       // Judged from saved files only, as closing it is: typing it in is not yet saving it.
       if (wasApplied || rev.sourceOps.some((op) => isUnsaved(op.relPath))) continue;
-      drafts.push({
+      drafts.push(...inWhole, {
         type: 'revision.already_applied',
         payload: { revisionId: rev.revisionId, reason: fit.applied },
       });
@@ -1467,7 +1478,7 @@ function planDiskCheck(
     ) {
       continue;
     } else if ('reason' in fit) {
-      drafts.push({
+      drafts.push(...inWhole, {
         type: 'revision.conflicted',
         payload: { revisionId: rev.revisionId, reason: fit.reason },
       });
@@ -1486,6 +1497,12 @@ function planDiskCheck(
         payload: { revisionId: rev.revisionId, sourceOps: fit.ops },
       });
       result.rebasedRevisionIds.push(rev.revisionId);
+    } else if (
+      inWhole.length > 0 &&
+      !rev.sourceOps.some((op) => isUnsaved(op.relPath)) &&
+      !opsStandAlone(rev.sourceOps, textOf)
+    ) {
+      drafts.push(...inWhole);
     }
   }
   const open = [...state.comments.values()].filter((comment) => {
@@ -1493,14 +1510,19 @@ function planDiskCheck(
     if (!relPath || !isOpenComment(comment) || isUnknown(relPath)) return false;
     return (!wanted || wanted.has(toPosix(relPath))) && !isUnsaved(relPath);
   });
-  const followed = placeComments(absRoot, open, opts).flatMap((placed, i) =>
-    followedDraft(open[i]!, placed.anchor),
-  );
+  const placed = placeComments(absRoot, open, opts);
+  const followed = placed.flatMap(({ anchor }, i) => followedDraft(open[i]!, anchor));
   drafts.push(...followed);
+  for (const [i, comment] of open.entries()) {
+    const { commentId, anchor } = comment;
+    if (!state.onlyMoved?.has(commentId) || placed[i] !== comment) continue;
+    if (textOf(anchor.current.relPath!) && !anchorStandsAlone(anchor.current, textOf))
+      drafts.push({ type: 'comment.reanchored', payload: { ...carriedTo(comment), again: true } });
+  }
   if (followed.length > 0) {
     result.followedCommentIds = followed.map(({ payload }) => payload.commentId as string);
   }
-  return { drafts, result };
+  return { drafts, result, textOf };
 }
 
 /**
@@ -1539,19 +1561,16 @@ function isOpenComment(comment: Comment): boolean {
 }
 
 /** The event that moves a comment with its text (nothing its author did); none when it stays. */
-function followedDraft(comment: Comment, { anchorId, kind, current }: Anchor): EventDraft[] {
-  if (current === comment.anchor.current) return [];
-  return [
-    {
-      type: 'comment.reanchored',
-      payload: {
-        commentId: comment.commentId,
-        // Its history is on the comment, and never changes.
-        anchor: { anchorId, kind, historical: {}, current } satisfies Anchor,
-        carried: true,
-      },
-    },
-  ];
+function followedDraft(comment: Comment, anchor: Anchor): EventDraft[] {
+  if (anchor.current === comment.anchor.current) return [];
+  return [{ type: 'comment.reanchored', payload: carriedTo({ ...comment, anchor }) }];
+}
+
+function carriedTo({ commentId, anchor }: Comment): Record<string, unknown> {
+  const { anchorId, kind, current } = anchor;
+  // Its history is on the comment, and never changes.
+  const place = { anchorId, kind, historical: {}, current } satisfies Anchor;
+  return { commentId, anchor: place, carried: true };
 }
 
 /**
@@ -1597,7 +1616,7 @@ export function checkRevisionsAgainstDisk(
   transact(absRoot, opts.actor ?? SYSTEM_ACTOR, (state) => {
     const plan = planDiskCheck(absRoot, state, opts);
     result = plan.result;
-    return plan.drafts;
+    return inShort(state, plan.drafts, plan.textOf);
   });
   return result;
 }

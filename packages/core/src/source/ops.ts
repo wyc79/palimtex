@@ -128,6 +128,21 @@ function nearContextMatches(
 }
 
 /**
+ * Whether words stand at `from` in `text` between the text recorded around them, and nowhere else
+ * with what is right beside them: then whoever looks for them finds this place, wherever they were
+ * last seen (`rebaseOp`; `followAnchor` in `../anchors/index.ts`).
+ */
+export function standsAlone(
+  text: string,
+  from: number,
+  [before, words, after]: readonly [string, string, string],
+): boolean {
+  if (!text.startsWith(before + words + after, from - before.length)) return false;
+  const near = before.slice(-NEAR_CONTEXT) + words + after.slice(0, NEAR_CONTEXT);
+  return near !== '' && text.indexOf(near) === text.lastIndexOf(near);
+}
+
+/**
  * An op recorded by 0.1 on a file with a byte-order mark, which counted the mark as text: its words
  * without it. Its place is one too far along, which `rebaseOp` finds.
  */

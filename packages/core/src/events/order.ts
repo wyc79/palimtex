@@ -77,6 +77,11 @@ function isAbout(event: PalimtexEvent): string[] {
       else add(value);
     }
   }
+  // The suggestions, or the comments, that an entry says are further along.
+  if (event.type === 'revision.moved' || event.type === 'comment.moved') {
+    for (const list of [payload.revisionIds, payload.commentIds])
+      if (Array.isArray(list)) list.forEach(add);
+  }
   // The comments sent to an agent, and the PDFs that were moved.
   for (const list of [payload.items, payload.builds]) {
     if (!Array.isArray(list)) continue;

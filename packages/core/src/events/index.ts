@@ -55,6 +55,7 @@ import {
   parseNumericSuffix,
 } from './ids.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
+import { movedComments, movedRevisions } from './moved.js';
 import {
   type HistoryComputer,
   computersOf,
@@ -92,6 +93,7 @@ export type EventType =
   | 'comment.todo_set'
   | 'comment.quote_checked'
   | 'comment.reanchored'
+  | 'comment.moved'
   | 'comment.pdf_document_inferred'
   | 'comment.deleted'
   | 'batch.created'
@@ -104,6 +106,7 @@ export type EventType =
   | 'revision.reactivated'
   | 'revision.closed'
   | 'revision.rebased'
+  | 'revision.moved'
   | 'session.started'
   | 'session.captured'
   | 'session.discarded'
@@ -182,7 +185,10 @@ export interface PalimtexEvent {
   seq: number;
   eventId: string;
   streamId?: string;
-  /** One more than the highest step its writer had read; not in entries of versions before 0.2. */
+  /**
+   * One more than the highest step its writer had read, or more (`EventDraft.steps`); not in
+   * entries of versions before 0.2.
+   */
   step?: number;
   /** What its writer had read of the other files since its entry before (`seen.ts`), by name. */
   seen?: Record<string, string>;
@@ -208,6 +214,8 @@ export interface EventDraft {
   /** An entry merged from an inner folder: who made it there, and which it was. */
   actor?: EventActor;
   origin?: EventOrigin;
+  /** How many steps it takes, where it is written in place of several entries (`moved.ts`). */
+  steps?: number;
 }
 
 export class LockError extends Error {
@@ -313,6 +321,11 @@ export interface ProjectedState {
   agentRequests: Map<string, AgentRequestRecord>;
   /** Inner PalimTeX folders merged into this project, oldest first. */
   mergedFolders: MergedFolderRecord[];
+  /**
+   * Suggestions and comments that were moved by a short entry since their last whole one
+   * (`moved.ts`): where they are now, a version before that kind of entry can only look for.
+   */
+  onlyMoved?: Set<string>;
   /** The computers that write in this paper, and what their people are called. */
   computers: HistoryComputer[];
   /** Numbers that versions before 0.2 gave to several things (`EventLogRead.twice`). */
@@ -741,7 +754,12 @@ function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment,
   }
 }
 
-type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
+type Reducer = (
+  state: ProjectedState,
+  event: PalimtexEvent,
+  /** The entries before it. */
+  before: () => readonly PalimtexEvent[],
+) => void;
 
 /**
  * Whether somebody accepted, rejected or closed it, maybe on another copy: then its author's
@@ -1143,6 +1161,19 @@ const REDUCERS: Record<string, Reducer> = {
     // Moved with its text (KF D120), not by anyone: it was not touched.
     if (event.payload.carried !== true) comment.updatedAt = event.at;
     state.anchors.set(comment.anchor.anchorId, comment.anchor);
+    state.onlyMoved?.delete(commentId);
+  },
+  // The same for comments whose words are as they were, all in one entry (`moved.ts`).
+  'comment.moved': (state, event, before) => {
+    for (const { id, placeOf } of movedComments(event, before)) {
+      const comment = state.comments.get(id);
+      if (!comment) continue;
+      const current = placeOf(comment);
+      if (!current) continue;
+      comment.anchor = { ...comment.anchor, current };
+      state.anchors.set(comment.anchor.anchorId, comment.anchor);
+      (state.onlyMoved ??= new Set()).add(id);
+    }
   },
   // Which document's PDF an older PDF comment is on, found later (its history stays as made).
   'comment.pdf_document_inferred': (state, event) => {
@@ -1276,8 +1307,8 @@ const REDUCERS: Record<string, Reducer> = {
       }
     }
   },
-  // These four (`…rebased` too) come from looking at the files, on any computer, perhaps before a
-  // co-author's decision had arrived there: they never change a suggestion that is decided.
+  // These (`…rebased` and `…moved` too) come from looking at the files, on any computer, perhaps
+  // before a co-author's decision had arrived there: they never change a suggestion that is decided.
   'revision.conflicted': (state, event) => {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
@@ -1320,7 +1351,10 @@ const REDUCERS: Record<string, Reducer> = {
     // Written where nobody had heard of the accept yet: what that made conflict stays so.
     if (rev.status === 'conflicting' && !rev.conflictsWithFile) return;
     rev.status = 'pending';
-    if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
+    if (Array.isArray(sourceOps)) {
+      rev.sourceOps = sourceOps as Revision['sourceOps'];
+      state.onlyMoved?.delete(revisionId);
+    }
     delete rev.appliedReason;
     delete rev.conflictReason;
     delete rev.conflictsWithFile;
@@ -1356,7 +1390,22 @@ const REDUCERS: Record<string, Reducer> = {
     const rev = state.revisions.get(revisionId);
     if (!rev || isSettledRevision(rev)) return;
     rev.sourceOps = sourceOps as Revision['sourceOps'];
-    rev.updatedAt = event.at;
+    state.onlyMoved?.delete(revisionId);
+    // Where it was already (`moved.ts`): nothing about it changed.
+    if (event.payload.again !== true) rev.updatedAt = event.at;
+  },
+  // The same for those whose words and the text around them are as they were, all in one entry
+  // (`moved.ts`).
+  'revision.moved': (state, event, before) => {
+    for (const { id, opsOf } of movedRevisions(event, before)) {
+      const rev = state.revisions.get(id);
+      if (!rev || isSettledRevision(rev)) continue;
+      const sourceOps = opsOf(rev);
+      if (!sourceOps) continue;
+      rev.sourceOps = sourceOps;
+      rev.updatedAt = event.at;
+      (state.onlyMoved ??= new Set()).add(id);
+    }
   },
   'session.started': (state, event) => {
     const raw = event.payload.session as SessionRecord | undefined;
@@ -1466,7 +1515,7 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
   const takenBack = new Set<string>();
   const decided = new Set<string>();
   const decisions = new Set(['revision.accepted', 'revision.rejected', 'revision.closed']);
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     const unplaced = unplacedEntry(event);
     if (unplaced) {
       leaveUnplaced(state, event, unplaced);
@@ -1474,7 +1523,7 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
     }
     const reducer = REDUCERS[event.type];
     if (reducer) {
-      reducer(state, event);
+      reducer(state, event, () => events.slice(0, index));
     }
     if (decisions.has(event.type)) {
       const { revisionId, takenBack: isTakenBack } = event.payload;
@@ -1607,7 +1656,8 @@ const startOfFile = ({ earlier }: HistoryWriter, at: string): Unwritten => {
 type Unwritten = Omit<
   PalimtexEvent,
   'schemaVersion' | 'seq' | 'eventId' | 'streamId' | 'prevHash' | 'hash'
->;
+> &
+  Pick<EventDraft, 'steps'>;
 
 /** The entries as they follow `last` in the file of `streamId`. */
 function inFile(
@@ -1692,6 +1742,7 @@ export function transact(
         actor: draft.actor ?? actor,
         payload: draft.payload,
         ...(draft.origin ? { origin: draft.origin } : {}),
+        ...(draft.steps ? { steps: draft.steps } : {}),
       });
       const now = new Date().toISOString();
       let written: string;
@@ -1744,7 +1795,7 @@ export function transact(
               dated(draft.at),
             ),
           ),
-        ].map((entry) => ({ ...entry, step: (step += 1) }));
+        ].map(({ steps = 1, ...entry }) => ({ ...entry, step: (step += steps) }));
         const seen = readSince(files, written, before);
         const [first, ...rest] = entries;
         const all = inFile([{ ...first!, seen }, ...rest], streamId, last);
