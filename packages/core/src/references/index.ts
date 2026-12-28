@@ -720,6 +720,12 @@ export const commentsWithTypedQuote = (
     return quote ? [{ commentId, quote }] : [];
   });
 
+export interface CheckEarlierQuotesOptions {
+  timeIsUp?: TimeIsUp;
+  /** A finished look just run for this paper, reused without re-walking folders. */
+  looked?: ReferenceList;
+}
+
 /**
  * A comment saved before its check was recorded looks like one whose quote was typed, and only the
  * PDF tells them apart (KF D186): the words are looked for again, and it is recorded where they are
@@ -727,21 +733,66 @@ export const commentsWithTypedQuote = (
  */
 export async function checkEarlierQuotes(
   projectRoot: string,
-  timeIsUp: TimeIsUp = () => false,
+  timeIsUpOrOptions: TimeIsUp | CheckEarlierQuotesOptions = () => false,
 ): Promise<void> {
+  const { timeIsUp = () => false, looked } =
+    typeof timeIsUpOrOptions === 'function' ? { timeIsUp: timeIsUpOrOptions } : timeIsUpOrOptions;
   const root = path.resolve(projectRoot);
   if (!hasProjectConfig(root)) return;
+  const candidates = commentsWithTypedQuote(readState(root).comments.values());
+  if (candidates.length === 0 || timeIsUp()) return;
+
+  const kept = looked?.finished ? keptAnswers(root) : undefined;
+  const { list, stamps } =
+    kept && looked && kept.list.lookedAt === looked.lookedAt
+      ? kept
+      : await look(root, { timeIsUp });
+
+  const byKey = new Map(list.references.map((reference) => [reference.key, reference]));
+  const byReference = new Map<string, Array<{ commentId: string; quote: CheckedQuote }>>();
+  for (const candidate of candidates) {
+    const reference = byKey.get(candidate.quote.reference);
+    if (
+      !reference?.pdf ||
+      reference.state === 'no_pdf' ||
+      reference.state === 'not_sure' ||
+      reference.state === 'no_text'
+    ) {
+      continue;
+    }
+    const group = byReference.get(candidate.quote.reference);
+    if (group) group.push(candidate);
+    else byReference.set(candidate.quote.reference, [candidate]);
+  }
+  if (byReference.size === 0) return;
+
+  const places = placesOf(root);
+  const findPlace = (id: string) => places.find((place) => place.stampOf(id) !== undefined);
   const found = new Map<string, CheckedQuote>();
-  for (const { commentId, quote } of commentsWithTypedQuote(readState(root).comments.values())) {
+  for (const [reference, group] of byReference) {
     if (timeIsUp()) break;
-    const { reference, pages, words } = quote;
-    const has = async (text: ReferenceText) =>
-      pages[0]! >= 1 && pages[0]! <= text.pageCount ? pagesOf(text, words, pages[0]!) : undefined;
+    const row = byKey.get(reference)!;
+    const id = fromShownPath(root, row.pdf!.path);
+    const stamp = stamps[reference];
+    const place = stamp ? findPlace(id) : undefined;
+    if (!place || place.stampOf(id) !== stamp) continue;
+    let text: ReferenceText | undefined;
     try {
-      const there = await withText(root, reference, { timeIsUp, isDecided: true }, has);
-      if (there?.join() === pages.join()) found.set(commentId, quote);
+      text = await place.open(id);
+      if (place.stampOf(id) !== stamp) continue;
+      for (const { commentId, quote } of group) {
+        if (timeIsUp()) break;
+        const { pages, words } = quote;
+        const there =
+          pages[0]! >= 1 && pages[0]! <= text.pageCount
+            ? await pagesOf(text, words, pages[0]!)
+            : undefined;
+        if (there?.join() === pages.join()) found.set(commentId, quote);
+      }
     } catch (error) {
       if (!(error instanceof ReferencePdfError)) throw error;
+    } finally {
+      await text?.close();
     }
   }
   if (found.size === 0) return;

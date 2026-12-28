@@ -1113,6 +1113,7 @@ export {
   setSharedReferenceFolders,
   sharedReferenceFolders,
   timeToRead,
+  type CheckEarlierQuotesOptions,
   type CitedQuote,
   type LookForReferencesOptions,
   type ReferenceMatches,

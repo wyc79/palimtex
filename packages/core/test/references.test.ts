@@ -11,6 +11,7 @@ import {
   acceptRevisions,
   bibPdfsFolders,
   checkCitedQuote,
+  checkEarlierQuotes,
   checkedAgainst,
   checkRevisionsAgainstDisk,
   commentThread,
@@ -55,6 +56,7 @@ import {
 import { lettersOf, lettersOfLatex } from '../src/references/pdf-facts.js';
 import { findWords, passagesWith } from '../src/references/quote.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
+import { watchFileCalls } from './support/file-calls.js';
 import { asMadeBy01 } from './support/history.js';
 import { type InventedPdf, putPdf } from './support/invented-pdfs.js';
 
@@ -2145,6 +2147,92 @@ describe('KF-D186 words that only look like a checked quote', () => {
         expect(squeezed(again)).toBe(squeezed(text));
       }),
     );
+  });
+
+  it('v10: checkEarlierQuotes walks shared folders at most once and opens each readable PDF at most once', async () => {
+    paperWith(
+      [
+        entry('shared', HARBOUR),
+        entry('missing', 'Missing Paper'),
+        entry('ambiguous', 'Ambiguous Paper'),
+        entry('scan', 'Scanned Paper'),
+      ].join('\n'),
+    );
+    for (let i = 0; i < 40; i++) {
+      fs.mkdirSync(path.join(library, `sub-${String(i).padStart(2, '0')}`), { recursive: true });
+    }
+    await putPdf(library, 'sub-00/shared.pdf', {
+      pages: [[HARBOUR, 'Ada Holm', '2031', 'Harbour clocks strike on the tide.']],
+    });
+    await putPdf(library, 'sub-01/amb1.pdf', { pages: [['Ambiguous Paper', 'Ada Holm', '2031']] });
+    await putPdf(library, 'sub-02/amb2.pdf', {
+      pages: [['Ambiguous Paper', 'Ada Holm', '2031', 'Different second edition text.']],
+    });
+    await putPdf(library, 'sub-03/scan.pdf', { scannedPages: 1 });
+    await putPdf(path.join(paper, 'bib_pdfs'), 'scan.pdf', { scannedPages: 1 });
+    setSharedReferenceFolders([library]);
+    try {
+      const first = await lookForReferences(paper);
+      expect(first.finished).toBe(true);
+      expect(first.references.find((r) => r.key === 'shared')?.state).toBe('shared_folder');
+      expect(first.references.find((r) => r.key === 'missing')?.state).toBe('no_pdf');
+      expect(first.references.find((r) => r.key === 'ambiguous')?.state).toBe('not_sure');
+      expect(first.references.find((r) => r.key === 'scan')?.state).toBe('no_text');
+
+      const matchingIds: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        typing('missing, page 1 of the PDF: “Words not found”');
+        typing('ambiguous, page 1 of the PDF: “Words not found”');
+      }
+      for (let i = 0; i < 4; i++) {
+        typing('scan, page 1 of the PDF: “Words not found”');
+        typing('unknown, page 1 of the PDF: “Words not found”');
+      }
+      for (let i = 0; i < 2; i++) {
+        matchingIds.push(
+          typing('shared, page 1 of the PDF: “Harbour clocks strike on the tide”').commentId,
+        );
+        typing('shared, page 1 of the PDF: “Words not on page”');
+      }
+
+      const calls = watchFileCalls(library);
+      try {
+        await checkEarlierQuotes(paper);
+        const taken = calls.taken();
+        const readdirs = taken.filter((c) => c.what === 'readdir').length;
+        const sharedOpens = taken.filter(
+          (c) => c.what === 'open' && c.file === 'sub-00/shared.pdf',
+        ).length;
+        // 41 directories in library (root + 40 subdirs): one walk, not 24 walks.
+        expect(readdirs).toBeLessThanOrEqual(45);
+        expect(sharedOpens).toBe(1);
+      } finally {
+        calls.restore();
+      }
+      for (const id of matchingIds) {
+        expect(now(id).checkedQuote).toEqual({
+          reference: 'shared',
+          pages: [1],
+          words: 'Harbour clocks strike on the tide',
+        });
+      }
+
+      // Reusing a finished look (`references list` path) walks folders once total and opens shared.pdf once.
+      const againCalls = watchFileCalls(library);
+      try {
+        const looked = await lookForReferences(paper);
+        await checkEarlierQuotes(paper, { looked });
+        const taken = againCalls.taken();
+        expect(taken.filter((c) => c.what === 'readdir').length).toBeLessThanOrEqual(45);
+        expect(
+          taken.filter((c) => c.what === 'open' && c.file === 'sub-00/shared.pdf').length,
+        ).toBe(1);
+      } finally {
+        againCalls.restore();
+      }
+    } finally {
+      setSharedReferenceFolders([]);
+    }
   });
 });
 

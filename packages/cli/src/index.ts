@@ -1903,7 +1903,9 @@ export function createProgram(): Command {
         const [root, timeIsUp] = [paperRoot(), timeLimit()];
         const list = await lookForReferences(root, { again: opts.lookAgain, timeIsUp });
         // What cannot be recorded now (another program holds the history) is by a later look.
-        if (list.finished) await checkEarlierQuotes(root, timeIsUp).catch(() => undefined);
+        if (list.finished) {
+          await checkEarlierQuotes(root, { timeIsUp, looked: list }).catch(() => undefined);
+        }
         if (opts.brief) return briefReferences(list);
         return list.finished ? list : { ...list, next: STILL_READING };
       }),
