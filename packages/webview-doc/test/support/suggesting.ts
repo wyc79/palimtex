@@ -21,8 +21,10 @@ import { joinForward, setBlockType, wrapIn } from 'prosemirror-commands';
 import { Fragment, type Node as PMNode, Slice } from 'prosemirror-model';
 import {
   AllSelection,
+  type Command,
   EditorState,
   NodeSelection,
+  type Plugin,
   TextSelection,
   type Transaction,
 } from 'prosemirror-state';
@@ -35,10 +37,15 @@ import {
   patchRevisionIdsOnMarks,
   rewriteSuggestingTransaction,
   safeBackspace,
+  safeDelete,
   safeEnterCommand,
   toggleBoldCommand,
+  toggleItalicCommand,
+  toggleUnderlineCommand,
   writerDecorations,
 } from '@palimtex/webview-doc';
+import { formatsAfter, selectionAfter } from '../../src/redrawn.js';
+import { applyLineBackspace, applyWordBackspace, dispatchTypedKey } from './editing.js';
 
 export const SRC = [
   'The slow kettle boiled over at noon.',
@@ -63,8 +70,15 @@ export class Suggesting {
   shown = new SuggestedText();
   state: EditorState;
   private clock = 0;
+  private readonly extraPlugins?: () => Plugin[];
+  private readonly preserveSelection: boolean;
 
-  constructor(source = SRC) {
+  constructor(
+    source = SRC,
+    opts: { extraPlugins?: () => Plugin[]; preserveSelection?: boolean } = {},
+  ) {
+    this.extraPlugins = opts.extraPlugins;
+    this.preserveSelection = opts.preserveSelection ?? false;
     this.source = source;
     this.saved = source;
     this.texts.set(sha256Pure(source), source);
@@ -84,7 +98,10 @@ export class Suggesting {
     EditorState.create({
       schema: palimtexSchema,
       doc,
-      plugins: createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+      plugins: [
+        ...(this.extraPlugins ? this.extraPlugins() : []),
+        ...createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+      ],
     });
   /** The person did something: a second after what they did before. */
   private act(typing: boolean, change: (dispatch: (tr: Transaction) => void) => void): this {
@@ -165,6 +182,23 @@ export class Suggesting {
       for (const letter of words) dispatch(this.state.tr.insertText(letter));
     });
   }
+  /** Type through active plugins (`handleTextInput` / inputRules / command menu). */
+  typeKeys(words: string): this {
+    return this.act(true, (dispatch) => {
+      for (const letter of words) {
+        dispatchTypedKey(
+          () => this.state,
+          dispatch,
+          letter,
+          () => dispatch(this.state.tr.insertText(letter)),
+        );
+      }
+    });
+  }
+  /** Run any ProseMirror command in Suggesting. */
+  run(command: Command, typing = false): this {
+    return this.act(typing, (dispatch) => command(this.state, dispatch));
+  }
   /** The formats at the cursor switched off, as with ⌘B again: what is typed next is plain. */
   plain(): this {
     this.state = this.state.apply(this.state.tr.setStoredMarks([]));
@@ -186,11 +220,24 @@ export class Suggesting {
       dispatch(this.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 1, 1))),
     );
   }
+  pasteSlice(slice: Slice): this {
+    return this.act(false, (dispatch) =>
+      dispatch(
+        this.state.tr.replaceSelection(slice).setMeta('paste', true).setMeta('uiEvent', 'paste'),
+      ),
+    );
+  }
   cut(): this {
     return this.act(false, (dispatch) => dispatch(this.state.tr.deleteSelection()));
   }
   bold(): this {
     return this.act(false, (dispatch) => toggleBoldCommand(this.state, dispatch));
+  }
+  italic(): this {
+    return this.act(false, (dispatch) => toggleItalicCommand(this.state, dispatch));
+  }
+  underline(): this {
+    return this.act(false, (dispatch) => toggleUnderlineCommand(this.state, dispatch));
   }
   enter(): this {
     return this.act(false, (dispatch) => safeEnterCommand(this.state, dispatch));
@@ -209,8 +256,21 @@ export class Suggesting {
     return this.act(true, (dispatch) => {
       if (safeBackspace(this.state, dispatch)) return;
       const { from } = this.state.selection;
-      dispatch(this.state.tr.delete(from - 1, from));
+      if (from > 1) dispatch(this.state.tr.delete(from - 1, from));
     });
+  }
+  delete(): this {
+    return this.act(true, (dispatch) => {
+      if (safeDelete(this.state, dispatch)) return;
+      const { from, $from } = this.state.selection;
+      if ($from.nodeAfter?.isText) dispatch(this.state.tr.delete(from, from + 1));
+    });
+  }
+  wordBackspace(): this {
+    return this.act(true, (dispatch) => applyWordBackspace(this.state, dispatch));
+  }
+  lineBackspace(): this {
+    return this.act(true, (dispatch) => applyLineBackspace(this.state, dispatch));
   }
   /** The LaTeX of an equation or a figure changed in its box or its card. */
   beside(latex: string, by: string): this {
@@ -305,10 +365,25 @@ export class Suggesting {
   /** The view is told what the host has now. */
   private told(reply: { created?: ReadonlySet<string>; refused?: readonly number[] } = {}): this {
     if (this.isAway) return this;
-    const doc = this.shown.read({ ...this.host(), ...reply }, this.state.doc);
-    if (doc) this.state = this.newState(doc);
+    const prev = this.state;
+    const doc = this.shown.read({ ...this.host(), ...reply }, prev.doc);
+    if (doc) {
+      if (this.preserveSelection) {
+        const selection = selectionAfter(prev, doc);
+        const plain = this.newState(doc);
+        const withSel = selection ? plain.apply(plain.tr.setSelection(selection)) : plain;
+        const formats = formatsAfter(prev, withSel);
+        this.state = formats ? withSel.apply(withSel.tr.setStoredMarks(formats)) : withSel;
+      } else {
+        this.state = this.newState(doc);
+      }
+    }
     const patch = patchRevisionIdsOnMarks(this.state, this.shown.proj, FILE, this.shown.marked());
-    if (patch) this.state = this.state.apply(patch);
+    if (patch) {
+      const marks = this.preserveSelection ? this.state.storedMarks : undefined;
+      const next = this.state.apply(patch);
+      this.state = marks ? next.apply(next.tr.setStoredMarks(marks)) : next;
+    }
     return this;
   }
   /** The view's sync is sent, the person goes on, and then the host answers, as the extension. */
