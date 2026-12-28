@@ -505,12 +505,19 @@ export function createReviewingGuardPlugin(getMode: () => EditorMode): Plugin {
 }
 
 /** Where in the document they make these transactions put something in, typed or pasted. */
-function placesPutIn(transactions: readonly Transaction[]): Array<[number, number]> {
+function placesPutIn(
+  transactions: readonly Transaction[],
+  skipPaste = false,
+): Array<[number, number]> {
   let ranges: Array<[number, number]> = [];
   for (const tr of transactions) {
     // What an input method is still composing is left alone.
+    const isPaste = Boolean(tr.getMeta('paste')) || tr.getMeta('uiEvent') === 'paste';
     const skip =
-      !tr.docChanged || tr.getMeta('history$') || tr.getMeta('composition') !== undefined;
+      !tr.docChanged ||
+      tr.getMeta('history$') ||
+      tr.getMeta('composition') !== undefined ||
+      (skipPaste && isPaste);
     for (const step of tr.steps) {
       const map = step.getMap();
       ranges = ranges.map(([from, to]) => [map.map(from, -1), map.map(to, 1)]);
@@ -654,6 +661,162 @@ export function createPercentSignPlugin(): Plugin {
   });
 }
 
+const URL_IN_PROGRESS = /(?:^|[\s(<[{"'\ufffc])(?:https?:\/\/|ftp:\/\/|mailto:|www\.)\S*$/i;
+
+/** Whether `before` ends inside a raw `\verb`/`\lstinline` span, math, or command arguments. */
+function isInsideRawLatex(before: string): boolean {
+  let inDollar = false;
+  let inDoubleDollar = false;
+  let inParenMath = false;
+  let inBracketMath = false;
+  const cmdArgs: string[] = [];
+  let expectCmdArg = false;
+
+  for (let i = 0; i < before.length; i += 1) {
+    const c = before[i]!;
+    if (c === '\\') {
+      const rest = before.slice(i);
+      const verb = /^\\(?:verb|lstinline)\*?/.exec(rest);
+      if (verb) {
+        const delimAt = i + verb[0].length;
+        if (delimAt >= before.length) return true;
+        const closeAt = before.indexOf(before[delimAt]!, delimAt + 1);
+        if (closeAt === -1) return true;
+        i = closeAt;
+        expectCmdArg = false;
+        continue;
+      }
+      const next = before[i + 1];
+      if (next === '(') {
+        inParenMath = true;
+        i += 1;
+        expectCmdArg = false;
+        continue;
+      }
+      if (next === ')') {
+        inParenMath = false;
+        i += 1;
+        expectCmdArg = false;
+        continue;
+      }
+      if (next === '[') {
+        inBracketMath = true;
+        i += 1;
+        expectCmdArg = false;
+        continue;
+      }
+      if (next === ']') {
+        inBracketMath = false;
+        i += 1;
+        expectCmdArg = false;
+        continue;
+      }
+      if (next && /[A-Za-z]/.test(next)) {
+        let end = i + 2;
+        while (end < before.length && /[A-Za-z]/.test(before[end]!)) end += 1;
+        if (before[end] === '*') end += 1;
+        i = end - 1;
+        expectCmdArg = true;
+        continue;
+      }
+      if (next !== undefined) i += 1;
+      expectCmdArg = false;
+      continue;
+    }
+    if (c === '$') {
+      if (before[i + 1] === '$') {
+        inDoubleDollar = !inDoubleDollar;
+        i += 1;
+      } else {
+        inDollar = !inDollar;
+      }
+      expectCmdArg = false;
+      continue;
+    }
+    if (c === '{' && (expectCmdArg || cmdArgs.length > 0)) {
+      cmdArgs.push('}');
+      expectCmdArg = false;
+      continue;
+    }
+    if (c === '[' && expectCmdArg) {
+      cmdArgs.push(']');
+      expectCmdArg = false;
+      continue;
+    }
+    if ((c === '}' || c === ']') && cmdArgs.at(-1) === c) {
+      cmdArgs.pop();
+      expectCmdArg = true;
+      continue;
+    }
+    if (!/\s/.test(c)) expectCmdArg = false;
+  }
+  return inDollar || inDoubleDollar || inParenMath || inBracketMath || cmdArgs.length > 0;
+}
+
+/**
+ * `&`, `#`, `_`, and `^` typed among words in Editing mode as the LaTeX signs a reader sees
+ * (`\&`, `\#`, `\_`, `\textasciicircum{}`). Never escapes inside math, URLs, `\verb`, or command
+ * names/arguments, and callers skip pastes (KF D189).
+ */
+export function typedSigns(
+  state: EditorState,
+  ranges: ReadonlyArray<readonly [number, number]>,
+): Transaction | null {
+  const signs = new Map<number, { from: number; to: number; replacement: PMNode }>();
+  for (const [start, end] of ranges)
+    state.doc.nodesBetween(start, end, (node, pos, parent) => {
+      if (!node.isText || !parent?.isTextblock) return;
+      const blockStart = state.doc.resolve(pos).start();
+      const beforeNode = parent.textBetween(0, pos - blockStart, '', '\ufffc');
+      const atBlockStart = pos === blockStart;
+      // If a paragraph begins with `#`s (e.g. `#1`), re-check them once non-heading text follows.
+      const checkFrom =
+        atBlockStart && parent.type.name === 'paragraph' && /^#+/.test(node.text!) ? pos : start;
+      const textToCursor =
+        atBlockStart && parent.type.name === 'paragraph' && state.selection.$from.parent === parent
+          ? parent.textBetween(0, state.selection.$from.parentOffset, '', '\ufffc')
+          : '';
+      for (const { 0: ch, index } of node.text!.matchAll(/[&#_^]/g)) {
+        const at = pos + index;
+        if (at < checkFrom || at >= end) continue;
+        const before = beforeNode + node.text!.slice(0, index);
+        if (
+          ch === '#' &&
+          parent.type.name === 'paragraph' &&
+          /^#{0,2}$/.test(before) &&
+          /^#{1,3}\s?$/.test(textToCursor)
+        ) {
+          continue;
+        }
+        const escaped = isEscaped(before, before.length);
+        if (escaped && (ch === '^' || index === 0)) continue;
+        if (!escaped && (URL_IN_PROGRESS.test(before) || isInsideRawLatex(before))) continue;
+        const replacement =
+          ch === '^'
+            ? palimtexSchema.nodes.protected_macro.create(
+                { raw: '\\textasciicircum{}', command: 'textasciicircum' },
+                undefined,
+                node.marks,
+              )
+            : palimtexSchema.nodes.escape_char.create({ raw: `\\${ch}` }, undefined, node.marks);
+        signs.set(at, { from: escaped ? at - 1 : at, to: at + 1, replacement });
+      }
+    });
+  if (signs.size === 0) return null;
+  const { tr } = state;
+  for (const { from, to, replacement } of [...signs.values()].sort((a, b) => b.from - a.from))
+    tr.replaceWith(from, to, replacement);
+  return tr;
+}
+
+/** `&`, `#`, `_`, `^` typed among words in Editing mode become LaTeX signs (`typedSigns`). */
+export function createTypedSignPlugin(getMode: () => EditorMode): Plugin {
+  return new Plugin({
+    appendTransaction: (transactions, _oldState, newState) =>
+      getMode() === 'editing' ? typedSigns(newState, placesPutIn(transactions, true)) : null,
+  });
+}
+
 /**
  * The keys for a word or a line (⌥⌫, ⌘⌫) and others that are Backspace or Delete to the editor (⌃H):
  * they leave the card beside them too, and the end of the paper (KF D175).
@@ -672,6 +835,7 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
     createReviewingGuardPlugin(getMode),
     createTypedSpacePlugin(),
     createPercentSignPlugin(),
+    createTypedSignPlugin(getMode),
     createChosenCardPlugin(getMode),
     createCaptionPlugin(),
     inputRules({ rules: createPalimtexInputRules() }),

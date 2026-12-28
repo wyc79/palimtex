@@ -1,0 +1,123 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        blocks,
+        both,
+        clipboard,
+        host,
+        isFile,
+        open,
+        pause,
+        press,
+        select,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // &, #, _, ^ typed among words in Editing are written as LaTeX signs (KF D189).
+      // Real keys. Invented content only.
+      await wait(300);
+      const shows = (words) => blocks().some((block) => block.includes(words));
+
+      const PAPER = [
+        '\\section{Boiling}',
+        '',
+        'It sang.',
+        '',
+        '\\begin{itemize}',
+        '  \\item Cups',
+        '\\end{itemize}',
+        '',
+        '\\begin{figure}',
+        '\\includegraphics{kettle}',
+        '\\caption{A kettle.}',
+        '\\end{figure}',
+        '',
+      ].join('\n');
+      const PLACES = ['Boiling', 'It sang.', 'Cups', 'A kettle.'];
+
+      both(
+        'KF-D189 original: &, #, _, ^ typed among words in Editing are written as signs',
+        async () => {
+          for (const words of PLACES) {
+            await open(PAPER);
+            await select(words, { after: true });
+            const file = (more) => PAPER.replace(words, words + more);
+            await type(' R&D #1 a_b x^2', 5);
+            await isFile(file(' R\\&D \\#1 a\\_b x\\textasciicircum{}2'), `after “${words}”`);
+            check(shows(`${words} R&D #1 a_b x^2`), `the page has ${visible(blocks())}`);
+            const page = blocks();
+            await open(host.text);
+            check(visible(blocks()) === visible(page), `opened again: ${visible(blocks())}`);
+            await open(PAPER);
+            await select(words, { after: true });
+            await type(' a');
+            await pause(520);
+            await pressKey('&');
+            await pause(520);
+            await isFile(file(' a\\&'), `typed & after “${words}”`);
+            await press('z');
+            await isFile(file(' a'), '⌘Z');
+            await press('y');
+            await isFile(file(' a\\&'), '⌘Y');
+          }
+        },
+      );
+
+      scenario('KF-D189 v1: pasted &, #, _, ^ stay raw as pasted while % is escaped', async () => {
+        await open();
+        await select('noon');
+        clipboard('paste', 'a & b #1 c_d e^2 5%');
+        await isFile(START.replace('noon', 'a & b #1 c_d e^2 5\\%'), 'pasted');
+        await press('z');
+        await isFile(START, '⌘Z after the paste');
+      });
+
+      scenario(
+        'KF-D189 v2: math, URLs, \\verb and command arguments are never escaped',
+        async () => {
+          await open();
+          await select('noon', { after: true });
+          await type(' $x_1^2 & #1$ and https://example.com/a_b?x=1&y=2#sec then a_b', 5);
+          await isFile(
+            START.replace(
+              'noon',
+              'noon $x_1^2 & #1$ and https://example.com/a_b?x=1&y=2#sec then a\\_b',
+            ),
+            'math and URL',
+          );
+          await open();
+          await select('noon', { after: true });
+          await type(' \\verb|a_b#c&d^e| \\foo[opt_1]{arg_1#2}', 5);
+          await isFile(
+            START.replace('noon', 'noon \\verb|a_b#c&d^e| \\foo[opt_1]{arg_1#2}'),
+            'verb and command arg',
+          );
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

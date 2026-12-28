@@ -94,6 +94,7 @@ import {
   toggleBoldCommand,
   toggleItalicCommand,
   toggleUnderlineCommand,
+  typedSigns,
   wordsAsLatex,
 } from './editing.js';
 import { copiedText, createClipboardPlugin, hasSuggestion } from './copied-text.js';
@@ -3253,6 +3254,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const composed = [room.selection.from, view.state.selection.to] as const;
       const signs = percentSigns(view.state, [composed]);
       if (signs) view.updateState(view.state.apply(signs));
+      if (currentMode === 'editing') {
+        const more = typedSigns(view.state, [composed]);
+        if (more) view.updateState(view.state.apply(more));
+      }
       if (currentMode === 'suggesting') suggestComposed(before);
     }
     for (const msg of heldWhileComposing.splice(0)) receive(msg);

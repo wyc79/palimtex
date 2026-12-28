@@ -38,9 +38,9 @@ function extractHeadingTitle(raw: string): string {
 /** The last argument of a command is its text; these commands' arguments are not read at all. */
 const UNREAD_COMMAND = /\\(?:label|footnote|footnotemark|thanks|index|vspace|hspace)\*?\s*\{/;
 
-/** A line break, `\LaTeX`, an escaped character, any other command, a brace, `$` or a tie. */
+/** A line break, `\LaTeX`, `\textasciicircum`, an escaped character, any other command, a brace, `$` or a tie. */
 const PLAIN_TOKEN =
-  /\\\\(?:\[[^\]]*\])?|\\((?:La)?TeX)\b(?:\{\})?|\\([&%$#_{}])|\\[A-Za-z]+\*?(?:\[[^\]]*\])?\s*|[{}$~]/g;
+  /\\\\(?:\[[^\]]*\])?|\\((?:La)?TeX)\b(?:\{\})?|\\(textasciicircum)\b(?:\{\})?|\\([&%$#_{}])|\\[A-Za-z]+\*?(?:\[[^\]]*\])?\s*|[{}$~]/g;
 
 /** A command without arguments defined as text: `\newcommand{\method}{PalimNet}`, `\def\x{…}`. */
 const WORD_MACRO =
@@ -84,11 +84,20 @@ export function latexToPlainText(latex: string, macros?: ReadonlyMap<string, str
     text = text.slice(0, match.index) + (close < 0 ? '' : text.slice(close + 1));
   }
   return text
-    .replace(PLAIN_TOKEN, (token, name: string | undefined, escaped: string | undefined) => {
-      if (name) return name;
-      if (escaped) return escaped;
-      return token === '~' || token.startsWith('\\\\') ? ' ' : '';
-    })
+    .replace(
+      PLAIN_TOKEN,
+      (
+        token,
+        name: string | undefined,
+        circumflex: string | undefined,
+        escaped: string | undefined,
+      ) => {
+        if (name) return name;
+        if (circumflex) return '^';
+        if (escaped) return escaped;
+        return token === '~' || token.startsWith('\\\\') ? ' ' : '';
+      },
+    )
     .replace(/---/g, '—')
     .replace(/--/g, '–')
     .replace(/``|''/g, '"')
