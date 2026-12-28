@@ -68,6 +68,7 @@ import { timeHandler, timeStep } from './slow-steps.js';
 import { agentAnswered } from './sidebar/calm-list.js';
 import { buildSidebarSnapshot, picturesShown } from './sidebar/model.js';
 import { changesToSend } from './sidebar/send-panel.js';
+import { SIDE_TABS_SETTING, sideTabsInApp } from './settings/panel.js';
 import { agentSaidOn, approvalWords, sidebarThread } from './sidebar/threads.js';
 import type { LitPlace } from '@palimtex/webview-doc';
 import type {
@@ -548,6 +549,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         ),
       ),
     );
+    const tabs = this.listsSections ? await sideTabsInApp() : undefined;
+    if (tabs?.some(({ id, on }) => id === 'todos' && !on)) snapshot.todosTabOff = true;
     const pictures = picturesShown(snapshot);
     const looking = this.looks.look(root, pictures);
     if (looking) await looking;
@@ -1012,6 +1015,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
+        case 'todos.open':
+          await this.openTodosPage(root);
+          break;
         case 'agent.openSend': {
           await this.render(root);
           const frontDocument = this.callbacks.documentInFront?.(root);
@@ -1106,11 +1112,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         this.handleMessage(webviewView.webview, msg, 'sidebar'),
       ),
     );
+    // Review says that there are to-dos while their tab is off (KF D181).
+    const configDisp = vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration(SIDE_TABS_SETTING)) this.refresh(this.shownRoot);
+    });
 
     this.callbacks.onShown?.(webviewView.visible);
     webviewView.onDidChangeVisibility(() => this.callbacks.onShown?.(webviewView.visible));
     webviewView.onDidDispose(() => {
       msgDisp.dispose();
+      configDisp.dispose();
       if (this.view === webviewView) {
         this.view = undefined;
         this.callbacks.onShown?.(false);

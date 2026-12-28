@@ -183,6 +183,12 @@ export function createDocumentAnchor(anchorId: string, relPath: string): Anchor 
   };
 }
 
+/** Whether an anchor is on a document as a whole ({@link createDocumentAnchor}). */
+export function isOnWholeDocument(anchor: Anchor): boolean {
+  const { from, quote } = lastPlace(anchor);
+  return from === undefined && quote === undefined && anchor.current.status === 'valid';
+}
+
 /**
  * Build a source anchor from 1-based line numbers (useful for CLI/terminal workflows).
  */
@@ -328,9 +334,8 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
     };
   }
 
+  if (isOnWholeDocument(anchor)) return anchor;
   const { from, to, quote, prefix, suffix, relPath } = lastPlace(anchor);
-  // On the document as a whole (`createDocumentAnchor`).
-  if (from === undefined && quote === undefined && anchor.current.status === 'valid') return anchor;
   if (from === undefined || to === undefined || quote === undefined) {
     return {
       ...anchor,

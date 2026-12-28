@@ -5389,6 +5389,80 @@ describe('KF-D106 what nobody answered can be taken back from the agent (CLI)', 
   });
 });
 
+describe('KF-D182 (CLI) for a to-do about the whole paper, the agent was given the first lines of the main file as its passage', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  type Context = {
+    kind: string;
+    about?: string;
+    wrappedPassage?: string;
+    wrappedDocuments?: string;
+    comment: { body: string };
+  };
+  const context = (dir: string, id: string) => data<Context>(cli(dir, 'context', '--comment', id));
+  /** One typed in the app's To-dos tab. */
+  const aboutThePaper = (dir: string) =>
+    createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Ask for the raw timings.',
+        annotationKind: 'todo',
+        anchor: { kind: 'document', relPath: MAIN },
+      },
+    ).commentId;
+
+  it('original: it is told that the to-do is about the whole paper, with the documents and their sections', () => {
+    const dir = project({ init: true });
+    const given = context(dir, aboutThePaper(dir));
+    expect(given.about).toBe(
+      'This to-do is about the whole paper, not about a passage of it. The paper’s documents and their sections are listed.',
+    );
+    expect(given.wrappedPassage).toBeUndefined();
+    expect(given.comment.body).toBe('Ask for the raw timings.');
+    expect(given.wrappedDocuments!.split('\n')).toEqual([
+      '<<<UNTRUSTED_MANUSCRIPT_DATA>>>',
+      'src/article.tex (main document)',
+      '  Introduction (src/sections/introduction.tex, line 1)',
+      '  Approach (src/sections/approach.tex, line 1)',
+      '  Findings (src/sections/findings.tex, line 1)',
+      'src/supplement.tex (supplement)',
+      '  Supplementary Material (src/supplement.tex, line 6)',
+      '<<<END_UNTRUSTED_MANUSCRIPT_DATA>>>',
+    ]);
+  });
+
+  it('v1: also once text was put in above everything, and with a document that is not there', () => {
+    const dir = project({ init: true });
+    const id = aboutThePaper(dir);
+    edit(dir, MAIN, (text) => `% A new first line.\n${text}`);
+    edit(
+      dir,
+      'src/sections/findings.tex',
+      (text) => `% Moved down.\n${text}\\subsection{Shifts}\n`,
+    );
+    fs.rmSync(path.join(dir, SUPP));
+    const { about, wrappedDocuments } = context(dir, id);
+    expect(about).toContain('about the whole paper');
+    expect(wrappedDocuments).toContain('\n  Findings (src/sections/findings.tex, line 2)\n');
+    expect(wrappedDocuments).toMatch(/\n {4}Shifts \(src\/sections\/findings\.tex, line \d+\)\n/);
+    expect(wrappedDocuments).toContain('\nsrc/supplement.tex (supplement): cannot be read now\n');
+  });
+
+  it('v2 (guard): one on words has its passage, and nothing about the whole paper', () => {
+    const dir = project({ init: true });
+    const { commentId } = data<{ commentId: string }>(
+      cli(
+        dir,
+        ...['comments', 'add', '--file', FINDINGS],
+        ...['--quote', 'slowest station', '--body', 'Which one?'],
+      ),
+    );
+    const given = context(dir, commentId);
+    expect(given.wrappedPassage).toContain('slowest station');
+    expect([given.about, given.wrappedDocuments]).toEqual([undefined, undefined]);
+  });
+});
+
 describe('KF-D116 "when a person send this to agent, that means they need the agent to grammar check and cross validation" (CLI)', () => {
   const person = { kind: 'human' as const, name: 'author' };
   const FINDINGS = 'src/sections/findings.tex';

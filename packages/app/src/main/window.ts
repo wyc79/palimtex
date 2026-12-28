@@ -20,7 +20,7 @@ import {
   type UtilityProcess,
 } from 'electron';
 import { agentDataDir } from '../agent/message-pictures.js';
-import { currentPlatform } from '../platform/index.js';
+import { currentPlatform, isForSystem } from '../platform/index.js';
 import type { SpeechModelId, SpeechModelsDto } from '../shared/dictation.js';
 import {
   HostControlMethods,
@@ -305,7 +305,7 @@ export class ProjectWindow {
       },
     );
     rpc.handle(MainMethods.openExternal, async (p: { url: string }) => {
-      if (/^(https?|mailto):/i.test(p.url)) await shell.openExternal(p.url);
+      if (isForSystem(p.url, currentPlatform())) await shell.openExternal(p.url);
       else if (p.url.startsWith('file:')) await shell.openPath(fileURLToPath(p.url));
     });
     rpc.handle(MainMethods.revealInOs, (p: { path: string }) => shell.showItemInFolder(p.path));

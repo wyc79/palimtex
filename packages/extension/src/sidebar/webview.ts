@@ -38,6 +38,8 @@ import {
   placeWords,
   quoteWords,
   reviewList,
+  sendingWords,
+  todosWords,
   turnOf,
 } from './calm-list.js';
 import {
@@ -1357,6 +1359,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const { entries, more, sentAt } = calmThread(c, answering, open || isFoundInThread(c));
     const mine = !c.byAgent && c.author === snapshot?.me && !c.isHighlight;
     const clash = todosPage && snapshot ? clashWords(c, snapshot) : undefined;
+    // Under no heading that says it, as Review's are.
+    const sending = todosPage ? sendingWords(c) : undefined;
     const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
     drawCalmComment(
       card,
@@ -1376,6 +1380,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           : {}),
         ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
         ...(clash ? { clash } : {}),
+        ...(sending ? { sending } : {}),
         ...(!pdfNote && !isHistory && c.anchorCandidates?.length
           ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
           : {}),
@@ -1758,7 +1763,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   /** Those places on its card, each going there when clicked (KF D126). */
   function alsoChanges(revisionId: string, brief = false): HTMLElement | undefined {
-    const goTo = (place: SidebarGroupPlace) =>
+    const goTo = (place: SidebarGroupPlace) => {
+      // Its card is the one chosen from now on, so that all of them are lit (KF D180).
+      const key: CardKey = `revision:${revisionId}`;
+      if (!isOpen(key) && body.querySelector(cardSelector(key))) markActive(key);
       post({
         type: 'reveal.doc',
         relPath: place.relPath!,
@@ -1767,6 +1775,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         revisionId: place.revisionId,
         ...(calm ? { inFront: true } : {}),
       });
+    };
     return drawAlsoChanges(otherPlaces(revisionId), goTo, brief, snapshot?.me);
   }
 
@@ -2800,6 +2809,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
   }
 
+  /** What Review says of the to-dos it leaves to their tab, with the way there (KF D181). */
+  function renderTodosLine(words: string): HTMLElement {
+    const line = document.createElement('div');
+    line.className = 'ptx-sb-todos-line';
+    const said = document.createElement('span');
+    said.textContent = words;
+    const show = document.createElement('button');
+    show.textContent = 'Show To-dos';
+    show.dataset.action = 'show-todos';
+    show.addEventListener('click', () => post({ type: 'todos.open' }));
+    line.append(said, show);
+    return line;
+  }
+
   /** The To-dos page: the open to-dos as the calm list draws them, then those done, folded. */
   function renderTodosPage(s: SidebarSnapshot): void {
     body.innerHTML = '';
@@ -3272,6 +3295,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (summaries) body.appendChild(summaries);
     const notesGroup = renderPdfNotes(s);
     if (notesGroup) body.appendChild(notesGroup);
+    const todos = surfaceFilter === 'all' && !documentFilter ? todosWords(all) : undefined;
+    if (todos) body.appendChild(renderTodosLine(todos));
 
     const parts = calmParts(s.sections ?? [], listed, revisions);
     // Named only when there is something to tell apart.

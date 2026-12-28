@@ -23,7 +23,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { projectDocuments } from '../src/host/setup.js';
 import { Uri, WorkspaceEdit, uriToDto } from '../src/host/vscode/types.js';
 import { buildApplicationMenu } from '../src/main/menu.js';
-import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
+import { findProgram, isForSystem, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
 import { takeEditKey, type EditKeyEvent } from '../src/shared/edit-keys.js';
 import {
@@ -910,6 +910,28 @@ describe('KF-D119 "PDFs need TeX, which is not installed": said at every start a
       name: 'TeX Live',
       url: 'https://tug.org/texlive/',
     });
+  });
+});
+
+describe('KF-D185 Open Accessibility Settings does nothing in the app', () => {
+  it('KF-D185 v1: only the web, mail and the settings pages a system has are handed to it', () => {
+    const [accessibility] = platformFor('darwin').settingsPages;
+    expect(accessibility).toBeDefined();
+    const opens = (url: string) =>
+      (['darwin', 'win32', 'linux'] as const).filter((id) => isForSystem(url, platformFor(id)));
+    for (const url of ['https://tug.org/mactex/', 'mailto:ana@example.org']) {
+      expect(opens(url), url).toEqual(['darwin', 'win32', 'linux']);
+    }
+    expect(opens(accessibility!)).toEqual(['darwin']);
+    for (const url of [
+      'x-apple.systempreferences:com.apple.preference.security',
+      `${accessibility}&more`,
+      'file:///Applications/Terminal.app',
+      'ssh://elsewhere',
+      'javascript:alert(1)',
+    ]) {
+      expect(opens(url), url).toEqual([]);
+    }
   });
 });
 

@@ -677,6 +677,9 @@ export function applyProjectLayout(
   try {
     const result = tidy(absRoot, actor, options, report);
     return hasTidied(report) ? { ...result, report } : result;
+  } catch (error) {
+    report.stopped = true;
+    throw error;
   } finally {
     // Also when it stopped part way: what was done until then is said.
     if (hasTidied(report)) saveTidyReport(absRoot, report);

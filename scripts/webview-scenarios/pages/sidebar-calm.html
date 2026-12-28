@@ -1854,6 +1854,67 @@
         },
       );
 
+      // Where whoever wrote it, and the arrow that says so, stand in a card: at rest, then open.
+      const arrowIn = (card) => {
+        const at = card.getBoundingClientRect().left;
+        const from = own(card, '.ptx-sb-from')[0]?.getBoundingClientRect();
+        const name = own(card, '.ptx-sb-card-head strong')[0].getBoundingClientRect();
+        return {
+          arrow: from && from.left - at,
+          name: name.left - at,
+          // The arrow beside the name.
+          higher: from && name.top - from.top,
+        };
+      };
+      const staysInPlace = async (card, what) => {
+        const before = arrowIn(card());
+        await open(card());
+        check(card().classList.contains('active'), `${what} is not open`);
+        const after = arrowIn(card());
+        check(before.arrow === undefined || after.arrow >= 0, `${what}: cut off, ${after.arrow}`);
+        check(
+          JSON.stringify(after) === JSON.stringify(before),
+          `${what} moved: ${JSON.stringify([before, after])}`,
+        );
+        await atRest();
+      };
+      scenario(
+        'KF-D178 original: the arrow of an opened suggestion is whole, where it was at rest',
+        async () => {
+          await snapshot();
+          await staysInPlace(() => revisionCard('REV-002'), 'a suggestion');
+          // With the comment it answers open, and on it.
+          await open(cardOf('C001'));
+          await staysInPlace(() => revisionCard('REV-001'), 'one on a comment');
+        },
+      );
+
+      scenario(
+        'KF-D178 v1: nor is that of an opened comment on no words; one on words, and one decided, stay as they were',
+        async () => {
+          const none = { quote: undefined, nearbyText: undefined, from: undefined, to: undefined };
+          await snapshot({
+            openComments: [
+              item('C061', none),
+              item('C062', { byAgent: true, ...none }),
+              item('C063'),
+            ],
+            pendingBatches: [],
+            historicalRevisions: [
+              revision('REV-009', { status: 'rejected', decided: 'rejected by reviewer' }),
+            ],
+          });
+          await staysInPlace(() => cardOf('C061'), 'a comment on no words');
+          await staysInPlace(() => cardOf('C062'), 'an agent’s');
+          await staysInPlace(() => cardOf('C063'), 'one on words');
+          body.querySelector('.ptx-sb-resolved-toggle').click();
+          await wait(20);
+          await staysInPlace(() => revisionCard('REV-009'), 'one decided');
+          body.querySelector('.ptx-sb-resolved-toggle').click();
+          await snapshot();
+        },
+      );
+
       scenario('KF-D99 v1: a card taller than the list is shown from its top', async () => {
         const thread = Array.from({ length: 24 }, (_, n) =>
           entry(`r${n}`, 'reply', { text: words }),
@@ -3241,6 +3302,67 @@
           button(revisionCard('REV-003'), 'Reject').click();
           const rejected = posted('revision.reject').map((m) => m.revisionId);
           check(rejected.join() === 'REV-003,REV-001,REV-002', rejected.join());
+          await snapshot();
+        },
+      );
+
+      const todoLine = () => body.querySelector('.ptx-sb-todos-line');
+      const openTodo = (id, over = {}) => item(id, { isTodo: true, todoLabel: 'To-do', ...over });
+      const silent = { sendState: 'answered', agentSaid: { kind: 'nothing' } };
+      scenario(
+        'KF-D181 original: with the To-dos tab turned off, Review says how many to-dos there are and opens them',
+        async () => {
+          const openComments = [openTodo('C070'), item('C071'), openTodo('C072')];
+          await snapshot({ openComments, todosTabOff: true });
+          const line = todoLine();
+          check(line?.firstChild.textContent === 'You have 2 open to-dos.', line?.innerText);
+          check(!cardOf('C070'), 'listed in Review too');
+          clearPosted();
+          button(line, 'Show To-dos').click();
+          check(posted('todos.open').length === 1, 'they do not open');
+          check(
+            todoLine().getBoundingClientRect().top < cardOf('C071').getBoundingClientRect().top,
+            'under the list',
+          );
+          await snapshot({ openComments: [openTodo('C070')], todosTabOff: true });
+          check(todoLine().innerText.startsWith('You have 1 open to-do.'), todoLine().innerText);
+          // None to do, or the tab is there to say so: nothing here.
+          await snapshot({ openComments: [item('C071')], todosTabOff: true });
+          check(!todoLine(), `none open: ${todoLine()?.innerText}`);
+          await snapshot({ openComments });
+          check(!todoLine(), `the tab is there: ${todoLine()?.innerText}`);
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D181 v1: a to-do the agent finished without an answer is told in Review, whether the tab is on or off',
+        async () => {
+          const says = () => todoLine()?.firstChild.textContent;
+          const openComments = [openTodo('C070', silent), openTodo('C072')];
+          await snapshot({ openComments });
+          check(says() === 'The agent finished without an answer on 1 to-do.', says());
+          button(todoLine(), 'Show To-dos').click();
+          await snapshot({ openComments, todosTabOff: true });
+          check(
+            says() === 'You have 2 open to-dos. The agent finished without an answer on 1 of them.',
+            says(),
+          );
+          await snapshot({ openComments: [openComments[0]], todosTabOff: true });
+          check(
+            says() === 'You have 1 open to-do. The agent finished without an answer on it.',
+            says(),
+          );
+          // Not while the list is narrowed to something else.
+          await snapshot({ openComments, highlights: [item('C073', { isHighlight: true })] });
+          const narrow = async (choice) => {
+            top.querySelector('select').value = choice;
+            top.querySelector('select').dispatchEvent(new Event('change'));
+            await wait(20);
+          };
+          await narrow('is:highlights');
+          check(!todoLine(), 'among the highlights');
+          await narrow('is:all');
           await snapshot();
         },
       );

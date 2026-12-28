@@ -1540,6 +1540,23 @@ body .ptx-sb-calm .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card) > :first-ch
   background: var(--card);
 }
 
+/* Where that line is whoever wrote it, they and their arrow stay in their columns (KF D178). */
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card)
+  > .ptx-sb-card-head:first-child {
+  padding-left: 30px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card)
+  > .ptx-sb-card-head:first-child
+  > .ptx-sb-from {
+  top: 8px;
+  left: 10px;
+}
+
 /* Lit from the paper, its first line lets the light through. */
 body .ptx-sb-calm .ptx-sb-card.active.ptx-sb-flash:not(.ptx-sb-card .ptx-sb-card) > :first-child {
   background: transparent;
@@ -2083,6 +2100,27 @@ body .ptx-sb-calm .ptx-sb-empty {
   padding: 16px 12px;
   font-size: 13px;
   line-height: 20px;
+}
+
+/* What Review says of the to-dos it does not list, with the way to them (KF D181). */
+body .ptx-sb-calm .ptx-sb-todos-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body .ptx-sb-calm .ptx-sb-todos-line button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
 }
 
 /* A long summary gives the list its place back until it is opened. */

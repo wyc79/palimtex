@@ -67,6 +67,8 @@ export interface PlatformServices {
   /** The apps here that open a file, the system's own choice first; none where it cannot say. */
   appsFor(file: string): Promise<InstalledApp[]>;
   openIn(file: string, app: string): Promise<void>;
+  /** The pages of the system's own settings that PalimTeX sends a person to, by address. */
+  readonly settingsPages: readonly string[];
   /** What to do when the system asks about the sign-ins it keeps for the app, where it asks. */
   readonly signInStoreHint?: string;
   /** The system's own "Open with" question, where it has one. */
@@ -79,6 +81,14 @@ export function platformFor(id: NodeJS.Platform): PlatformServices {
 
 export function currentPlatform(): PlatformServices {
   return platformFor(process.platform);
+}
+
+/**
+ * Whether an address a view asks to open is handed to the system: the web, mail, and the pages of
+ * its settings PalimTeX knows. Any other could start any program.
+ */
+export function isForSystem(url: string, { settingsPages }: PlatformServices): boolean {
+  return /^(https?|mailto):/i.test(url) || settingsPages.includes(url);
 }
 
 /** The app's own data folder, apart from core's records in `<appData>/PalimTeX` (rule 6). */

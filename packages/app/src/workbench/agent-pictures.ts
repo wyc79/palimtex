@@ -18,12 +18,15 @@ export class AgentPictures {
   constructor(
     private readonly call: AgentClient,
     input: HTMLElement,
+    /** The message box has other pictures now. */
+    private readonly changed: () => void = () => undefined,
   ) {
     let count = 0;
     const place = {
       get: () => this.added,
       set: (pictures: readonly CommentPicture[]) => {
         this.added = pictures;
+        this.changed();
       },
     };
     this.tray = new PictureTray(

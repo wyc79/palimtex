@@ -15,6 +15,7 @@ import {
 } from './support/scripted-pi.js';
 import { FakeElement, fakeGlobals } from './support/fake-page.js';
 import { copyPaper, settled, testService } from './support/test-agent.js';
+import { makePng } from '../../core/test/support/images.js';
 import { attachedPassage } from '../src/host/agent.js';
 import type { AgentService, AgentServiceOptions } from '../src/agent/service.js';
 import {
@@ -78,8 +79,9 @@ describe('a passage in the message box', () => {
     const view = new AgentView({
       call: ((...args: unknown[]) => {
         calls.push(args);
-        // Everything asked for is in the paper.
-        return Promise.resolve(args[0] === 'showItem' ? true : undefined);
+        // Everything asked for is in the paper, and every picture on this computer.
+        const answers = { showItem: true, picture: 'data:image/png;base64,AA==' };
+        return Promise.resolve(answers[args[0] as keyof typeof answers]);
       }) as never,
       popupMenu: () => Promise.resolve(undefined),
       pick: nothing,
@@ -260,6 +262,116 @@ describe('a passage in the message box', () => {
     expect(part('agent-passage-words').textContent).toBe(PASSAGE.words);
   });
 
+  describe('KF-D184 with nobody signed in, a question typed beside the words is out of sight, and lost when the app quits', () => {
+    const missing = {
+      why: 'signedOut' as const,
+      text: 'No agent is set up yet.',
+      how: 'Sign in to one in the Agent tab.',
+    };
+    const picture = { sha256: 'a'.repeat(64), kind: 'png' as const, name: 'kettle.png' };
+    const kept = (calls: unknown[][]) =>
+      calls.filter(([name]) => name === 'keepUnsent').at(-1)?.[1];
+
+    it('original: it is there in full, with where it is kept and what to do, and in the box once an agent is set up', () => {
+      const { view, part, button, calls, sent } = agentTab(state({ missing }));
+      view.attach(PASSAGE, 'Why three minutes?\nAnd not four?', [picture]);
+      draw();
+      const said = part('agent-missing').textContent;
+      expect(said).toContain('Your message, not sent yet');
+      expect(part('agent-kept-words').textContent).toBe('Why three minutes?\nAnd not four?');
+      expect(said).toContain(
+        'It is kept here, also when you quit PalimTeX. Set up an agent: then it is in the message box here, ready to send.',
+      );
+      expect(part('agent-kept').querySelectorAll('.palimtex-picture')).toHaveLength(1);
+      expect(button('Set up an agent')).toBeDefined();
+      expect(kept(calls)).toEqual({
+        text: 'Why three minutes?\nAnd not four?',
+        passage: PASSAGE,
+        pictures: [picture],
+      });
+
+      view.setState(state());
+      draw();
+      expect(part('agent-composer').classList.contains('hidden')).toBe(false);
+      expect(part('agent-input').value).toBe('Why three minutes?\nAnd not four?');
+      part('agent-composer').dispatch('submit');
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0]!.slice(1)).toEqual([
+        ...['Why three minutes?\nAnd not four?', expect.anything(), PASSAGE, [picture]],
+      ]);
+      // Sent is not kept any more.
+      expect(calls.at(-2)).toEqual(['keepUnsent', undefined]);
+    });
+
+    it('v1: the app started again, it is there as it was: shown while nobody is signed in, else in the box', () => {
+      const unsent = { text: 'Why three minutes?', passage: PASSAGE, pictures: [picture] };
+      const signedOut = agentTab(state({ missing, unsent }));
+      // The conversation, not the page to sign in on, though nothing was said yet.
+      expect(signedOut.part('agent-foot').classList.contains('hidden')).toBe(false);
+      expect(signedOut.part('agent-kept-words').textContent).toBe('Why three minutes?');
+      expect(signedOut.part('agent-passage-words').textContent).toBe(PASSAGE.words);
+      expect(signedOut.sent()).toEqual([]);
+
+      const { view, part, sent } = agentTab(state({ unsent }));
+      expect(part('agent-input').value).toBe('Why three minutes?');
+      // Later states say what was kept when this one started: the box is the person's by then.
+      part('agent-input').value = 'Why four?';
+      view.setState(state({ unsent }));
+      draw();
+      expect(part('agent-input').value).toBe('Why four?');
+      part('agent-composer').dispatch('submit');
+      expect(sent()[0]!.slice(1)).toEqual(['Why four?', expect.anything(), PASSAGE, [picture]]);
+    });
+
+    it('v2: Ask as the tab is opened for the first time adds to what was kept, and writes nothing over it before', () => {
+      const { view, part, calls } = agentTab(null);
+      view.attach(PASSAGE, 'And these kettles?');
+      draw();
+      expect(kept(calls)).toBeUndefined();
+      const older = { ...PASSAGE, words: 'Older words.' };
+      view.setState(state({ missing, unsent: { text: 'Who boiled them?', passage: older } }));
+      draw();
+      expect(part('agent-kept-words').textContent).toBe('Who boiled them?\nAnd these kettles?');
+      // The words asked about last are what it is about.
+      expect(part('agent-passage-words').textContent).toBe(PASSAGE.words);
+      expect(kept(calls)).toEqual({
+        text: 'Who boiled them?\nAnd these kettles?',
+        passage: PASSAGE,
+      });
+    });
+
+    it('v3: every letter typed is kept; Remove throws the message away, and the words with their own', () => {
+      const { view, part, calls } = agentTab();
+      part('agent-input').value = 'Why';
+      part('agent-input').dispatch('input');
+      expect(kept(calls)).toEqual({ text: 'Why' });
+      // Signed out meanwhile.
+      view.attach(PASSAGE);
+      view.setState(state({ missing }));
+      draw();
+      const removeIn = (name: string) =>
+        [...part(name).querySelectorAll('.button')].find((b) => b.textContent === 'Remove')!;
+      removeIn('agent-kept').click();
+      draw();
+      expect(kept(calls)).toEqual({ text: '', passage: PASSAGE });
+      expect(part('agent-missing').querySelector('.agent-kept')).toBeNull();
+      removeIn('agent-attached').click();
+      draw();
+      expect(calls.at(-1)).toEqual(['keepUnsent', undefined]);
+      // Nothing is left to read here: signing in is.
+      expect(part('agent-foot').classList.contains('hidden')).toBe(true);
+    });
+
+    it('v4: an agent that cannot be used now is no reason to set one up', () => {
+      const { view, part } = agentTab(state({ missing: { why: 'locked', text: 'Not opened.' } }));
+      view.attach(PASSAGE, 'Why three minutes?');
+      draw();
+      expect(part('agent-kept').textContent).toContain(
+        'Once the agent can take it, it is in the message box here, ready to send.',
+      );
+    });
+  });
+
   it('stands over the question in the conversation, and is named with one that waits', () => {
     const at = '2026-12-25T09:01:00.000Z';
     const text = 'Explain this';
@@ -416,6 +528,37 @@ describe('a passage as the agent gets it', () => {
       { kind: 'agent' },
     ]);
     expect(given(asked())).toMatchObject({ quote: PASSAGE.quote });
+  });
+
+  it('KF-D184 v5: what is in the message box and not sent outlives the app, its pictures too', async () => {
+    const [kept, left] = [2, 3].map((width) => {
+      const answer = service.addPicture(makePng({ width, height: 2 }).toString('base64'));
+      if (!('picture' in answer)) throw new Error(answer.refused);
+      return answer.picture;
+    });
+    const unsent = { text: 'Why three minutes?', passage: PASSAGE, pictures: [kept!] };
+    service.keepUnsent(unsent);
+    service.dispose();
+    // Added two days ago, by their files.
+    const folder = path.join(`${paper}-data`, 'pictures');
+    const then = new Date(Date.now() - 48 * 3600 * 1000);
+    for (const name of fs.readdirSync(folder)) fs.utimesSync(path.join(folder, name), then, then);
+
+    service = open();
+    expect((await service.state()).unsent).toEqual(unsent);
+    expect(service.picture(kept!)).toBeDefined();
+    expect(service.picture(left!)).toBeUndefined();
+    expect((await service.state()).items).toEqual([]);
+    service.keepUnsent();
+    service.dispose();
+
+    service = open();
+    expect((await service.state()).unsent).toBeUndefined();
+    // What cannot be read is nothing kept.
+    fs.writeFileSync(path.join(`${paper}-data`, 'unsent.json'), '{"text":');
+    service.dispose();
+    service = open();
+    expect((await service.state()).unsent).toBeUndefined();
   });
 
   it('a change asked for next in the chat arrives as a suggestion', async () => {

@@ -12,12 +12,14 @@ import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
+  answerAgentRequest,
   createComment,
   initProject,
   makeOp,
   proposeRevisions,
   readCurrentState,
   readEvents,
+  rejectRevision,
   replyComment,
   requestAgent,
   setProjectRoots,
@@ -26,7 +28,14 @@ import { nth } from '../../core/test/support/numbers.js';
 import { activate } from '../src/extension.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 import type { LitPlace } from '@palimtex/webview-doc';
-import { clashWords, openTodos, reviewList } from '../src/sidebar/calm-list.js';
+import {
+  calmNotice,
+  clashWords,
+  openTodos,
+  reviewList,
+  sendingWords,
+  todosWords,
+} from '../src/sidebar/calm-list.js';
 import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 import type {
   SidebarCommentItem,
@@ -361,6 +370,87 @@ describe('the To-dos page (the desktop app’s To-dos tab)', () => {
     expect(lit.at(-1)).toEqual([inReview]);
     await sidebar.send({ type: 'review.lit', projectRoot: dir, places: [] });
     expect(lit.at(-1)).toEqual([]);
+  });
+
+  it('KF-D181 v2: with its tab turned off, Review is told, and opens the page; VS Code has no such tab', async () => {
+    const dir = project();
+    todo(dir, 'Error rates by shift', 'Name the shifts.');
+    let on = true;
+    vscodeState.extensions.set('the-app', {
+      isActive: true,
+      commands: { 'palimtex.app.sideTabs': () => [{ id: 'todos', label: 'To-dos', on }] },
+    } as never);
+    const { sidebar, page } = await inTheApp(dir);
+    const isTold = async (view = sidebar) => {
+      await view.send({ type: 'sidebar.refresh' });
+      const last = view.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1);
+      return (last as { snapshot: SidebarSnapshot }).snapshot.todosTabOff;
+    };
+    expect(await isTold()).toBeUndefined();
+    on = false;
+    // Turned off in Settings, or with a right click on the tabs: at once.
+    const before = sidebar.posted.length;
+    for (const listener of vscodeState.configListeners)
+      listener({ affectsConfiguration: (key) => key === 'palimtex.app.sideTabs' });
+    await vi.waitFor(() =>
+      expect(sidebar.posted.slice(before)).toContainEqual(
+        expect.objectContaining({
+          snapshot: expect.objectContaining({ todosTabOff: true }) as SidebarSnapshot,
+        }),
+      ),
+    );
+    await sidebar.send({ type: 'todos.open' });
+    expect((page().panel as { webview: { html: string } }).webview.html).toContain(
+      'data-mode="todos"',
+    );
+    const inVsCode = openSidebar(dir, PERSON);
+    await inVsCode.send({ type: 'sidebar.ready' });
+    expect(await isTold(inVsCode)).toBeUndefined();
+  });
+
+  it('KF-D181 v4: a to-do sent to the agent says so when the agent finished without an answer, but not once it said something', () => {
+    const dir = project();
+    const [quiet, answered, changed] = [
+      todo(dir, 'Error rates by shift', 'Name the shifts.'),
+      todo(dir, 'shortened the slowest station', 'By how much?'),
+      todo(dir, 'second layout', 'Name it.'),
+    ];
+    const said = (id: string) => {
+      const card = cardOf(snap(dir), id);
+      return [card.agentSaid, calmNotice(card)?.text, sendingWords(card)];
+    };
+    expect(said(quiet)).toEqual([undefined, undefined, 'Not sent to the agent']);
+    const { requestId } = requestAgent(dir, PERSON, {
+      items: [quiet, answered, changed].map((commentId) => ({ commentId })),
+    });
+    expect(said(quiet)).toEqual([undefined, undefined, 'With the agent']);
+    replyComment(dir, AGENT, answered, 'By a third.');
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('second layout');
+    const [suggested] = proposeRevisions(dir, AGENT, {
+      batchName: 'A name',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + 13, 'later layout', 'replace')],
+          explanation: 'Its name',
+          commentIds: [changed],
+        },
+      ],
+    }).revisions;
+    answerAgentRequest(dir, AGENT, requestId, 'Done.');
+    const silent = 'The agent finished without an answer here';
+    expect(said(quiet)).toEqual([{ kind: 'nothing' }, silent, undefined]);
+    // Nor is there anything to approve on a to-do: what is left of it is the person's.
+    expect(said(answered)).toEqual([undefined, undefined, undefined]);
+    expect([said(changed)[0], said(changed)[2]]).toEqual([undefined, undefined]);
+    // Turned down, it was an answer all the same.
+    rejectRevision(dir, PERSON, suggested!.revisionId);
+    expect(said(changed)[0]).toBeUndefined();
+    expect(todosWords(snap(dir))).toBe('The agent finished without an answer on 1 to-do.');
+    const reply = replyComment(dir, PERSON, quiet, 'Day and night.').replies.at(-1)!;
+    expect(said(quiet)).toEqual([undefined, undefined, 'Last reply not sent to the agent']);
+    requestAgent(dir, PERSON, { items: [{ commentId: quiet, replyId: reply.replyId }] });
+    expect(said(quiet)).toEqual([undefined, undefined, 'With the agent']);
   });
 
   it('VS Code keeps to-dos in the sidebar: a mark reveals its card there, and the page is no command of its', async () => {

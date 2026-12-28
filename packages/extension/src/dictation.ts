@@ -42,9 +42,9 @@ export function buildOsDictationCommand(platform: NodeJS.Platform): DictationCom
   return null;
 }
 
-function hintForPlatform(platform: NodeJS.Platform): string {
+function hintForPlatform(platform: NodeJS.Platform, app: string): string {
   if (platform === 'darwin') {
-    return 'macOS blocked automated dictation trigger. Press Fn twice (Globe/Mic key) directly, or enable Accessibility for VS Code in System Settings -> Privacy & Security -> Accessibility.';
+    return `macOS did not let ${app} start dictation. Press the microphone key, or Fn twice, yourself; or allow ${app} in System Settings > Privacy & Security > Accessibility, then press Dictate again.`;
   }
   if (platform === 'win32') {
     return 'Could not trigger Windows Voice Typing automatically. Press Win+H while the comment box is focused.';
@@ -53,16 +53,18 @@ function hintForPlatform(platform: NodeJS.Platform): string {
 }
 
 /**
- * Trigger native OS dictation for the currently focused comment box.
+ * Trigger native OS dictation for the currently focused comment box. `app`: the program that asks
+ * for it, by the name the system has for it.
  */
 export function triggerOsDictation(
   platform: NodeJS.Platform = process.platform,
+  app = 'VS Code',
 ): Promise<DictationTriggerResult> {
   const cmd = buildOsDictationCommand(platform);
   if (!cmd) {
     return Promise.resolve({
       ok: false,
-      hint: hintForPlatform(platform),
+      hint: hintForPlatform(platform, app),
     });
   }
 
@@ -72,7 +74,7 @@ export function triggerOsDictation(
         resolve({
           ok: false,
           error: stderr?.trim() || err.message,
-          hint: hintForPlatform(platform),
+          hint: hintForPlatform(platform, app),
         });
         return;
       }

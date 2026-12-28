@@ -266,6 +266,8 @@ export interface CalmCommentParts {
   reply?: HTMLElement;
   /** Other comments on its words, where they are not listed with it (the To-dos page). */
   clash?: string;
+  /** Whether the agent has it, where no heading says so (the To-dos page). */
+  sending?: string;
   /** Choosing one of the passages its words match. */
   candidates?: HTMLElement;
   /** An agent's suggestion to make it a to-do, or the to-do types to choose from. */
@@ -322,6 +324,7 @@ export function drawCalmComment(
   card.append(title, ...(words ? [words] : []));
   if (!parts.edit) for (const message of [title, words]) if (message) parts.own?.(message);
   if (parts.attached) card.append(parts.attached);
+  if (parts.sending) card.append(el('div', 'ptx-sb-notice ptx-sb-sending', parts.sending));
   if (noticed && !notice.warn) card.append(noticed);
   if (parts.todo) card.append(parts.todo);
   if (parts.more > 0) {

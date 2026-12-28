@@ -446,6 +446,52 @@
         },
       );
 
+      scenario(
+        'Agent v1: what it says of a single send is so for the places there are',
+        async () => {
+          const { newSession, ...agent } = baseState().agent;
+          const says = (over) => {
+            show({ ...baseState(), agent: { ...agent, ...over } });
+            const goes = document.querySelector('#ptx-agent select').closest('.ptx-field');
+            return [...goes.querySelectorAll('.ptx-hint')].map((el) => el.textContent).join(' ');
+          };
+          const terminal = 'An agent in the Terminal';
+          const claude = 'Claude Code, in a new chat';
+          let said = says({ forOneSend: [terminal] });
+          check(
+            said ===
+              `In Send to Agent’s list you can choose another place for a single send: “${terminal}”.`,
+            said,
+          );
+          said = says({ launch: 'clipboard', forOneSend: [claude, terminal] });
+          check(said.endsWith(`for a single send: “${claude}” or “${terminal}”.`), said);
+          // Only one place: nothing to choose there.
+          said = says({ launch: 'terminal', forOneSend: [] });
+          check(said === '', said);
+          said = says({ launch: 'claudeCode', forOneSend: [], claudeCodeMissing: true });
+          check(
+            said ===
+              'Claude Code is not installed here, so what you send goes to an agent in the Terminal.',
+            said,
+          );
+        },
+      );
+
+      scenario(
+        'settings v8: Open in VS Code Settings is there in VS Code only: the app has no other page to open',
+        async () => {
+          show(baseState());
+          check(button(app, 'Open in VS Code Settings'), 'gone from VS Code');
+          show({ ...baseState(), inApp: true });
+          check(!button(app, 'Open in VS Code Settings'), 'shown in the app');
+          check(
+            !app.textContent.includes('VS Code'),
+            app.textContent.match(/.{30}VS Code.{0,30}/)?.[0],
+          );
+          show(baseState());
+        },
+      );
+
       scenario('KF-D128 v14: pointed to from the Agent tab, the section comes into view', () => {
         show(baseState());
         window.scrollTo(0, 0);

@@ -41,6 +41,7 @@ export const win32Platform: PlatformServices = {
     allowIn: 'Settings > Privacy & security > Microphone',
     settingsUrl: 'ms-settings:privacy-microphone',
   },
+  settingsPages: [],
   async resolveShellEnv(base) {
     return base;
   },
