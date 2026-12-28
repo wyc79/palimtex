@@ -1,0 +1,146 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        blocks,
+        both,
+        clickBlock,
+        isFile,
+        open,
+        press,
+        select,
+        settled,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A `$` typed beside a formula that is there: neither takes the other's (KF D144). Real keys
+      // and clicks. Invented content only.
+      await wait(300);
+      const formulas = () => document.querySelectorAll('.ProseMirror .katex').length;
+      const clickLast = () => clickBlock(blocks().length - 1);
+      /** What is typed in the field of a command picked in the menu, and then inserted. */
+      const inField = async (command, words) => {
+        await type(`\\${command}`, 20);
+        await pressKey('Enter');
+        await wait(60);
+        const picker = document.querySelector('.palimtex-picker');
+        picker.querySelector('input').focus();
+        await type(words);
+        picker.querySelector('.primary').click();
+      };
+
+      both(
+        'KF-D144 v27: “ $5” typed before a formula, and after one: the formula stays, on the page and in the file',
+        async () => {
+          for (const [paper, words, typed] of [
+            ['Some words of $t = 4$ pots.\n\nTwo cups.\n', 'Some words', ' $5'],
+            ['Some words of $t = 4$ pots.\n\nTwo cups.\n', 'Some words', ' $5 each, or $6'],
+            ['With $t = 4$ pots, words of $x$.\n\nTwo cups.\n', 'words', ' at $5'],
+            ['\\section{Some words of $t = 4$}\n\nTwo cups.\n', 'Some words', ' $5'],
+          ])
+            for (const gap of [0, 120]) {
+              await open(paper);
+              const before = formulas();
+              await select(words, { after: true });
+              await type(typed, gap);
+              if (gap) await settled();
+              // Two of them are a formula as they are typed.
+              const now = before + (typed.includes(' or ') ? 1 : 0);
+              check(formulas() === now, `${formulas()} formulas on the page, not ${now}`);
+              await type(' and', gap);
+              await clickLast();
+              const signs = typed.includes(' or ') ? typed : typed.replace('$', '\\$');
+              const file = paper.replace(words, () => `${words}${signs} and`);
+              await isFile(file, `${visible(typed)} in ${visible(paper)}`);
+              await press('z');
+              await isFile(paper, '⌘Z');
+            }
+        },
+      );
+
+      scenario(
+        'KF-D144 v28: a “$” on each side of a formula: two signs, and the formula',
+        async () => {
+          const paper = 'Some words $t = 4$ pots.\n\nTwo cups.\n';
+          await open(paper);
+          await select('Some words', { after: true });
+          await type(' $5', 60);
+          await select(' pots.', { after: true });
+          await type(' $6', 60);
+          await settled();
+          await clickLast();
+          const now = 'Some words \\$5 $t = 4$ pots. \\$6\n\nTwo cups.\n';
+          await isFile(now, 'both');
+        },
+      );
+
+      scenario(
+        'KF-D144 v29: a footnote right after a “$”: neither it nor the formula is lost',
+        async () => {
+          const paper = 'Some words of $t = 4$ pots.\n\nTwo cups.\n';
+          for (const words of [' $5', ' $5 each']) {
+            await open(paper);
+            await select('Some words', { after: true });
+            await type(words, 60);
+            await inField('footnote', 'Twice.');
+            await settled();
+            await clickLast();
+            const now = paper.replace(
+              'words',
+              () => `words${words.replace('$', '\\$')}\\footnote{Twice.}`,
+            );
+            await isFile(now, visible(words));
+          }
+        },
+      );
+
+      scenario(
+        'KF-D144 v31: “$5” typed first after ⌘B or ⌘U: the sign is in the bold words, and the file never has half a command',
+        async () => {
+          const paper = 'Some words.\n\nTwo cups.\n';
+          for (const [key, name] of [
+            ['b', 'textbf'],
+            ['u', 'underline'],
+          ])
+            for (const words of ['$', '$5 each']) {
+              await open(paper);
+              await select('Some words', { after: true });
+              await type(' ', 60);
+              await press(key);
+              await type(words, 60);
+              await settled();
+              const typed = posted('edit.applyOps').length;
+              await clickLast();
+              const sign = words.replace('$', '\\$');
+              const now = paper.replace('words', () => `words \\${name}{${sign}}`);
+              await isFile(now, `${visible(words)} after ⌘${key.toUpperCase()}`);
+              const edits = posted('edit.applyOps').slice(typed);
+              check(edits.length === 1, `the sign took ${visible(edits.map(({ ops }) => ops))}`);
+            }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

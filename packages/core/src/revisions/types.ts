@@ -1,6 +1,7 @@
 import type { Anchor } from '../anchors/index.js';
 import type { EventActor, MergedFrom } from '../events/index.js';
 import type { SourceOp } from '../source/ops.js';
+import type { CheckedQuote } from './checked-quote.js';
 import type { CommentPicture } from './picture-rules.js';
 
 export type CommentStatus =
@@ -73,6 +74,11 @@ export interface Comment {
   suggestedTodoType?: 'verify' | 'evidence' | 'write';
   anchor: Anchor;
   body: string;
+  /**
+   * The cited paper's words in `body` that PalimTeX found in its PDF (`createCommentQuoting`): only
+   * these were checked, whatever else `body` looks like. There as long as `body` has them.
+   */
+  checkedQuote?: CheckedQuote;
   author: EventActor;
   status: CommentStatus;
   replies: CommentReply[];
@@ -146,6 +152,11 @@ export interface AssetOp {
   targetRelPath: string;
   sha256: string;
   bytes: number;
+  /**
+   * `replace_asset`: the hash of the file it was made to replace. Absent in suggestions made
+   * before PalimTeX noted it, whose file is kept before it is replaced.
+   */
+  replacesSha256?: string;
 }
 
 /**
@@ -296,8 +307,8 @@ export interface SessionRecord {
 }
 
 /**
- * `duplicate_comments`: overlapping comments with the same text (whitespace and case aside), such
- * as one saved twice; `related_comments`: an agent's comment about another one (inside its range,
+ * `duplicate_comments`: overlapping comments with the same text (whitespace and case aside) and
+ * pictures, such as one saved twice; `related_comments`: an agent's comment about another one (inside its range,
  * or naming its ID), a follow-up rather than a conflict; `contradictory_comments`: other
  * overlapping comments whose texts differ.
  */

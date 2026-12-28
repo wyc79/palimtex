@@ -43,13 +43,14 @@ import {
   setProjectRoots,
   setSharedReferenceFolders,
   takeAutomaticCheckpoint,
+  updateCheckpointSettings,
   updatePdfArchiveSettings,
   updateReviewSettings,
 } from '@palimtex/core';
 import { withoutComputer } from '../../core/src/events/names.js';
 import { mendeleyFolder, zoteroFolder } from '../../core/src/references/program-folders.js';
 import { authorIn } from '../src/author-name.js';
-import { ownFile } from '../../core/test/support/history.js';
+import { atComputer, damageLine, ownFile, person } from '../../core/test/support/history.js';
 import { nth } from '../../core/test/support/numbers.js';
 import type {
   SettingsArchiveCounts,
@@ -89,6 +90,13 @@ const ui = vi.hoisted(() => ({
         tex?: { name: string; url: string };
         sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
         saving?: { on: boolean; minutes: number };
+        /** Its own dictation: what the section shows, what was asked of it, who hears of changes. */
+        dictation?: {
+          shows: Record<string, unknown>;
+          asked: unknown[][];
+          tell?: () => void;
+          closed?: true;
+        };
         /** Looks for references' PDFs, or takes an answer about one. */
         references?: (what: Record<string, unknown>) => unknown;
       }
@@ -115,6 +123,8 @@ const ui = vi.hoisted(() => ({
   /** Names offered to the person, and what they answer. */
   namesOffered: [] as Array<string | undefined>,
   names: [] as string[],
+  /** Claude Code is installed in this window. */
+  claudeCode: false,
 }));
 
 const archive = vi.hoisted(() => ({
@@ -323,6 +333,10 @@ vi.mock('vscode', () => {
         throw new Error('The settings page uses no pop-ups');
       },
     },
+    extensions: {
+      getExtension: (id: string) =>
+        ui.claudeCode && id === 'anthropic.claude-code' ? { id } : undefined,
+    },
     commands: {
       executeCommand: async (command: string, ...args: unknown[]) => {
         // The desktop app's command; VS Code has none, and says so as it does.
@@ -338,6 +352,16 @@ vi.mock('vscode', () => {
             return undefined;
           }
           if (command === 'palimtex.app.saving') return ui.app.saving;
+          const { dictation } = ui.app;
+          if (dictation && /[dD]ictation$|speech/.test(command)) {
+            if (command === 'palimtex.app.dictation') return dictation.shows;
+            if (command === 'palimtex.app.watchDictation') {
+              dictation.tell = args[0] as () => void;
+              return { dispose: () => (dictation.closed = true) };
+            }
+            dictation.asked.push([command.slice('palimtex.app.'.length), ...args]);
+            return undefined;
+          }
           if (command === 'palimtex.app.setSaving') {
             ui.app.saving = args[0] as { on: boolean; minutes: number };
             return undefined;
@@ -358,6 +382,7 @@ import {
   refreshSettingsPanel,
 } from '../src/settings/panel.js';
 import { openTidiedPage } from '../src/settings/tidied-page.js';
+import { sendDestinations } from '../src/agent-launch.js';
 import { describeKept } from '../src/archive-settings.js';
 import { keepColors } from '../src/change-colors.js';
 
@@ -394,6 +419,7 @@ beforeEach(() => {
   ui.pickAnswers.length = 0;
   ui.namesOffered.length = 0;
   ui.names.length = 0;
+  ui.claudeCode = false;
   ui.delivery = undefined;
   files.fails = undefined;
   files.delayMs = undefined;
@@ -738,6 +764,92 @@ describe('PalimTeX Settings page', () => {
     expect(state().archive).not.toHaveProperty('rulesInDoubt');
   });
 
+  it('KF-D151 v17: all of `palimtex/` from before: what was found and last set, on the page and in the question; set again, nothing is asked', async () => {
+    const dir = project();
+    const store = path.join(dir, 'palimtex');
+    updatePdfArchiveSettings(dir, { recentBuilds: 2 });
+    const older = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-older-'));
+    tempDirs.push(older);
+    fs.cpSync(store, older, { recursive: true });
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    updateCheckpointSettings(dir, { automaticKept: 9 });
+    const putBack = () => {
+      fs.rmSync(store, { recursive: true });
+      fs.cpSync(older, store, { recursive: true });
+    };
+    putBack();
+    const { state, send, count } = await open(dir);
+    const ON = '\\(last set by \\S+ on \\d{4}-\\d\\d-\\d\\d at \\d\\d:\\d\\d\\)';
+    const found = new RegExp(
+      `^This paper’s settings keep less than what was last set here: the 2 newest PDFs of each document, not 50 ${ON}; the 3 newest automatic checkpoints, not 9 ${ON}\\. They can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX\\.`,
+    );
+    expect(state().archive).toMatchObject({ recentBuilds: 2, rulesInDoubt: 'lower' });
+    expect(state().archive.rulesFound).toMatch(found);
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.details.at(-1)).toMatch(found);
+    expect(ui.details.at(-1)).toMatch(
+      / To keep what was set before, cancel this and set it in Settings\. Nothing is removed until then\.$/,
+    );
+    // One set again: the other one is still asked for.
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 50 });
+    expect(state().archive.rulesFound).toMatch(/last set here: the 3 newest automatic checkpoints/);
+    await send({ type: 'settings.checkpointSetting', key: 'automaticKept', value: 9 });
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+    expect(state().archive).not.toHaveProperty('rulesFound');
+    expect(ensureProjectIdentity(dir)).toMatchObject({
+      retention: { recentBuilds: 50 },
+      checkpoints: { automaticKept: 9 },
+    });
+    // Once more: beside the numbers it is not said a second time.
+    putBack();
+    await send({ type: 'settings.ready' });
+    expect(state().archive.rulesFound).toMatch(found);
+    await count();
+    expect(state().archive).toMatchObject({ removableBuilds: 0 });
+    expect(state().archive).not.toHaveProperty('keptFor');
+  });
+
+  it('KF-D151 v24: older rules, and a line of the history damaged: Clean Up Now asks about one after the other', async () => {
+    const dir = project();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const settings = path.join(dir, 'palimtex', 'config.json');
+    const older = fs.readFileSync(settings);
+    updatePdfArchiveSettings(dir, { recentBuilds: 50 });
+    for (const text of ['Older.', 'Newest.']) {
+      fs.appendFileSync(path.join(dir, MAIN), `\n% ${text}\n`);
+      publishCopy(dir);
+    }
+    createComment(dir, person('mira'), {
+      body: 'Hm.',
+      anchor: { relPath: MAIN, from: 0, to: 4 },
+    });
+    fs.writeFileSync(settings, older);
+    damageLine(ownFile(dir), -1);
+    const { state, send } = await open(dir);
+    expect(state().archive.rulesFound).toMatch(
+      /the 1 newest PDF of each document, not 50 \(last set by .*\)\. They can be an older copy, .*, or the change is on a line of this paper’s history that cannot be read\.$/,
+    );
+    const TWO = [
+      'The rules for what to keep now keep less than the ones last set here. Use them?',
+      'Go by what is here now?',
+    ];
+    ui.warningAnswers.push('Use These Rules', undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(TWO);
+    expect(ui.details.at(-1)).toMatch(
+      /^PalimTeX could not check the project's history \(a line of it cannot be read\)\. If that part will not come back/,
+    );
+    // Neither question is asked for the other's sake, and nothing went for the first answer alone.
+    expect(state().notice).toMatch(/^Nothing to remove\. Could not check the project's history/);
+    expect(state().archive).not.toHaveProperty('rulesInDoubt');
+    ui.warningAnswers.push('Go by What Is Here');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual([...TWO, TWO[1]]);
+    expect(state().notice).toMatch(/^Removed 1 PDF /);
+    expect(state().notice).not.toContain('Could not check');
+  });
+
   it('Clean Up Now of a paper made earlier says that old text versions go from the next time on', async () => {
     const dir = project();
     for (const hour of [9, 12]) {
@@ -912,7 +1024,10 @@ describe('PalimTeX Settings page', () => {
       { id: 'app', name: 'PalimTeX’s agent' },
       { id: 'terminal', name: 'An agent in the Terminal' },
     ];
-    expect(state().agent).toEqual({ launch: 'app', choices, command: 'claude', newSession: false });
+    const terminal = ['An agent in the Terminal'];
+    expect(state().agent).toEqual({
+      ...{ launch: 'app', choices, forOneSend: terminal, command: 'claude', newSession: false },
+    });
     await send({ type: 'settings.personal', key: 'agentLaunch', value: 'terminal' });
     await send({ type: 'settings.personal', key: 'agentCommand', value: 'codex --full-auto' });
     await send({ type: 'settings.personal', key: 'app.agentRounds', value: 'new' });
@@ -924,6 +1039,7 @@ describe('PalimTeX Settings page', () => {
     expect(state().agent).toEqual({
       launch: 'terminal',
       choices,
+      forOneSend: ['PalimTeX’s agent'],
       command: 'codex --full-auto',
       newSession: true,
     });
@@ -1000,6 +1116,42 @@ describe('PalimTeX Settings page', () => {
     await send({ type: 'settings.personal', key: 'agentLaunch', value: 'elsewhere' });
     expect(state().error).toContain('agentLaunch must be one of');
     expect(ui.updates).toEqual([]);
+  });
+
+  it('names where else a single send can go, as Send to Agent’s list has it, with Claude Code installed or not', async () => {
+    const dir = project();
+    const { state, send } = await open(dir);
+    const inList = () => sendDestinations(dir).map(({ name }) => name.replace(' (claude)', ''));
+    const goTo = (value: string) => send({ type: 'settings.personal', key: 'agentLaunch', value });
+    const terminal = 'An agent in the Terminal';
+    const claude = 'Claude Code, in a new chat';
+    // Chosen or not, Claude Code is not there to take it.
+    expect(state().agent).toMatchObject({ launch: 'claudeCode', claudeCodeMissing: true });
+    expect([state().agent.forOneSend, inList()]).toEqual([[], [terminal]]);
+    await goTo('clipboard');
+    expect(state().agent.claudeCodeMissing).toBeUndefined();
+    expect(state().agent.forOneSend).toEqual([terminal]);
+    expect(inList().slice(1)).toEqual([terminal]);
+    ui.claudeCode = true;
+    for (const [mode, others] of [
+      ['claudeCode', [terminal]],
+      ['terminal', [claude]],
+      ['clipboard', [claude, terminal]],
+      ['none', [claude, terminal]],
+    ] as const) {
+      await goTo(mode);
+      expect(state().agent.claudeCodeMissing).toBeUndefined();
+      expect([state().agent.forOneSend, inList().slice(1)]).toEqual([others, others]);
+    }
+  });
+
+  it('says whether it is the app’s, which has no other page of settings to open', async () => {
+    const dir = project();
+    const vsCode = await open(dir);
+    expect(vsCode.state().inApp).toBeUndefined();
+    vsCode.panel.close();
+    ui.app = {};
+    expect((await open(dir)).state().inApp).toBe(true);
   });
 
   it('KF-D128 v8: opened from the Agent tab, the page goes to its Agent section, also when it is open already', async () => {
@@ -1320,6 +1472,63 @@ describe('KF-D129 tidying does not say where the files went (its page, and Setti
     openTidiedPage(dir, extensionUri);
     expect(ui.panels).toHaveLength(pages);
     expect(ui.infos[0]).toMatch(/^PalimTeX: nothing says what tidying /);
+  });
+});
+
+describe('the Dictation section: the desktop app’s own dictation (0.2, experimental)', () => {
+  it('shows what the app says, passes on what is asked and follows a download by itself', async () => {
+    const shows = { use: 'system', models: [{ id: 'small', state: 'none' }] };
+    const dictation: NonNullable<NonNullable<typeof ui.app>['dictation']> = { shows, asked: [] };
+    ui.app = { dictation };
+    const { state, send, panel } = await open(project());
+    await vi.waitFor(() => expect(state().dictation).toMatchObject(shows));
+    expect(state().dictation!.showLabel).toMatch(/^Show in /);
+    await send({ type: 'settings.dictation', change: { use: 'own' } });
+    await send({ type: 'settings.speechModel', do: 'download', id: 'small' });
+    await send({ type: 'settings.speechFolder' });
+    expect(dictation.asked).toEqual([
+      ['setDictation', { use: 'own' }],
+      ['speechModel', 'download', 'small'],
+      ['speechFolder'],
+    ]);
+    // It is the app that keeps it, not a setting of the extension's.
+    expect(ui.updates).toEqual([]);
+
+    dictation.shows = { ...shows, models: [{ id: 'small', state: 'downloading' }] };
+    dictation.tell!();
+    await vi.waitFor(() =>
+      expect(panel.posted.at(-1)).toMatchObject({
+        type: 'settings.dictation',
+        dictation: { models: [{ state: 'downloading' }] },
+      }),
+    );
+    panel.close();
+    expect(dictation.closed).toBe(true);
+  });
+
+  it('leaves the page standing when nothing but dictation changed: a press there would be lost', async () => {
+    ui.app = { dictation: { shows: { models: [] }, asked: [] }, saving: { on: true, minutes: 1 } };
+    const { state, panel } = await open(project());
+    await vi.waitFor(() => expect(state().dictation && state().saving).toBeDefined());
+    const drawn = () => panel.posted.filter(({ type }) => type === 'settings.state').length;
+    const changed = async (setting: string) => {
+      const affectsConfiguration = (section: string) => `${setting}.`.startsWith(`${section}.`);
+      for (const tell of ui.configChanged) tell({ affectsConfiguration });
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+    const before = drawn();
+    await changed('palimtex.app.dictation');
+    expect(drawn()).toBe(before);
+    ui.app.saving = { on: true, minutes: 9 };
+    await changed('palimtex.app.saving');
+    await vi.waitFor(() => expect(state().saving).toEqual({ on: true, minutes: 9 }));
+    expect(drawn()).toBeGreaterThan(before);
+  });
+
+  it('is not in VS Code', async () => {
+    const { state, send } = await open(project());
+    await send({ type: 'settings.ready' });
+    expect(state().dictation).toBeUndefined();
   });
 });
 
@@ -1826,6 +2035,42 @@ describe('Agents’ Decisions on the Settings page (0.2)', () => {
       expect(state().agentDecisions).toEqual({ chosen: choice });
       expect(accept()).toBe(choice === 'off' ? 'DELEGATED_DECISIONS_OFF' : 'accepted');
     }
+  });
+
+  it('KF-D154 v21: Allowed was chosen while the line with a co-author’s Off could not be read: with the line back the page says that Off holds, and why', async () => {
+    const { dir, accept } = withSuggestion();
+    updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
+    const allowing = fs.readFileSync(settingsFile(dir));
+    const his = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-'));
+    tempDirs.push(his);
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    const mine = fs.readdirSync(users);
+    atComputer(his, () =>
+      updateReviewSettings(dir, { delegatedDecisions: 'off' }, { by: person('Ben') }),
+    );
+    const file = path.join(
+      users,
+      fs.readdirSync(users).find((name) => !mine.includes(name))!,
+    );
+    const whole = fs.readFileSync(file);
+    fs.writeFileSync(settingsFile(dir), allowing);
+    damageLine(file, -1);
+
+    const { state, send } = await open(dir);
+    expect(state().agentDecisions.why).toContain('or a line in it is damaged');
+    await send({ type: 'settings.agentDecisions', value: 'allowed' });
+    expect(state().agentDecisions).toEqual({ chosen: 'allowed' });
+    fs.writeFileSync(file, whole);
+    refreshSettingsPanel(dir);
+    expect(state().agentDecisions).toEqual({
+      why: expect.stringMatching(
+        /^This paper was last set to Off by Ben on \S+ at \S+, on a line of its history that could not be read when Allowed was chosen\. The line can be read again now, so Off holds\. Until you choose, agents decide nothing here\.$/,
+      ) as string,
+    });
+    expect(accept()).toBe('DELEGATED_DECISIONS_UNKNOWN');
+    await send({ type: 'settings.agentDecisions', value: 'allowed' });
+    expect(state().agentDecisions).toEqual({ chosen: 'allowed' });
+    expect(accept()).toBe('accepted');
   });
 
   it('KF-D146 v15: whoever chose last is called what they are called now, also beside Reference PDFs', async () => {
@@ -2610,6 +2855,64 @@ describe('Reference PDFs', () => {
     await panel.send({ type: 'settings.removeReferenceFolder', folder: library });
     expect(shown(panel)).toEqual({ sharedFolders: [] });
     expect(fs.readFileSync(path.join(dir, 'palimtex/config.json'), 'utf8')).toBe(before);
+  });
+
+  it('KF-D166 v5: a whole home folder or drive is told of before it is looked through', async () => {
+    const asked: unknown[] = [];
+    ui.app = {
+      references: (what) => {
+        asked.push(what);
+        return Promise.resolve(answer('No PDF found'));
+      },
+    };
+    const papers = path.join(home, 'Papers');
+    fs.mkdirSync(papers);
+    const { panel } = await open(project());
+    const choose = async (folders: string[], ...answers: Array<string | undefined>) => {
+      ui.folders.push(folders);
+      ui.warningAnswers.push(...answers);
+      await panel.send({ type: 'settings.addReferenceFolder' });
+      await settledPage();
+      return shown(panel).sharedFolders;
+    };
+    // Where the dialog opens: one press chooses it.
+    expect(await choose([home], undefined)).toEqual([]);
+    expect(ui.warnings).toEqual([`Look for PDFs in all of “${path.basename(home)}”?`]);
+    expect(ui.details[0]).toMatch(/your whole home folder.* can take long.*folder your papers are/);
+    const { root } = path.parse(home);
+    expect(await choose([root], undefined)).toEqual([]);
+    expect(ui.warnings.at(-1)).toBe(`Look for PDFs in all of “${root}”?`);
+    expect(ui.details.at(-1)).toContain('This is a whole drive');
+    expect(asked).toEqual([]);
+
+    // Of several, only the one not meant is left out; a folder of papers is taken without a word.
+    expect(await choose([home, papers], undefined)).toEqual([papers]);
+    expect(ui.warnings).toHaveLength(3);
+    expect(await choose([home], 'Use It Anyway')).toEqual([papers, home]);
+    expect(asked).toEqual([
+      { look: true, again: false },
+      { look: true, again: false },
+    ]);
+  });
+
+  it('KF-D165 v13: in the app, the PDFs of a merged PalimTeX folder are looked for with no other folder there', async () => {
+    const dir = project();
+    const chapter = path.join(dir, 'chapter');
+    fs.mkdirSync(path.join(chapter, 'bib_pdfs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(chapter, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nA chapter.\n\\end{document}\n',
+    );
+    initProject(chapter);
+    ui.app = { references: () => Promise.resolve(answer("In this paper's folder")) };
+    expect(shown((await open(dir)).panel).hasFolder).toBe(false);
+    expect(consolidateNestedPalimtex(dir)).toMatchObject({ refused: [] });
+    const { panel } = await open(dir);
+    await settledPage();
+    expect(shown(panel)).toMatchObject({
+      hasFolder: true,
+      list: { references: [{ inWords: "In this paper's folder" }] },
+    });
   });
 
   it('in the app: looks once there is a folder, goes on until it is finished, and takes an answer', async () => {

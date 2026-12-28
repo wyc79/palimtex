@@ -48,6 +48,7 @@ import {
 import { readHeld } from '../src/snapshots/held.js';
 import { lockMark } from '../src/util/lock-file.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
+import { startClock, stopClock } from './support/clock.js';
 import {
   DAY,
   PERSON,
@@ -72,6 +73,7 @@ const store = (dir: string, ...rel: string[]) => path.join(dir, 'palimtex', ...r
 
 afterEach(() => {
   vi.restoreAllMocks();
+  stopClock();
   removeTempDirs();
 });
 
@@ -137,7 +139,10 @@ const keepAsItIs = () => {
   fs.cpSync(dir, paperThen, { recursive: true, preserveTimestamps: true });
   fs.cpSync(machine(), notesThen, { recursive: true });
 };
+const PLAN = { now: '' };
 beforeEach(() => {
+  startClock();
+  PLAN.now = later();
   dir = newPaper();
   keepAsItIs();
 });
@@ -162,7 +167,6 @@ const seen = () => ({
     (build) => `${build.buildId} ${build.artifactLifecycle}`,
   ),
 });
-const PLAN = { now: later() };
 const cleanUp = (options: Parameters<typeof cleanupPdfArchiveAsync>[2] = {}) =>
   cleanupPdfArchiveAsync(dir, PERSON, { ...PLAN, ...ONE_BY_ONE, ...options });
 

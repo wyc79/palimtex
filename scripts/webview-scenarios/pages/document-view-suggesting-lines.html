@@ -1,0 +1,148 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        acceptAll,
+        caretIn,
+        changeText,
+        drawn,
+        editor,
+        enter,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        suggestedByAgent,
+        type,
+        visible,
+        whose,
+      } from './suggesting-host.js';
+
+      // In Suggesting: a new line under a heading, a field, words pasted, and others' change while a
+      // command is typed, stored and accepted (KF D167, D169, D171, D172). Real keys and the
+      // browser's own copy and paste. Invented content only.
+      await wait(300);
+      let docs = 0;
+      const load = async (text) => {
+        docs += 1;
+        await loadDoc(`lines-${docs}.tex`, text);
+        return `lines-${docs}.tex`;
+      };
+      /** What is suggested is stored, and accepted the file says `expected`. */
+      const isAccepted = async (relPath, expected, when) => {
+        await settleHost();
+        const text = await acceptAll(relPath);
+        check(text === expected, `${when}: accepted, the file has ${visible(text)}`);
+      };
+
+      scenario(
+        'KF-D171: Enter at the end of a heading and new words, the text on the next line: accepted, they are a paragraph of their own',
+        async () => {
+          const text = '\\section{Boiling}\nIt sang.\n\nTwo cups.\n';
+          const relPath = await load(text);
+          const before = drawn();
+          await caretIn('Boiling', 'Boiling'.length);
+          await enter();
+          await type('New words.');
+          await settleHost();
+          for (let i = 0; i < 2; i++) await press('z');
+          check(drawn() === before, `after ⌘Z: ${visible(drawn())}`);
+          for (let i = 0; i < 2; i++) await press('y');
+          await settleHost();
+          // An agent's suggestion elsewhere draws the text anew: the words are still in it.
+          await suggestedByAgent(['cups', 'mugs']);
+          await caretIn('New words.', 'New words.'.length);
+          await type(' Now.');
+          await settleHost();
+          const now = text.replace('}\n', '}\n\nNew words. Now.\n\n').replace('cups', 'mugs');
+          await isAccepted(relPath, now, visible(whose(relPath)));
+        },
+      );
+
+      scenario('KF-D172 v2: “$5” in a footnote’s field, in Suggesting', async () => {
+        await load('It sang.\n\nTwo cups.\n');
+        await caretIn('sang.', 'sang.'.length);
+        for (const key of ['\\', ...'footnote', 'Enter']) {
+          await pressKey(key);
+          await wait(40);
+        }
+        const picker = document.querySelector('.palimtex-picker');
+        picker.querySelector('input').focus();
+        await type('For $5.');
+        picker.querySelector('.primary').click();
+        const [{ sourceOps }] = posted('suggest.propose').at(-1).revisions;
+        check(sourceOps[0].replacement === '\\footnote{For \\$5.}', visible(sourceOps));
+      });
+
+      const FIGURE =
+        '\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A kettle.}\n\\end{figure}';
+
+      scenario(
+        'KF-D169 v7: a caption copied and pasted on a new line and over a paragraph, in Suggesting',
+        async () => {
+          const text = `One pot.\n\n${FIGURE}\n\nTwo cups.\n`;
+          for (const [isNewLine, now] of [
+            [true, text.replace('Two cups.', 'Two cups.\n\nA kettle.')],
+            [false, text.replace('Two cups.', 'A kettle.')],
+          ]) {
+            const relPath = await load(text);
+            await select('A kettle.');
+            const copied = new DataTransfer();
+            const clip = (kind) =>
+              editor().dispatchEvent(
+                new ClipboardEvent(kind, {
+                  clipboardData: copied,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
+            clip('copy');
+            if (isNewLine) {
+              await caretIn('Two cups.', 'Two cups.'.length);
+              await enter();
+            } else await select('Two cups.');
+            clip('paste');
+            await isAccepted(relPath, now, isNewLine ? 'on a new line' : 'over a paragraph');
+          }
+        },
+      );
+
+      scenario(
+        'KF-D167 v12: a co-author changes the text while a command is half typed in Suggesting',
+        async () => {
+          for (const where of ['Two cups.', 'It sang.']) {
+            const relPath = await load('It sang.\n\nTwo cups.\n');
+            await caretIn('It sang.', 'It sang.'.length);
+            await typeKeys(' Hot \\foot', 60);
+            await changeText((text) => text.replace(where, `Now ${where}`));
+            await typeKeys('note and on.', 60);
+            check(!document.querySelector('.palimtex-cmd-preedit'), 'letters wait in the menu');
+            const now = 'It sang. Hot \\footnote and on.\n\nTwo cups.\n'.replace(
+              where,
+              `Now ${where}`,
+            );
+            await isAccepted(relPath, now, where);
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

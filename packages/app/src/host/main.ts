@@ -16,6 +16,7 @@ import {
 } from '../shared/protocol.js';
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
 import { setUpAgent } from './agent.js';
+import { HostDictation } from './dictation.js';
 import {
   createExtensionContext,
   disposeExtension,
@@ -66,6 +67,7 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   registerWorkbenchHandlers(workbench, services);
   main.handle(HostControlMethods.finish, () => services.documents.finish());
   main.on(HostControlMethods.inFront, (p: { inFront: boolean }) => services.inFront.set(p.inFront));
+  new HostDictation(services, init, workbench, main);
   const agent = setUpAgent(init, workbench, main, { ...services, savingByItself });
   process.on('exit', () => agent?.dispose());
   // A closing window ends this process with a signal, which Node alone takes without `exit`.

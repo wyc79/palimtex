@@ -446,6 +446,52 @@
         },
       );
 
+      scenario(
+        'Agent v1: what it says of a single send is so for the places there are',
+        async () => {
+          const { newSession, ...agent } = baseState().agent;
+          const says = (over) => {
+            show({ ...baseState(), agent: { ...agent, ...over } });
+            const goes = document.querySelector('#ptx-agent select').closest('.ptx-field');
+            return [...goes.querySelectorAll('.ptx-hint')].map((el) => el.textContent).join(' ');
+          };
+          const terminal = 'An agent in the Terminal';
+          const claude = 'Claude Code, in a new chat';
+          let said = says({ forOneSend: [terminal] });
+          check(
+            said ===
+              `In Send to Agent’s list you can choose another place for a single send: “${terminal}”.`,
+            said,
+          );
+          said = says({ launch: 'clipboard', forOneSend: [claude, terminal] });
+          check(said.endsWith(`for a single send: “${claude}” or “${terminal}”.`), said);
+          // Only one place: nothing to choose there.
+          said = says({ launch: 'terminal', forOneSend: [] });
+          check(said === '', said);
+          said = says({ launch: 'claudeCode', forOneSend: [], claudeCodeMissing: true });
+          check(
+            said ===
+              'Claude Code is not installed here, so what you send goes to an agent in the Terminal.',
+            said,
+          );
+        },
+      );
+
+      scenario(
+        'settings v8: Open in VS Code Settings is there in VS Code only: the app has no other page to open',
+        async () => {
+          show(baseState());
+          check(button(app, 'Open in VS Code Settings'), 'gone from VS Code');
+          show({ ...baseState(), inApp: true });
+          check(!button(app, 'Open in VS Code Settings'), 'shown in the app');
+          check(
+            !app.textContent.includes('VS Code'),
+            app.textContent.match(/.{30}VS Code.{0,30}/)?.[0],
+          );
+          show(baseState());
+        },
+      );
+
       scenario('KF-D128 v14: pointed to from the Agent tab, the section comes into view', () => {
         show(baseState());
         window.scrollTo(0, 0);
@@ -755,6 +801,33 @@
         },
       );
 
+      scenario(
+        'KF-D162 v4: a PDF whose first page only names the DOI can be said not to be the paper',
+        async () => {
+          clearPosted();
+          const byNumber = (key, more) => ({
+            ...references.list.references[0],
+            ...{ key, title: `The ${key} paper`, foundBy: 'number', ...more },
+            pdf: { path: `/z/${key}.pdf`, name: `${key}.pdf` },
+          });
+          const rows = [byNumber('names', { onlyNamed: true }), byNumber('owns')];
+          const list = { ...references.list, references: rows };
+          show({ ...baseState(), references: { ...references, list } });
+          for (const group of referencePart().querySelectorAll('details')) group.open = true;
+          const [names, owns] = ['names', 'owns'].map((key) =>
+            [...referencePart().querySelectorAll('details .ptx-row')].find((row) =>
+              row.innerText.includes(`${key} `),
+            ),
+          );
+          const NOT_IT = 'This is not the paper';
+          check(names.innerText.includes('The DOI or arXiv number agrees'), names.innerText);
+          check(!button(owns, NOT_IT), 'a button that does nothing');
+          button(names, NOT_IT).click();
+          const said = posted('settings.confirmReference');
+          check(said.length === 1 && said[0].key === 'names' && !said[0].pdf, JSON.stringify(said));
+        },
+      );
+
       // Nobody asked for the numbers on this page (KF D124): the host's state has none.
       const unasked = () => {
         const state = baseState();
@@ -914,6 +987,17 @@
             /keep less than the ones last set here\. Nothing is removed/.test(group()),
             group(),
           );
+          // With what was found, and what was last set (KF-D151).
+          state.archive.rulesFound =
+            'This paper’s settings keep less than what was last set here: daily text versions for 2 days, not 60 (last set by Ann on 2026-12-03 at 14:05). They can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX.';
+          show(state);
+          check(
+            /days, not 60 \(last set by Ann on 2026-12-03 at 14:05\)\..*outside PalimTeX\. Nothing is removed until you set what you want to keep, or press Clean Up Now\./.test(
+              group(),
+            ),
+            group(),
+          );
+          delete state.archive.rulesFound;
           state.archive.rulesInDoubt = 'lost';
           show(state);
           check(/rules for what to keep were lost/.test(group()), group());
@@ -1038,6 +1122,163 @@
           check(posted('settings.ready').length === 1, 'looks again');
           show(baseState());
           check(decisions() && !app.querySelector('.ptx-error'), 'the settings are back');
+        },
+      );
+
+      // 0.2 plan, "Speech recognition on this computer": the desktop app's Dictation section.
+      const dictation = () => document.getElementById('ptx-dictation');
+      const modelRow = (id) => dictation().querySelector(`[data-speech-model="${id}"]`);
+      const does = (id) =>
+        [...modelRow(id).querySelectorAll('button')].map((b) => b.textContent).join('|');
+
+      scenario(
+        'Dictation v1: marked experimental, the system’s until chosen, a row for each model',
+        async () => {
+          clearPosted();
+          show(baseState());
+          check(!dictation(), 'a Dictation section in VS Code');
+          show({ ...baseState(), dictation: settingsDictation });
+          check(
+            dictation().querySelector('h2').textContent === 'DictationExperimental',
+            dictation().querySelector('h2').textContent,
+          );
+          check(/may get words wrong, and it may change/.test(dictation().textContent), 'why');
+          const [system, own] = dictation().querySelectorAll('[name="ptx-dictation"]');
+          check(system.checked && !own.checked, 'the system’s is chosen');
+          own.click();
+          check(posted('settings.dictation').at(-1)?.change.use === 'own', 'not chosen');
+
+          check(does('small') === 'Delete', does('small'));
+          check(does('middle') === 'Cancel', does('middle'));
+          check(does('large') === 'Download', does('large'));
+          const says = (id) => modelRow(id).querySelector('.ptx-stats').textContent;
+          check(says('small') === 'Downloaded, takes 253 MB on the disk', says('small'));
+          check(says('middle') === 'Downloading: 19 % (101 MB of 528 MB)', says('middle'));
+          check(says('large') === 'Not downloaded, 851 MB', says('large'));
+          for (const id of ['small', 'middle', 'large'])
+            modelRow(id).querySelector('button').click();
+          const asked = posted('settings.speechModel').map((m) => `${m.do} ${m.id}`);
+          check(asked.join() === 'delete small,cancel middle,download large', asked.join());
+          button(dictation(), 'Show in Finder').click();
+          check(posted('settings.speechFolder').length === 1, 'the folder is not shown');
+          check(/speech-models, 354 MB together/.test(dictation().textContent), 'where and room');
+        },
+      );
+
+      scenario(
+        'Dictation v2: another model, the language and one’s own words, kept while a download goes on',
+        async () => {
+          clearPosted();
+          show({ ...baseState(), dictation: settingsDictation });
+          const choice = (id) => modelRow(id).querySelector('input[type="radio"]');
+          choice('large').click();
+          check(posted('settings.speechModel').at(-1)?.do === 'choose', 'not asked for');
+          check(choice('small').checked, 'chosen before it was downloaded');
+          const language = dictation().querySelector('select');
+          check(language.options[0].textContent === 'Automatic', 'Automatic is first');
+          change(language, 'zh');
+          check(posted('settings.dictation').at(-1).change.language === 'zh', 'language');
+          const right = [...dictation().querySelectorAll('input[type="checkbox"]')];
+          check(right.length === 1 && right[0].checked, 'the paper’s words are not put right');
+
+          const own = () => document.getElementById('ptx-own-words');
+          check(own().value === 'Quillon', own().value);
+          own().focus();
+          own().value = 'Quillon\nTidefold';
+          const more = structuredClone(settingsDictation);
+          more.models[1] = { ...more.models[1], percent: 60, onDisk: '316 MB' };
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data: { type: 'settings.dictation', dictation: more },
+            }),
+          );
+          check(/60 %/.test(modelRow('middle').textContent), 'how far it is does not show');
+          check(document.activeElement === own(), 'the cursor left the words');
+          check(own().value === 'Quillon\nTidefold', 'what was typed is gone');
+          own().dispatchEvent(new Event('change'));
+          const { words } = posted('settings.dictation').at(-1).change;
+          check(words.join() === 'Quillon,Tidefold', words.join());
+        },
+      );
+
+      scenario(
+        'Dictation v3: while a model downloads every press takes: Cancel, Delete, the tick and the language, 20 times each',
+        async () => {
+          clearPosted();
+          // The host: it tells how far the download is, and what was changed once it is kept.
+          let kept = structuredClone(settingsDictation);
+          // The letter "e" goes from one to the other.
+          kept.languages = [
+            { id: 'en', name: 'English' },
+            { id: 'es', name: 'Español' },
+          ];
+          show({ ...baseState(), dictation: structuredClone(kept) });
+          const tell = () =>
+            window.dispatchEvent(
+              new MessageEvent('message', {
+                data: { type: 'settings.dictation', dictation: structuredClone(kept) },
+              }),
+            );
+          const progress = () => {
+            const [, middle] = kept.models;
+            middle.percent = (middle.percent + 1) % 100;
+            middle.onDisk = `${middle.percent * 5} MB`;
+            tell();
+          };
+          let heard = 0;
+          const keepChanges = () => {
+            const changes = posted('settings.dictation');
+            // Told of the download once more before the change is kept.
+            progress();
+            for (const { change } of changes.slice(heard)) kept = { ...kept, ...change };
+            heard = changes.length;
+            tell();
+          };
+          const middleOf = (at) => {
+            at.scrollIntoView({ block: 'center' });
+            const { left, top, width, height } = at.getBoundingClientRect();
+            return [left + width / 2, top + height / 2];
+          };
+          const during = async () => {
+            await wait(20);
+            progress();
+            await wait(20);
+            progress();
+          };
+          const jobs = (what) => posted('settings.speechModel').filter((m) => m.do === what).length;
+          for (let i = 0; i < 20; i += 1) {
+            await holdAt(...middleOf(modelRow('middle').querySelector('button')), during);
+            await holdAt(...middleOf(modelRow('small').querySelector('button')), during);
+          }
+          check(jobs('cancel') === 20, `Cancel took ${jobs('cancel')} of 20`);
+          check(jobs('delete') === 20, `Delete took ${jobs('delete')} of 20`);
+          check(modelRow('middle').querySelector('progress').value > 0, 'the bar stands still');
+
+          const tick = () => dictation().querySelector('input[type="checkbox"]');
+          for (let i = 1; i <= 20; i += 1) {
+            const was = tick().checked;
+            await holdAt(...middleOf(tick()), during);
+            check(tick().checked === !was, `the tick, press ${i}: nothing changed`);
+            keepChanges();
+            check(tick().checked === !was, `the tick, press ${i}: it went back`);
+            check(kept.putsRight === !was, `the tick, press ${i}: the host has it otherwise`);
+          }
+          check(heard === 20, `the tick was told ${heard} times`);
+
+          const list = dictation().querySelector('select');
+          for (let i = 1; i <= 20; i += 1) {
+            const language = i % 2 ? 'en' : 'es';
+            await clickAt(...middleOf(list));
+            progress();
+            await pressKey('e');
+            progress();
+            await pressKey('Enter');
+            check(document.activeElement === list, `the list, choice ${i}: it lost the keys`);
+            keepChanges();
+            check(kept.language === language, `the list, choice ${i}: ${kept.language}`);
+            check(list.isConnected && list.value === language, `the list, choice ${i}: went back`);
+          }
+          check(heard === 40, `the language was told ${heard - 20} times`);
         },
       );
 

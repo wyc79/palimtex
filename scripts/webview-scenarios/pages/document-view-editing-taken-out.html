@@ -1,0 +1,189 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        CARDS,
+        apart,
+        both,
+        chooseCard,
+        holdAnswers,
+        host,
+        isChosen,
+        isFile,
+        open,
+        press,
+        select,
+        settled,
+        shownText,
+        type,
+        visible,
+      } from './editing-host.js';
+
+      // A card taken out with Backspace or Delete, and what is typed next (KF D169); the preamble and
+      // the end of the paper never are (KF D175). Real keys. Invented content only.
+      await wait(300);
+      const banner = document.querySelector('.palimtex-banner-conflict');
+      const isQuiet = (when) =>
+        check(!banner.offsetParent, `${when}: “${banner.querySelector('span').textContent}”`);
+      const FIGURE = CARDS['a figure'];
+
+      both(
+        'KF-D169: ↓ onto a figure, Backspace, and words typed before the text is back: all of them are in the file',
+        async () => {
+          await open(apart(FIGURE));
+          await chooseCard();
+          const answer = holdAnswers();
+          await pressKey('Backspace');
+          check(!shownText().includes('A kettle.'), `the page has ${visible(shownText())}`);
+          await type('Now ');
+          answer();
+          const gone = 'One pot.\n\n\nTwo cups.\n';
+          await isFile(gone.replace('Two', 'Now Two'), 'typed');
+          isQuiet('typed');
+          await press('z');
+          await isFile(gone, '⌘Z');
+          await press('z');
+          await isFile(apart(FIGURE), 'the second ⌘Z');
+          check(shownText().includes('A kettle.'), `the page has ${visible(shownText())}`);
+        },
+      );
+
+      scenario('KF-D169 v1: every card, with Delete too, the answer after any letter', async () => {
+        const table = CARDS['a table'].replace(
+          '\\end{table}',
+          '  \\caption{All cups.}\n\\end{table}',
+        );
+        for (const card of [FIGURE, table, CARDS['a displayed equation']])
+          for (const key of ['Backspace', 'Delete'])
+            for (const at of [0, 1]) {
+              await open(apart(card));
+              await chooseCard();
+              const answer = holdAnswers();
+              await pressKey(key);
+              if (at === 1) await type('N');
+              answer();
+              await settled();
+              await type(at === 1 ? 'ow ' : 'Now ');
+              const when = `${key}, the answer after ${at} letters`;
+              await isFile(
+                `One pot.\n\n${card.includes('caption') ? '\n' : ''}Now Two cups.\n`,
+                when,
+              );
+              isQuiet(when);
+            }
+      });
+
+      const paper = (words) =>
+        `\\documentclass{article}\n\\begin{document}\n${words}\\end{document}\n`;
+      const WORDS = 'One pot.\n\nTwo cups.\n';
+      const isPaper = async (words, when) => {
+        await settled();
+        const text = host.text.replace(/\n+/g, '\n');
+        check(text === paper(words).replace(/\n+/g, '\n'), `${when}: ${visible(host.text)}`);
+      };
+
+      both(
+        'KF-D175: one Backspace too many at the end of the paper, or at its start: \\end{document} and the preamble stay',
+        async () => {
+          for (const key of ['Backspace', 'Delete'])
+            for (const [words, arrow, how] of [
+              ['Two cups.', 'ArrowDown', { after: true }],
+              ['One pot.', 'ArrowLeft', {}],
+            ]) {
+              await open(paper(WORDS));
+              await select(words, how);
+              if (arrow === 'ArrowLeft') getSelection().collapseToStart();
+              await wait(60);
+              await pressKey(arrow);
+              await wait(60);
+              isChosen(arrow);
+              for (let i = 0; i < 2; i++) await pressKey(key);
+              await isPaper(WORDS, `${key} twice after ${arrow}`);
+              isChosen(key);
+            }
+        },
+      );
+
+      scenario('KF-D175 v1: beside them, also with the keys for a word or a line', async () => {
+        const MODS = [{}, { alt: true }, { mod: true }, { shift: true }];
+        for (const [words, how, key] of [
+          ['One pot.', {}, 'Backspace'],
+          ['Two cups.', { after: true }, 'Delete'],
+        ])
+          for (const mods of MODS) {
+            await open(paper(WORDS));
+            await select(words, how);
+            if (key === 'Backspace') getSelection().collapseToStart();
+            await wait(60);
+            await pressKey(key, mods);
+            await pressKey(key, mods);
+            await isPaper(WORDS, `${key} with ${visible(mods)}`);
+          }
+      });
+
+      scenario('KF-D175 v2: the figure before the end goes, and the end does not', async () => {
+        await open(paper(`One pot.\n\n${FIGURE}\n`));
+        await chooseCard();
+        for (let i = 0; i < 3; i++) await pressKey('Backspace');
+        await isPaper('One pot.\n', 'three times');
+        await press('z');
+        await isPaper(`One pot.\n\n${FIGURE}\n`, '⌘Z');
+      });
+
+      scenario('KF-D175 v3: ⌘A and Backspace take out the words, and typing goes on', async () => {
+        for (const key of ['Backspace', 'Delete']) {
+          await open(paper(WORDS));
+          await select('One pot.');
+          await press('a');
+          await pressKey(key);
+          await isPaper('', `⌘A, ${key}`);
+          await type('New.');
+          await isPaper('New.\n', 'typed');
+          await press('z');
+          await press('z');
+          await isPaper(WORDS, '⌘Z');
+        }
+      });
+
+      both(
+        'KF-D169 v6: a card with no blank line around it taken out, a pause, and words typed: they are where it was',
+        async () => {
+          for (const [name, card] of Object.entries(CARDS))
+            for (const isSlow of [false, true]) {
+              if (name === 'a note') continue;
+              await open(`One pot.\n${card}\nTwo cups.\n`);
+              await chooseCard();
+              await pressKey('Backspace');
+              if (isSlow) await settled();
+              await type('Now ', 30);
+              await settled();
+              const text = host.text.replace(/\n+/g, ' ').trim();
+              const when = `${name}, ${isSlow ? 'after a pause' : 'at once'}`;
+              check(text === 'One pot. Now Two cups.', `${when}: ${visible(host.text)}`);
+            }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

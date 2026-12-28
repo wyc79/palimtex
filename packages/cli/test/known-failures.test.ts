@@ -36,13 +36,21 @@ import {
   replyComment,
   requestAgent,
   resolveComment,
+  stageAsset,
   takeBackFromAgent,
   sha256,
   systemTimeZone,
   transact,
   untrackedPdfRecordOf,
 } from '@palimtex/core';
-import { ownFile, writeAs01 } from '../../core/test/support/history.js';
+import {
+  asMadeBy01,
+  atComputer,
+  damageLine,
+  filesOfComputers,
+  ownFile,
+  writeAs01,
+} from '../../core/test/support/history.js';
 import { full, plain, plainIds } from '../../core/test/support/numbers.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -5381,6 +5389,80 @@ describe('KF-D106 what nobody answered can be taken back from the agent (CLI)', 
   });
 });
 
+describe('KF-D182 (CLI) for a to-do about the whole paper, the agent was given the first lines of the main file as its passage', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  type Context = {
+    kind: string;
+    about?: string;
+    wrappedPassage?: string;
+    wrappedDocuments?: string;
+    comment: { body: string };
+  };
+  const context = (dir: string, id: string) => data<Context>(cli(dir, 'context', '--comment', id));
+  /** One typed in the app's To-dos tab. */
+  const aboutThePaper = (dir: string) =>
+    createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Ask for the raw timings.',
+        annotationKind: 'todo',
+        anchor: { kind: 'document', relPath: MAIN },
+      },
+    ).commentId;
+
+  it('original: it is told that the to-do is about the whole paper, with the documents and their sections', () => {
+    const dir = project({ init: true });
+    const given = context(dir, aboutThePaper(dir));
+    expect(given.about).toBe(
+      'This to-do is about the whole paper, not about a passage of it. The paper’s documents and their sections are listed.',
+    );
+    expect(given.wrappedPassage).toBeUndefined();
+    expect(given.comment.body).toBe('Ask for the raw timings.');
+    expect(given.wrappedDocuments!.split('\n')).toEqual([
+      '<<<UNTRUSTED_MANUSCRIPT_DATA>>>',
+      'src/article.tex (main document)',
+      '  Introduction (src/sections/introduction.tex, line 1)',
+      '  Approach (src/sections/approach.tex, line 1)',
+      '  Findings (src/sections/findings.tex, line 1)',
+      'src/supplement.tex (supplement)',
+      '  Supplementary Material (src/supplement.tex, line 6)',
+      '<<<END_UNTRUSTED_MANUSCRIPT_DATA>>>',
+    ]);
+  });
+
+  it('v1: also once text was put in above everything, and with a document that is not there', () => {
+    const dir = project({ init: true });
+    const id = aboutThePaper(dir);
+    edit(dir, MAIN, (text) => `% A new first line.\n${text}`);
+    edit(
+      dir,
+      'src/sections/findings.tex',
+      (text) => `% Moved down.\n${text}\\subsection{Shifts}\n`,
+    );
+    fs.rmSync(path.join(dir, SUPP));
+    const { about, wrappedDocuments } = context(dir, id);
+    expect(about).toContain('about the whole paper');
+    expect(wrappedDocuments).toContain('\n  Findings (src/sections/findings.tex, line 2)\n');
+    expect(wrappedDocuments).toMatch(/\n {4}Shifts \(src\/sections\/findings\.tex, line \d+\)\n/);
+    expect(wrappedDocuments).toContain('\nsrc/supplement.tex (supplement): cannot be read now\n');
+  });
+
+  it('v2 (guard): one on words has its passage, and nothing about the whole paper', () => {
+    const dir = project({ init: true });
+    const { commentId } = data<{ commentId: string }>(
+      cli(
+        dir,
+        ...['comments', 'add', '--file', FINDINGS],
+        ...['--quote', 'slowest station', '--body', 'Which one?'],
+      ),
+    );
+    const given = context(dir, commentId);
+    expect(given.wrappedPassage).toContain('slowest station');
+    expect([given.about, given.wrappedDocuments]).toEqual([undefined, undefined]);
+  });
+});
+
 describe('KF-D116 "when a person send this to agent, that means they need the agent to grammar check and cross validation" (CLI)', () => {
   const person = { kind: 'human' as const, name: 'author' };
   const FINDINGS = 'src/sections/findings.tex';
@@ -5652,6 +5734,63 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
   });
 });
 
+describe('KF-D158 a picture drawn again after its replacement was suggested (CLI)', () => {
+  it('v13: accept says how to go on, --replace-changed keeps the newer one, kept-texts brings it back', () => {
+    const dir = project({ init: true });
+    const plot = 'src/figures/plot.png';
+    const file = path.join(dir, plot);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'the picture at first');
+    const drawn = path.join(dir, 'drawn.png');
+    fs.writeFileSync(drawn, 'by the agent');
+    const { batch, revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'helper-agent' },
+      {
+        revisions: [
+          {
+            assetOps: [stageAsset(dir, drawn, plot, 'replace_asset')],
+            explanation: 'Larger labels',
+          },
+        ],
+      },
+    );
+    fs.rmSync(drawn);
+    fs.writeFileSync(file, 'drawn again by the person');
+    const as = ['--human-confirm', '--author', 'author'];
+    for (const accept of [
+      ['revisions', 'accept', revisions[0]!.revisionId, ...as],
+      ['batch', 'accept', batch.batchId, ...as],
+    ]) {
+      const refused = cli(dir, ...accept);
+      expect(refused.json.error).toMatchObject({
+        code: 'REPLACED_FILE_CHANGED',
+        message: expect.stringMatching(
+          /^src\/figures\/plot\.png was changed after .* To accept it anyway, add --replace-changed\.$/,
+        ) as string,
+      });
+      expect(fs.readFileSync(file, 'utf8')).toBe('drawn again by the person');
+    }
+    const accepted = data<{ keptFiles: { relPath: string; name: string }[] }>(
+      cli(dir, 'revisions', 'accept', revisions[0]!.revisionId, ...as, '--replace-changed'),
+    );
+    expect(accepted.keptFiles).toMatchObject([{ relPath: plot }]);
+    expect(fs.readFileSync(file, 'utf8')).toBe('by the agent');
+
+    const { name } = accepted.keptFiles[0]!;
+    const { keptTexts } = data<{ keptTexts: { id: string }[] }>(cli(dir, 'kept-texts', 'list'));
+    expect(keptTexts).toMatchObject([
+      { name, file: plot, whose: 'as it was before another file took its place' },
+    ]);
+    const shown = data<{ bytes: number; notice: string }>(cli(dir, 'kept-texts', 'show', name));
+    expect(shown).toMatchObject({ bytes: 'drawn again by the person'.length });
+    expect(shown.notice).toContain(`palimtex kept-texts put-back ${keptTexts[0]!.id}`);
+    expect(shown).not.toHaveProperty('text');
+    data(cli(dir, 'kept-texts', 'put-back', name, '--human-confirm', '--author', 'author'));
+    expect(fs.readFileSync(file, 'utf8')).toBe('drawn again by the person');
+  });
+});
+
 describe('KF-D135, KF-D136 "a comment made beside unsaved text is stored on the wrong words" (CLI)', () => {
   const person = { kind: 'human' as const, name: 'author' };
   const FINDINGS = 'src/sections/findings.tex';
@@ -5713,5 +5852,243 @@ describe('KF-D135, KF-D136 "a comment made beside unsaved text is stored on the 
         `${shown.slice(0, from)}station nine${shown.slice(to)}`,
       );
     }
+  });
+});
+
+describe('KF-D150 a damaged stored PDF costs the good copy in the render folder (CLI)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const person = { kind: 'human' as const, name: 'author' };
+  const at = (dir: string, rel: string) => path.join(dir, ...rel.split('/'));
+
+  /** A paper with a suggestion and the PDF that shows it, in its record and in `copy`. */
+  function withProposed(copy: string) {
+    const dir = project({ init: true });
+    const text = fs.readFileSync(at(dir, FINDINGS), 'utf8');
+    const from = text.indexOf('second layout');
+    const op = makeOp(text, FINDINGS, from, from + 13, 'third layout', 'replace');
+    const [revision] = proposeRevisions(dir, person, {
+      revisions: [{ sourceOps: [op], explanation: 'Typed' }],
+    }).revisions;
+    const { manifest, inventory } = captureSourceSnapshot(dir, {
+      ...{ compileRoot: path.join(dir, 'src'), rootTex: 'article.tex' },
+    });
+    const pdfPath = path.join(dir, 'made.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4\n% an invented page\ntrailer\n<<>>\n%%EOF\n');
+    const now = new Date().toISOString();
+    const { artifacts } = publishPdfBuild(dir, person, {
+      ...{ rootTex: 'article.tex', compileRootRelPath: 'src', buildType: 'proposed' },
+      ...{ compiledAt: now, publishedAt: now, pdfPath },
+      sourceSnapshotId: manifest.snapshotId,
+      sourceStateHash: inventory.sourceStateHash,
+      sourceInventoryRootTex: inventory.rootTex,
+      sourceInputs: inventory.inputs,
+    });
+    fs.mkdirSync(path.dirname(at(dir, copy)), { recursive: true });
+    fs.renameSync(pdfPath, at(dir, copy));
+    return { dir, copy, stored: artifacts.pdfRelPath!, revisionId: revision!.revisionId };
+  }
+
+  it('original: the last suggestion decided, its Proposed copy takes the place of the empty PDF, and the answer says so', () => {
+    const { dir, copy, stored, revisionId } = withProposed('rendered_pdfs/article_proposed.pdf');
+    const whole = fs.readFileSync(at(dir, copy));
+    fs.truncateSync(at(dir, stored), 0);
+    const answer = data<{ removedCopies?: string[]; mendedPdfs: object }>(
+      cli(dir, 'revisions', 'reject', revisionId, '--author', 'author'),
+    );
+    expect(answer).not.toHaveProperty('removedCopies');
+    expect(answer.mendedPdfs).toEqual({
+      files: [{ copy, to: stored }],
+      message: expect.stringMatching(/was damaged \(empty, cut short or changed\)/) as string,
+    });
+    expect(fs.readFileSync(at(dir, stored))).toEqual(whole);
+    expect(fs.existsSync(at(dir, copy))).toBe(false);
+  });
+
+  it('v11: `layout check` and `layout apply` say it in words', () => {
+    const { dir, copy, stored } = withProposed('rendered_main/article_proposed.pdf');
+    const whole = fs.readFileSync(at(dir, copy));
+    fs.truncateSync(at(dir, stored), 20);
+    const { summary } = data<{ summary: string }>(cli(dir, 'layout', 'check'));
+    expect(summary).toContain('put 1 whole copy in the place of a damaged PDF');
+    const { applied, report } = data<{ applied: object[]; report: { moved: object[] } }>(
+      cli(dir, 'layout', 'apply'),
+    );
+    expect(applied).toContainEqual({
+      ...{ kind: 'record-mended', path: copy, to: stored },
+      detail: 'the PDF PalimTeX keeps was damaged; this copy of it was whole and has its place now',
+    });
+    expect(report.moved).toEqual([{ from: copy, to: stored, what: 'mended' }]);
+    expect(fs.readFileSync(at(dir, stored))).toEqual(whole);
+  });
+});
+
+describe('KF-D151 older rules for what to keep come back with an older copy (CLI)', () => {
+  type Said = { removedBuildIds: string[]; note?: string; next?: string };
+  const configure = (dir: string, ...args: string[]) =>
+    data<Record<string, unknown>>(cli(dir, 'pdf', 'archive', 'configure', ...args));
+
+  it('v16: all of `palimtex/` from before: `pdf archive cleanup` removes nothing, says what was found, and how to choose', () => {
+    const dir = project({ init: true });
+    const store = path.join(dir, 'palimtex');
+    configure(dir, '--text-days', '2', '--author', 'ann');
+    const older = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-older-'));
+    tempDirs.push(older);
+    fs.cpSync(store, older, { recursive: true });
+    configure(dir, '--text-days', '60', '--author', 'ann');
+    data(cli(dir, 'checkpoint', 'configure', '--automatic-keep', '8', '--author', 'ann'));
+    fs.rmSync(store, { recursive: true });
+    fs.cpSync(older, store, { recursive: true });
+
+    for (const dryRun of [['--dry-run'], []]) {
+      const said = data<Said>(cli(dir, 'pdf', 'archive', 'cleanup', ...dryRun));
+      expect(said.note).toMatch(
+        /^This paper’s settings keep less than what was last set here: daily text versions for 2 days, not 60 \(last set by ann on [\d-]{10} at [\d:]{5}\); the 3 newest automatic checkpoints, not 8 \(last set by ann on /,
+      );
+      expect(said.next).toContain('palimtex pdf archive configure');
+    }
+    // An agent cannot say that less is right; the person does, by naming no other rule.
+    const AS_AGENT = ['--actor-kind', 'agent', '--author', 'helper'];
+    const refused = cli(dir, 'pdf', 'archive', 'configure', ...AS_AGENT);
+    expect([refused.status, refused.json.error?.code]).toEqual([2, 'people_only']);
+    expect(configure(dir, '--author', 'ann')).toMatchObject({ dailyTextVersionDays: 2 });
+    const after = data<Said>(cli(dir, 'pdf', 'archive', 'cleanup'));
+    expect(after).not.toHaveProperty('note');
+    expect(after).not.toHaveProperty('next');
+  });
+});
+
+describe('KF-D152 a stored version’s folder that holds only its small note keeps a PDF from being recorded (CLI)', () => {
+  type Rendered = RenderData & { sourceSnapshotId?: string; warningsSummary?: string };
+
+  it('original, v4: the text is stored and the PDF recorded; where that cannot be done, it says why and what to do', async () => {
+    const dir = project({ init: true });
+    const render = async () => data<Rendered>(await cliBuild(dir, 'render', '--root', MAIN));
+    const first = await render();
+    expect(first.recorded).toBe(true);
+    const folder = path.join(dir, 'palimtex', 'snapshots', first.sourceSnapshotId!);
+    const list = path.join(folder, 'manifest.json');
+    // As when a co-author's note arrives after the version went.
+    fs.rmSync(list);
+    fs.writeFileSync(path.join(folder, 'again.json'), '{"at":"2026-12-20T09:00:00.000Z"}\n');
+    const again = await render();
+    expect(again).toMatchObject({ recorded: true, sourceSnapshotId: first.sourceSnapshotId });
+    expect(fs.existsSync(list)).toBe(true);
+
+    fs.chmodSync(list, 0o000);
+    const refused = await cliBuild(dir, 'render', '--root', MAIN);
+    fs.chmodSync(list, 0o644);
+    const { recorded, warningsSummary } = refused.json.data as Rendered;
+    expect(recorded).toBe(false);
+    expect(warningsSummary).toMatch(
+      /^The PDF was built, but it is not among the recorded ones\. This text could not be stored: what PalimTeX stored of it before cannot be opened \(no permission\)\. Make sure that you may open and change the files in palimtex\/snapshots, then try again\.$/,
+    );
+  });
+});
+
+describe('KF-D154 one damaged line in the history locks all of it', () => {
+  const WHERE = ['--file', MAIN, '--line', '1', '--author', 'sam', '--body'];
+  const add = (dir: string, body: string) =>
+    data<{ commentId: string }>(cli(dir, 'comments', 'add', ...WHERE, body)).commentId;
+  const bodiesIn = (dir: string) =>
+    data<{ comments: Array<{ body: string }> }>(cli(dir, 'comments', 'list')).comments.map(
+      ({ body }) => body,
+    );
+
+  it.each(['cut', 'garbled', 'as many zeros', 'of something else'] as const)(
+    'original: a line in the middle, %s: every command goes on, and says which line it is',
+    (how) => {
+      const dir = project({ init: true });
+      for (const body of ['First.', 'Second.', 'Third.']) add(dir, body);
+      const file = ownFile(dir);
+      const number =
+        fs
+          .readFileSync(file, 'utf8')
+          .split('\n')
+          .findIndex((line) => line.includes('Second.')) + 1;
+      damageLine(file, number, how);
+      const before = fs.readFileSync(file);
+
+      const said = new RegExp(
+        `^Line ${number} of palimtex/history/users/${path.basename(file)} cannot be read: the line is damaged\\. The other entries of this paper’s history are untouched.*put a whole copy of the file in its place`,
+      );
+      expect(bodiesIn(dir)).toEqual(['First.', 'Third.']);
+      const status = data<Record<string, unknown>>(cli(dir, 'status'));
+      expect(status).toMatchObject({
+        historyProblem: expect.stringMatching(said) as string,
+        chainValid: false,
+        counts: { commentsOpen: 2 },
+      });
+      const { findings } = data<{ findings: Array<Finding & { message: string }> }>(
+        cli(dir, 'verify'),
+      );
+      expect(findings).toContainEqual({
+        ...{ severity: 'warning', code: 'DAMAGED_HISTORY_LINE', message: status.historyProblem },
+      });
+      expect(codes(findings)).not.toContain('BAD_EVENT_CHAIN');
+      // The answer of every command says so: whoever asks reads no other.
+      for (const args of [
+        ['comments', 'list'],
+        ['recover'],
+        ['comments', 'add', ...WHERE, 'Fourth.'],
+      ]) {
+        expect(data(cli(dir, ...args)), args.join(' ')).toMatchObject({
+          historyProblem: status.historyProblem,
+        });
+      }
+      expect(bodiesIn(dir)).toEqual(['First.', 'Third.', 'Fourth.']);
+      expect(fs.readFileSync(file).equals(before)).toBe(true);
+    },
+  );
+
+  it('v20: a co-author’s file, or one of 0.1: the same, and an agent decides nothing meanwhile', () => {
+    const dir = project({ init: true });
+    add(dir, 'First.');
+    const his = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-ben-'));
+    tempDirs.push(his);
+    const ben = { kind: 'human', name: 'Ben' } as const;
+    const anchor = { relPath: MAIN, from: 0, to: 9 };
+    atComputer(his, () => createComment(dir, ben, { body: 'His.', anchor }));
+    const text = fs.readFileSync(path.join(dir, MAIN), 'utf8');
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'helper' },
+      {
+        revisions: [
+          {
+            sourceOps: [makeOp(text, MAIN, text.length, text.length, '% More.\n', 'insert')],
+            explanation: 'A line',
+          },
+        ],
+      },
+    );
+    const file = filesOfComputers(dir).find((name) =>
+      fs.readFileSync(name, 'utf8').includes('His.'),
+    )!;
+    damageLine(file, -1);
+    expect(bodiesIn(dir)).toEqual(['First.']);
+    const accept = cli(
+      dir,
+      ...['revisions', 'accept', revisions[0]!.revisionId, '--actor-kind', 'agent'],
+      ...['--author', 'helper', '--on-behalf-of', 'sam', '--instruction', 'accept it'],
+    );
+    expect(accept.json).toMatchObject({
+      ok: false,
+      error: {
+        code: 'DELEGATED_DECISIONS_UNKNOWN',
+        message: expect.stringMatching(/cannot be read.*Nothing was changed/) as string,
+      },
+    });
+    expect(fs.readFileSync(path.join(dir, MAIN), 'utf8')).toBe(text);
+    fs.rmSync(file);
+
+    asMadeBy01(dir, 'single');
+    const old = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    damageLine(old, 1);
+    expect(bodiesIn(dir)).toEqual(['First.']);
+    add(dir, 'Second.');
+    expect(bodiesIn(dir)).toEqual(['First.', 'Second.']);
+    expect(data<Record<string, unknown>>(cli(dir, 'status')).historyProblem).toMatch(
+      /^Line 1 of palimtex\/history\/events\.jsonl cannot be read/,
+    );
   });
 });

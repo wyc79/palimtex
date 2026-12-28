@@ -39,7 +39,9 @@ describe('Backslash LaTeX command composition & context filtering (Part A)', () 
       onTrigger: () => {
         triggerCount += 1;
       },
+      isKnown: () => false,
       onKeyCommand: () => undefined,
+      onEnd: () => undefined,
     });
 
     const proj = projectLatexToDoc(
@@ -170,7 +172,9 @@ describe('Backslash LaTeX command composition & context filtering (Part A)', () 
       isImeComposing: () => false,
       isActive: () => composingActive,
       onTrigger: () => undefined,
+      isKnown: () => true,
       onKeyCommand: (key) => keyCommands.push(key),
+      onEnd: () => undefined,
     });
 
     // Command composition plugin MUST precede native editing plugins so Enter confirms instead of splitting

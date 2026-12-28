@@ -1277,6 +1277,7 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
                   if (name === 'open' && args[1] === 'r+')
                     around(result as Record<string, unknown>, [
                       'write',
+                      'read',
                       'truncate',
                       'sync',
                       'stat',
@@ -1320,15 +1321,17 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
     } finally {
       fs.chmodSync(folder, 0o755);
     }
-    // Between the write of a shorter text and the cut, theirs is cut to the length of mine; and one
-    // as long as mine looks like it. Only reading the file again after each save would tell.
+    // Before the end of the old text is cut off a shorter one, the file is read (KF-D160): only
+    // between that and the cut can theirs be cut to the length of mine. One as long as mine looks
+    // like it; only reading the file again after each save would tell.
+    const beforeCut = ['after read', 'before truncate'];
     const cut = ['longer than both', 'shorter than both'].flatMap((theirs) =>
-      ['after write', 'before truncate'].map((at) => `mine shorter, theirs ${theirs}: ${at}`),
+      beforeCut.map((at) => `mine shorter, theirs ${theirs}: ${at}`),
     );
     const after = ['after write', 'before sync', 'after sync', 'before stat'];
     const asLong = [
       ...after.map((at) => `mine longer, theirs as long as mine: ${at}`),
-      ...['after write', 'before truncate', 'after truncate', ...after.slice(1)].map(
+      ...[...beforeCut, 'after truncate', ...after.slice(1)].map(
         (at) => `mine shorter, theirs as long as mine: ${at}`,
       ),
     ];
@@ -2833,6 +2836,10 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
           const some = Math.ceil(length / 2);
           fs.writeSync(file, data, from, some, at);
           return { bytesWritten: some };
+        },
+        async read(into: Buffer, from: number, length: number, at: number) {
+          await step('the app looks before it cuts');
+          return { bytesRead: fs.readSync(file, into, from, length, at) };
         },
         async truncate(length: number) {
           await step('the app cuts what is left over');

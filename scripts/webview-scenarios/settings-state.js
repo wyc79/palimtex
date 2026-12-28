@@ -113,6 +113,7 @@ window.settingsState = () => ({
       { id: 'app', name: 'PalimTeX’s agent' },
       { id: 'terminal', name: 'An agent in the Terminal' },
     ],
+    forOneSend: ['An agent in the Terminal'],
     command: 'claude',
     newSession: false,
   },
@@ -167,4 +168,30 @@ window.settingsReferences = {
           : { pdf: { path: `bib_pdfs/${key}.pdf`, name: `${key}.pdf` } }),
     })),
   },
+};
+
+/** The desktop app's own dictation (experimental), one model downloading and one here. */
+window.settingsDictation = {
+  use: 'system',
+  model: 'small',
+  language: 'auto',
+  languages: [
+    { id: 'en', name: 'English' },
+    { id: 'zh', name: 'Chinese' },
+  ],
+  putsRight: true,
+  words: ['Quillon'],
+  folder: '/Users/ada/Library/Application Support/PalimTeX/desktop/speech-models',
+  room: '354 MB',
+  showLabel: 'Show in Finder',
+  models: [
+    ['small', 'Small Voice', 'here', '253 MB', 100],
+    ['middle', 'Middle Voice', 'downloading', '101 MB', 19],
+    ['large', 'Large Voice', 'none', '0 MB', 0],
+  ].map(([id, name, state, onDisk, percent], i) => ({
+    ...{ id, name, state, onDisk, percent },
+    goodFor: `Good for ${name.toLowerCase()}s.`,
+    licence: 'Apache 2.0',
+    size: ['253 MB', '528 MB', '851 MB'][i],
+  })),
 };

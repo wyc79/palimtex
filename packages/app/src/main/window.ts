@@ -4,6 +4,7 @@
  * host's native requests (dialogs, clipboard, opening links and folders).
  */
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -14,11 +15,13 @@ import {
   nativeImage,
   nativeTheme,
   shell,
+  systemPreferences,
   utilityProcess,
   type UtilityProcess,
 } from 'electron';
 import { agentDataDir } from '../agent/message-pictures.js';
-import { currentPlatform } from '../platform/index.js';
+import { currentPlatform, isForSystem } from '../platform/index.js';
+import type { SpeechModelId, SpeechModelsDto } from '../shared/dictation.js';
 import {
   HostControlMethods,
   IpcChannels,
@@ -31,6 +34,7 @@ import { APP_SCHEME } from '../shared/webview-urls.js';
 import { hostEnvironment } from './host-environment.js';
 import type { CloseAnswer } from './quitting.js';
 import type { Secret, SecretStore } from './secrets.js';
+import type { Speech } from './speech.js';
 import { mayLookAt, pictureToLookAt } from './thumbnails.js';
 
 export interface WindowEnvironment {
@@ -42,6 +46,7 @@ export interface WindowEnvironment {
   settingDefaults: Record<string, unknown>;
   cliPath: string;
   secrets: SecretStore;
+  speech: Speech;
   bounds?: { x?: number; y?: number; width: number; height: number };
   onBoundsChanged(bounds: { x: number; y: number; width: number; height: number }): void;
   /** The answer given for unsaved changes as the window was closing. */
@@ -59,7 +64,7 @@ const FINISH_MS = 10_000;
 
 let windowCount = 0;
 
-function utilityTransport(child: UtilityProcess): RpcTransport {
+export function utilityTransport(child: UtilityProcess): RpcTransport {
   return {
     send: (message) => child.postMessage(message),
     onMessage: (listener) =>
@@ -162,6 +167,11 @@ export class ProjectWindow {
   /** The page holds the window only until a file is saved, and closes it after that. */
   closeWaits(): void {
     this.isWaiting = true;
+  }
+
+  /** What speech models are on this computer changed. */
+  tellSpeechModels(models: SpeechModelsDto): void {
+    this.hostRpc?.notify(HostControlMethods.speechModels, models);
   }
 
   /** The host looks for changed files by itself only while the window is in front (KF D130). */
@@ -295,7 +305,7 @@ export class ProjectWindow {
       },
     );
     rpc.handle(MainMethods.openExternal, async (p: { url: string }) => {
-      if (/^(https?|mailto):/i.test(p.url)) await shell.openExternal(p.url);
+      if (isForSystem(p.url, currentPlatform())) await shell.openExternal(p.url);
       else if (p.url.startsWith('file:')) await shell.openPath(fileURLToPath(p.url));
     });
     rpc.handle(MainMethods.revealInOs, (p: { path: string }) => shell.showItemInFolder(p.path));
@@ -310,7 +320,20 @@ export class ProjectWindow {
     );
     rpc.handle(MainMethods.clipboardRead, () => clipboard.readText());
     rpc.handle(MainMethods.clipboardWrite, (p: { text: string }) => clipboard.writeText(p.text));
-    const { secrets } = this.env;
+    const { secrets, speech } = this.env;
+    rpc.handle(MainMethods.speechModels, () => speech.models());
+    rpc.handle(MainMethods.speechDownload, (p: { id: SpeechModelId }) => speech.download(p.id));
+    rpc.handle(MainMethods.speechCancel, (p: { id: SpeechModelId }) => speech.cancel(p.id));
+    rpc.handle(MainMethods.speechDelete, (p: { id: SpeechModelId }) => speech.delete(p.id));
+    rpc.handle(MainMethods.speechFolder, async () => {
+      await fs.mkdir(speech.folder, { recursive: true });
+      shell.showItemInFolder(speech.folder);
+    });
+    const { microphone } = currentPlatform();
+    rpc.handle(MainMethods.microphone, () => microphone.mayUse(systemPreferences));
+    rpc.handle(MainMethods.microphoneSettings, async () => {
+      if (microphone.settingsUrl) await shell.openExternal(microphone.settingsUrl);
+    });
     rpc.handle(MainMethods.secretList, () => secrets.list());
     rpc.handle(MainMethods.secretRead, (p: { id: string }) => secrets.read(p.id));
     rpc.handle(MainMethods.secretBegin, (p: { id: string }) => secrets.begin(rpc, p.id));

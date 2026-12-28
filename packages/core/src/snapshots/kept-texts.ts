@@ -14,7 +14,7 @@ import { linePatch } from '../source/line-diff.js';
 import { decodePaperText, readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 import { CheckpointError, type CheckpointRecord, findCheckpoint } from './checkpoints.js';
-import { readSnapshotFile } from './index.js';
+import { getSourceSnapshot, readSnapshotFile } from './index.js';
 
 /**
  * Kept texts: a text of one file that the file did not get, or that made room for another one, each
@@ -24,9 +24,12 @@ import { readSnapshotFile } from './index.js';
 
 /**
  * Whose text it is: typed here and not saved, another program's, the one put back over, or the two
- * of an accept that nobody could tell should be undone (`../transactions/left-standing.ts`).
+ * of an accept that nobody could tell should be undone (`../transactions/left-standing.ts`). Or it
+ * is no text to be read here but a file as a whole, a picture say, from before another one took its
+ * place (`../transactions/replaced-files.ts`, KF D158).
  */
-export type KeptTextFrom = 'typed' | 'other-program' | 'replaced' | 'before-accept' | 'with-accept';
+export type KeptTextFrom =
+  'typed' | 'other-program' | 'replaced' | 'before-accept' | 'with-accept' | 'replaced-file';
 
 /** After the file's name: whose text it is. Written into the kept text's name, and read from it. */
 export const KEPT_TEXT_WORDS: Readonly<Record<KeptTextFrom, string>> = {
@@ -35,6 +38,7 @@ export const KEPT_TEXT_WORDS: Readonly<Record<KeptTextFrom, string>> = {
   replaced: 'as it was before a kept text was put back',
   'before-accept': 'as it was before an accept',
   'with-accept': 'as it was after an accept',
+  'replaced-file': 'as it was before another file took its place',
 };
 
 export interface KeptText {
@@ -174,8 +178,12 @@ export function readKeptText(root: string, idOrName: string): KeptText & { bytes
   }
   const kept = keptTextOf(checkpoint, howMade(state, log.events));
   for (const { rootTex, snapshotId } of checkpoint.documents) {
-    // A version names its files as seen from its document's folder.
-    const relPath = path.posix.relative(path.posix.dirname(rootTex), kept.file);
+    // A version names its files as seen from one folder: its document's, or, with a picture from
+    // outside that, the project's then (`keepWholeFile`), which can be merged into another since.
+    // What the document itself is called there tells which.
+    const named = getSourceSnapshot(absRoot, snapshotId)?.rootTex;
+    if (!named || !rootTex.endsWith(named)) continue;
+    const relPath = path.posix.relative(rootTex.slice(0, -named.length), kept.file);
     const bytes = readSnapshotFile(absRoot, snapshotId, relPath);
     if (bytes) return { ...kept, bytes };
   }

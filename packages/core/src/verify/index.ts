@@ -9,6 +9,7 @@ import {
   readEvents,
   verifyChain,
 } from '../events/index.js';
+import { describeDamagedLines } from '../events/damaged-lines.js';
 import { putAsideFromHistory } from '../events/history-files.js';
 import {
   type PdfArchiveCleanupResult,
@@ -93,6 +94,7 @@ import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
 import {
+  TextNotStoredError,
   captureSourceSnapshot,
   computeBuildInputInventory,
   getSourceSnapshot,
@@ -1160,8 +1162,12 @@ function verifyFiles(root: string, opts: VerifyOptions): VerifyReport {
   if (putAside) {
     findings.push({ severity: 'warning', code: 'TRUNCATED_EVENT_TAIL', message: putAside });
   }
+  const damagedLines = describeDamagedLines(log.files);
+  if (damagedLines) {
+    findings.push({ severity: 'warning', code: 'DAMAGED_HISTORY_LINE', message: damagedLines });
+  }
   const chainCheck = verifyChain(log);
-  if (!chainCheck.ok) {
+  if (!chainCheck.ok && !chainCheck.isAtDamagedLines) {
     findings.push({
       severity: 'error',
       code: 'BAD_EVENT_CHAIN',
@@ -2684,7 +2690,10 @@ function finalizeRenderResult(
             : {}),
         };
       } catch (error) {
-        archiveFailure = `Managed PDF publication failed: ${errorMessage(error)}`;
+        archiveFailure =
+          error instanceof TextNotStoredError
+            ? `The PDF was built, but it is not among the recorded ones. ${error.message}`
+            : `Managed PDF publication failed: ${errorMessage(error)}`;
         warningsSummary = archiveFailure;
       }
       if (archiveRecord && !extra.withoutCleanup) {

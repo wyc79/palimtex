@@ -26,7 +26,7 @@ PalimTeX lets you review and revise a LaTeX paper like a modern document instead
 
 1. **Read & mark up** — Leave comments or to-dos on the text or PDF, or type edits in **Suggesting** mode (kept apart under **Your changes**).
 2. **Send to Agent** — Send waiting comments and your own changes to the built-in **Agent** (Pi, with your own account or API key) or an external agent (Claude Code, Codex, Gemini CLI, Antigravity) using the `palimtex` CLI.
-3. **You decide** — Proposed edits arrive as inline red/green suggestions in the text and underlined marks on the PDF. **Accept**, **Reject**, **Accept and resolve**, or **Reject and instruct…**—nothing in your `.tex`, `.bib`, or image files changes until you approve it.
+3. **You decide** — Proposed edits arrive as inline suggestions in the text, an agent’s in blue and orange and a person’s in green and red, and as underlined marks on the PDF. **Accept**, **Reject**, **Accept and resolve**, or **Reject and instruct…**—nothing in your `.tex`, `.bib`, or image files changes until you approve it.
 
 ## Install for Mac (Preview `app-v0.1.2`)
 

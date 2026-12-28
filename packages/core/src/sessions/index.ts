@@ -790,7 +790,10 @@ export function captureSession(
     stagedAssetOps.push(stageAsset(absRoot, path.join(stagingDir, rel), rel, 'import_new'));
   }
   for (const rel of diff.modifiedBinary) {
-    stagedAssetOps.push(stageAsset(absRoot, path.join(stagingDir, rel), rel, 'replace_asset'));
+    const from = baseline.manifest[rel]?.sha256;
+    stagedAssetOps.push(
+      stageAsset(absRoot, path.join(stagingDir, rel), rel, 'replace_asset', from),
+    );
   }
 
   // Pair each staged asset with a matching .tex revision if referenced, else collect unattached assets.

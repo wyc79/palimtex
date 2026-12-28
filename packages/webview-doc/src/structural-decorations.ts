@@ -13,6 +13,7 @@ import {
   writersOf,
   writtenEdits,
 } from '@palimtex/core/browser';
+import { saidInWords } from './checked-quote.js';
 import { extractBalancedCommandArg } from './preview.js';
 import { placesDrawn } from './lit.js';
 import { resolveSourceRangeToPmRange } from './popover.js';
@@ -313,7 +314,7 @@ export function commentMark(
   isActive: boolean,
   ...classes: string[]
 ): { class: string; 'data-comment-id': string; title: string } {
-  const { commentId, author, body } = comment;
+  const { commentId, author, body, checkedQuote } = comment;
   const isTodo = isTodoComment(comment);
   const cls = [
     ...classes,
@@ -324,7 +325,7 @@ export function commentMark(
   return {
     class: cls.filter(Boolean).join(' '),
     'data-comment-id': commentId,
-    title: `${commentName(comment, nameOf)}: ${body}`,
+    title: saidInWords(commentName(comment, nameOf), body, checkedQuote),
   };
 }
 

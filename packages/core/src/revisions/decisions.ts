@@ -112,6 +112,10 @@ const RULE_PROBLEMS = {
     'its settings (palimtex/config.json) say “allowed”, but by its history they were turned off',
     `The settings can be an older copy, put back by a sync or a backup, or a co-author changed them outside PalimTeX. ${TURN_ON}`,
   ],
+  'overlooked-off': [
+    'they were turned off on a line of its history that could not be read when “allowed” was chosen',
+    TURN_ON,
+  ],
   'history-away': [
     'a part of its history is not here or cannot be read, and agents may have been turned off in it',
     `They may again once that part is here, if they were not. ${TURN_ON}`,
@@ -144,8 +148,9 @@ export function decisionRuleProblem(
       message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json${last ? `; it was ${describeLastChoice(last)}, and the stricter of the two holds` : ''}): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again, or merged a folder whose settings did not tell. ${TURN_ON}`,
     };
   }
+  const lastOff = stated ? 'allowed-but-last-off' : 'last-off';
   const [wrong, next] =
-    RULE_PROBLEMS[rule === 'last-off' && stated ? 'allowed-but-last-off' : rule];
+    RULE_PROBLEMS[last?.isOverlooked ? 'overlooked-off' : rule === 'last-off' ? lastOff : rule];
   return {
     code: 'DELEGATED_DECISIONS_UNKNOWN',
     message: `It cannot be told whether agents may decide in this paper: ${wrong}${found ? ` (${found})` : ''}${last ? ` (${describeLastChoice(last)})` : ''}. Nothing was changed: ${decides} ${next}`,

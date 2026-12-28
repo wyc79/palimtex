@@ -16,7 +16,7 @@ import {
   wrappingInputRule,
 } from 'prosemirror-inputrules';
 import { keymap } from 'prosemirror-keymap';
-import type { Node as PMNode } from 'prosemirror-model';
+import type { Attrs, MarkType, Node as PMNode, ResolvedPos } from 'prosemirror-model';
 import { splitListItem } from 'prosemirror-schema-list';
 import {
   type Command,
@@ -29,13 +29,16 @@ import {
   type Transaction,
 } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
-import { type SourceOp, applyOps, loneDollar } from '@palimtex/core/browser';
+import { type SourceOp, applyOps, loneDollar, withDollarSigns } from '@palimtex/core/browser';
 import {
   type ProjectionResult,
+  captionBlockId,
   diffProjectedBlocksToSourceOps,
   projectLatexToDoc,
 } from './projection.js';
+import { isFoldedBlock } from './preview.js';
 import type { EditorMode } from './protocol.js';
+import { chooseFormats } from './redrawn.js';
 import { palimtexSchema } from './schema.js';
 import { rewriteSuggestingTransaction } from './track-changes.js';
 
@@ -71,25 +74,53 @@ function findBlockAfterPos(doc: PMNode, pos: number): PMNode | null {
 }
 
 /**
+ * What is selected taken out, but for the folded preamble and `\end{document}`: without them the
+ * paper does not build, and one Backspace too many at its end took them (KF D175). With all of the
+ * paper selected, what is between them goes, and the cursor is there.
+ */
+const takeOutSelected: Command = (state, dispatch) => {
+  const { doc, selection, tr } = state;
+  if (selection.empty) return false;
+  let { from, to } = selection;
+  doc.forEach((node, pos) => {
+    const end = pos + node.nodeSize;
+    if (!isFoldedBlock(node) || end <= from || to <= pos) return;
+    if (pos <= from) from = end;
+    else to = pos;
+  });
+  if (from === selection.from && to === selection.to) return deleteSelection(state, dispatch);
+  if (from < to) {
+    tr.replaceWith(from, to, palimtexSchema.nodes.paragraph.create());
+    dispatch?.(tr.setSelection(TextSelection.create(tr.doc, from + 1)).scrollIntoView());
+  }
+  return true;
+};
+
+const isCard = (node: PMNode | null): boolean =>
+  node !== null && PROTECTED_BLOCK_NAMES.has(node.type.name);
+
+/** Whether the cursor is at the start of its words with a card before them, or of a caption. */
+const isRightAfterCard = ({ doc, selection: { $from, empty } }: EditorState): boolean =>
+  empty &&
+  $from.parentOffset === 0 &&
+  ($from.parent.type.name === 'caption_block' || isCard(findBlockBeforePos(doc, $from.pos)));
+
+/** Whether it is at their end with a card after them, or at that of a caption. */
+const isRightBeforeCard = ({ doc, selection: { $from, empty } }: EditorState): boolean =>
+  empty &&
+  $from.parentOffset === $from.parent.content.size &&
+  ($from.parent.type.name === 'caption_block' || isCard(findBlockAfterPos(doc, $from.pos)));
+
+/**
  * Atomic-macro-safe Backspace:
  * - Never deletes an atomic inline macro/math/cite chip without first selecting it via NodeSelection.
  * - Never merges backwards into a `raw_latex_block` or `figure_block`.
  */
 export const safeBackspace: Command = (state, dispatch) => {
-  const { selection } = state;
-  if (!selection.empty) {
-    return deleteSelection(state, dispatch);
-  }
+  if (takeOutSelected(state, dispatch) || isRightAfterCard(state)) return true;
 
-  const $cursor = selection.$from;
+  const $cursor = state.selection.$from;
   if ($cursor.parentOffset === 0) {
-    if ($cursor.parent.type.name === 'caption_block') {
-      return true;
-    }
-    const prevBlock = findBlockBeforePos(state.doc, $cursor.pos);
-    if (prevBlock && PROTECTED_BLOCK_NAMES.has(prevBlock.type.name)) {
-      return true;
-    }
     return chainCommands(joinBackward, selectNodeBackward)(state, dispatch);
   }
 
@@ -115,22 +146,9 @@ export const safeBackspace: Command = (state, dispatch) => {
  * - Never merges forward into a `raw_latex_block` or `figure_block`.
  */
 export const safeDelete: Command = (state, dispatch) => {
-  const { selection } = state;
-  if (!selection.empty) {
-    return deleteSelection(state, dispatch);
-  }
+  if (takeOutSelected(state, dispatch) || isRightBeforeCard(state)) return true;
 
-  const $cursor = selection.$from;
-  if ($cursor.parentOffset === $cursor.parent.content.size) {
-    if ($cursor.parent.type.name === 'caption_block') {
-      return true;
-    }
-    const nextBlock = findBlockAfterPos(state.doc, $cursor.pos);
-    if (nextBlock && PROTECTED_BLOCK_NAMES.has(nextBlock.type.name)) {
-      return true;
-    }
-  }
-
+  const $cursor = state.selection.$from;
   const nodeAfter = $cursor.nodeAfter;
   if (isSign(nodeAfter)) {
     dispatch?.(state.tr.delete($cursor.pos, $cursor.pos + 1).scrollIntoView());
@@ -146,11 +164,73 @@ export const safeDelete: Command = (state, dispatch) => {
   return baseKeymap['Delete']!(state, dispatch);
 };
 
-export const toggleBoldCommand: Command = toggleMark(palimtexSchema.marks.bold);
-export const toggleItalicCommand: Command = toggleMark(palimtexSchema.marks.italic, {
+/** What the page shows as letters and LaTeX reads as one: a line break, a space, an accent. */
+const READ_AS_ONE =
+  /\\(?:\\\*?(?:\[[^\]]*\])?|[A-Za-z]+|["'`^=.\ufffc]\s*(?:\{[^{}]*\}|[A-Za-z])|[\s\S])/g;
+
+/** The letters of a line up to and from a place, one for each thing in it that is no letter. */
+const around = ({ parent, parentOffset: at }: ResolvedPos): [string, string] => {
+  const text = (from: number, to: number) => parent.textBetween(from, to, undefined, '\ufffc');
+  return [text(0, at), text(at, parent.content.size)];
+};
+
+/** Where what LaTeX reads as one starts and ends that `at` of a line is inside of. */
+function commandAround(line: string, at: number): [number, number] | undefined {
+  for (const { 0: one, index } of line.matchAll(READ_AS_ONE))
+    if (index < at && at < index + one.length) return [index, index + one.length];
+  return undefined;
+}
+
+/** Where a format begins that is to begin here: after a command, not inside it. */
+function formatStart($from: ResolvedPos): number {
+  const [before, after] = around($from);
+  return $from.start() + (commandAround(before + after, before.length)?.[1] ?? before.length);
+}
+
+/** Where one ends: before a command, also when a format leaves out the space at its end. */
+function formatEnd($to: ResolvedPos): number {
+  const [before, after] = around($to);
+  let end = before.length;
+  for (;;) {
+    const inside = commandAround(before + after, before.slice(0, end).trimEnd().length);
+    if (!inside) return $to.start() + end;
+    [end] = inside;
+  }
+}
+
+/**
+ * A format put on the words selected, or taken off them, but for half of a command at their edges:
+ * the format's own brace would come right after a backslash, and end nothing (KF D170). With none
+ * selected it is for what is typed next, but inside a command.
+ */
+const toggleFormat = (mark: MarkType, attrs?: Attrs): Command => {
+  const toggle = toggleMark(mark, attrs);
+  return (state, dispatch, view) => {
+    const { doc, selection, tr } = state;
+    if (!(selection instanceof TextSelection)) return toggle(state, dispatch, view);
+    const { $from, $to, empty } = selection;
+    const from = formatStart($from);
+    const to = empty ? $to.pos : formatEnd($to);
+    const choose = (made: Transaction) => {
+      if (empty && made.storedMarks) chooseFormats(made.storedMarks);
+      dispatch!(made);
+    };
+    if (from === $from.pos && to === $to.pos) return toggle(state, dispatch && choose, view);
+    // Nothing but a part of one.
+    if (from >= to) return true;
+    return toggle(
+      state.apply(tr.setSelection(TextSelection.create(doc, from, to))),
+      dispatch,
+      view,
+    );
+  };
+};
+
+export const toggleBoldCommand: Command = toggleFormat(palimtexSchema.marks.bold);
+export const toggleItalicCommand: Command = toggleFormat(palimtexSchema.marks.italic, {
   cmd: 'emph',
 });
-export const toggleUnderlineCommand: Command = toggleMark(palimtexSchema.marks.underline);
+export const toggleUnderlineCommand: Command = toggleFormat(palimtexSchema.marks.underline);
 
 const blockEnterInCaption: Command = (state) =>
   state.selection.$from.parent.type.name === 'caption_block';
@@ -180,17 +260,13 @@ const splitItem: Command = (state, dispatch, view) =>
     view,
   );
 
-export const safeEnterCommand: Command = chainCommands(
-  blockEnterInCaption,
-  splitItem,
-  baseKeymap['Enter']!,
-);
+const splitHere: Command = chainCommands(blockEnterInCaption, splitItem, baseKeymap['Enter']!);
 
 /**
- * Enter in Editing: a formula, a citation or other unit that Backspace or Delete chose stays, in a
- * list too. The new line is put in before it, and so is what is typed next (KF D145).
+ * Enter: a formula, a citation or other unit that Backspace or Delete chose stays, in a list too.
+ * The new line is put in before it, and so is what is typed next (KF D145, D168).
  */
-export const enterInEditing: Command = (state, dispatch, view) => {
+export const safeEnterCommand: Command = (state, dispatch, view) => {
   const { doc, selection } = state;
   const hasCaption = doc.nodeAt(selection.to)?.type.name === 'caption_block';
   // After a figure's caption, and not between the two; above the first card of a paper as ever.
@@ -202,7 +278,7 @@ export const enterInEditing: Command = (state, dispatch, view) => {
   const from = isUnit
     ? state.apply(state.tr.setSelection(TextSelection.create(doc, selection.from)))
     : state;
-  return safeEnterCommand(from, dispatch, view);
+  return splitHere(from, dispatch, view);
 };
 
 /** Whether a figure's card, a displayed equation, a table or a note is chosen, as a whole. */
@@ -271,6 +347,28 @@ export function createChosenCardPlugin(getMode: () => EditorMode): Plugin {
           return true;
         },
       },
+    },
+  });
+}
+
+/**
+ * A figure or a table that is taken out goes with its caption, in the same step (KF D169): it stood
+ * on the page until the text was back, and what was typed next went in it and was lost. Words copied
+ * from a caption and pasted are a caption of no figure, and stay.
+ */
+export function createCaptionPlugin(): Plugin {
+  const captionsOf = (doc: PMNode) =>
+    new Set(doc.children.map(({ attrs }) => captionBlockId(String(attrs.blockId))));
+  return new Plugin({
+    appendTransaction(transactions, { doc: before }, { doc, tr }) {
+      if (!transactions.some((one) => one.docChanged)) return null;
+      const [had, has] = [captionsOf(before), captionsOf(doc)];
+      doc.forEach((node, pos) => {
+        const id = String(node.attrs.blockId);
+        if (node.type.name !== 'caption_block' || !had.has(id) || has.has(id)) return;
+        tr.delete(tr.mapping.map(pos), tr.mapping.map(pos + node.nodeSize));
+      });
+      return tr.docChanged ? tr : null;
     },
   });
 }
@@ -368,8 +466,16 @@ export function createPalimtexInputRules(): InputRule[] {
   const underlineRule = new InputRule(/\\underline\{([^{}\n]+)\}$/, (state, match, start, end) => {
     const inner = match[1] ?? '';
     if (!inner) return null;
+    const baseMarks = state.doc.resolve(start).nodeAfter?.marks ?? [];
     const mark = palimtexSchema.marks.underline.create();
-    return state.tr.replaceWith(start, end, palimtexSchema.text(inner, [mark]));
+    const tr = state.tr.replaceWith(
+      start,
+      end,
+      palimtexSchema.text(inner, mark.addToSet(baseMarks)),
+    );
+    tr.removeStoredMark(palimtexSchema.marks.underline);
+    if (tr.storedMarks) chooseFormats(tr.storedMarks);
+    return tr;
   });
 
   return [
@@ -462,6 +568,13 @@ export const percentInWords = (words: string): string =>
   words.replace(/%/g, (sign, at: number) => (isEscaped(words, at) ? sign : `\\${sign}`));
 
 /**
+ * What is typed in a field of words, a footnote's or a new caption's, as LaTeX has it: a `%` is the
+ * sign, and so is a `$` with no other in its paragraph (KF D172). `was`: the LaTeX it began as.
+ */
+export const wordsAsLatex = (words: string, was = ''): string =>
+  withDollarSigns(percentInWords(words), was);
+
+/**
  * The percent signs put in at `ranges` as the sign a reader sees, `\%` in the file. LaTeX's own
  * `%` starts a note: it would leave the rest of the line out of the PDF, and take the brace that
  * closes a heading or a caption with it (KF D137). One typed as `\%` is that already.
@@ -493,10 +606,11 @@ export function percentSigns(
 }
 
 /**
- * The first `$` typed or pasted with no other in its paragraph, written as the sign a reader sees,
- * `\\$` in the file, as a `%` is: once the person has left the paragraph, or the text (`hasLeft`);
- * while they are in it, it can begin a formula (KF D144). `isTyped`: whether the `$` at a place was
- * put in here; one of the paper, or that another program suggests, is left as it is.
+ * The first `$` typed or pasted with no other in its paragraph, or none on its side of a formula,
+ * written as the sign a reader sees, `\\$` in the file, as a `%` is: once the person has left the
+ * paragraph, or the text (`hasLeft`); while they are in it, it can begin a formula (KF D144).
+ * `isTyped`: whether the `$` at a place was put in here; one of the paper, or that another program
+ * suggests, is left as it is.
  */
 export function dollarSign(
   { doc, selection, tr }: EditorState,
@@ -509,15 +623,24 @@ export function dollarSign(
     if (!node.isTextblock) return true;
     const [start, end] = [pos + 1, pos + 1 + node.content.size];
     if (!hasLeft && start <= selection.head && selection.head <= end) return false;
-    let words = '';
-    node.forEach((child) => {
+    // A formula ends and begins between these: a `$` on one side of it has none on the other.
+    const parts = [{ from: start, words: '' }];
+    node.forEach((child, offset) => {
       const isStruck = child.marks.some(({ type }) => type.name === 'pending_delete');
-      words += child.isText && !isStruck ? child.text! : '\ufffc'.repeat(child.nodeSize);
+      const isFormula = child.type.name === 'inline_math' && !isStruck;
+      if (isFormula) parts.push({ from: start + offset + child.nodeSize, words: '' });
+      else
+        parts.at(-1)!.words +=
+          child.isText && !isStruck ? child.text! : '\ufffc'.repeat(child.nodeSize);
     });
-    const alone = loneDollar(words);
-    const at = start + (alone ?? 0);
-    const there = alone === undefined ? null : doc.nodeAt(at);
-    if (there && isTyped(at, there)) tr.replaceWith(at, at + 1, sign.mark(there.marks));
+    for (const { from, words } of parts) {
+      const alone = loneDollar(words);
+      const at = from + (alone ?? 0);
+      const there = alone === undefined ? null : doc.nodeAt(at);
+      if (!there || !isTyped(at, there)) continue;
+      tr.replaceWith(at, at + 1, sign.mark(there.marks));
+      break;
+    }
     return false;
   });
   return tr.docChanged ? tr : undefined;
@@ -531,6 +654,18 @@ export function createPercentSignPlugin(): Plugin {
   });
 }
 
+/**
+ * The keys for a word or a line (⌥⌫, ⌘⌫) and others that are Backspace or Delete to the editor (⌃H):
+ * they leave the card beside them too, and the end of the paper (KF D175).
+ */
+const otherDeleteKeys: Record<string, Command> = Object.fromEntries(
+  Object.entries(baseKeymap).flatMap(([key, command]): [string, Command][] => {
+    if (command !== baseKeymap['Backspace'] && command !== baseKeymap['Delete']) return [];
+    const isBeside = command === baseKeymap['Backspace'] ? isRightAfterCard : isRightBeforeCard;
+    return [[key, chainCommands(takeOutSelected, isBeside, command)]];
+  }),
+);
+
 export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } = {}): Plugin[] {
   const getMode = opts.getMode ?? (() => 'editing');
   return [
@@ -538,14 +673,15 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
     createTypedSpacePlugin(),
     createPercentSignPlugin(),
     createChosenCardPlugin(getMode),
+    createCaptionPlugin(),
     inputRules({ rules: createPalimtexInputRules() }),
     history(),
     keymap({
       ...baseKeymap,
+      ...otherDeleteKeys,
       Backspace: safeBackspace,
       Delete: safeDelete,
-      Enter: (state, dispatch, view) =>
-        (getMode() === 'editing' ? enterInEditing : safeEnterCommand)(state, dispatch, view),
+      Enter: safeEnterCommand,
       'Mod-b': toggleBoldCommand,
       'Mod-B': toggleBoldCommand,
       'Mod-i': toggleItalicCommand,

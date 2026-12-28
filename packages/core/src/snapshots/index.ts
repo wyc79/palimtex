@@ -10,12 +10,15 @@ import {
   hasProjectConfig,
 } from '../project/index.js';
 import { findIncludeGraphics } from '../latex/commands.js';
-import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
+import { isNotThere } from '../util/file-steps.js';
 import { sha256 } from '../util/hash.js';
 import { decodePaperText } from '../util/paper-text.js';
 import { isContained, toPosix } from '../util/paths.js';
-import { findBlob, readBlob, storeBlob } from './blobs.js';
+import { blobsDir, findBlob, readBlob, storeBlob } from './blobs.js';
+// Called only at run time, so this import cycle is safe.
+import { whyUnread } from './daily.js';
 import { noteStoredHere } from './stored-here.js';
 
 /**
@@ -421,16 +424,25 @@ function locateInput(
 
 /**
  * Whether the versions of a document (`captureSourceSnapshot` from its files) hold the text of this
- * file, told by its .tex files alone: no figure is looked at.
+ * file, told by its .tex files alone: no figure is looked at. `figures`: or it is one they show.
  */
 export function isInVersionsOf(
   file: string,
-  document: { compileRoot: string; rootTex: string; readFile: ProjectFileReader },
+  document: {
+    compileRoot: string;
+    rootTex: string;
+    readFile: ProjectFileReader;
+    figures?: boolean;
+  },
 ): boolean {
-  const { compileRoot, rootTex, readFile } = document;
+  const { compileRoot, rootTex, readFile, figures } = document;
   const extension = path.extname(file).toLowerCase();
-  const { texPaths, bibFiles } = texInputs(compileRoot, rootTex, readFile);
+  const { texPaths, bibFiles, graphicsPaths } = texInputs(compileRoot, rootTex, readFile);
   const paths = [...texPaths, ...bibFiles];
+  if (figures) {
+    const shown = discoverGraphicInputs(compileRoot, texPaths, graphicsPaths, readFile);
+    if (shown.includes(path.resolve(file))) return true;
+  }
   if (LOCAL_SUPPORT_EXTENSIONS.has(extension)) paths.push(...walkLocalSupportFiles(compileRoot));
   const wanted = toPosix(path.relative(compileRoot, file));
   const realCompileRoot = fs.realpathSync(compileRoot);
@@ -905,7 +917,8 @@ function storeInputBlobs(root: string, inputs: readonly BufferedInput[]): void {
 /**
  * Store the version of the inputs as a schema-2 snapshot: each distinct file once in the blob
  * store, plus a small manifest folder named by the content (write-once). An existing snapshot of
- * the same content is reused (and any blob it lost is stored again).
+ * the same content is reused (and any blob it lost is stored again), and one whose list of files is
+ * gone or damaged gets it again.
  */
 export function captureSourceSnapshot(
   projectRoot: string,
@@ -934,6 +947,74 @@ function noteAgain(root: string, snapshotDir: string, day: VersionDay | undefine
   noteStoredHere(root, path.basename(snapshotDir), name, at);
 }
 
+/** A text could not be stored, in words for the person: what is wrong and what they can do. */
+export class TextNotStoredError extends Error {
+  constructor(
+    readonly why: string,
+    readonly next: string,
+  ) {
+    super(`This text could not be stored: ${why}. ${next}, then try again.`);
+    this.name = 'TextNotStoredError';
+  }
+}
+
+const CHECK_THE_FOLDER = 'Make sure that you may open and change the files in palimtex/snapshots';
+
+/**
+ * Whether a version's folder that is there without a whole list of its files can get one: it holds
+ * only the notes beside it (a co-author's can arrive after the version went), or the list is
+ * damaged. The list is the same for the same text, so nothing that was in it is lost. Fails for one
+ * that cannot be opened now, or that a newer PalimTeX wrote (KF D152).
+ */
+function assertCanBeCompleted(manifestPath: string): void {
+  let text: string;
+  try {
+    text = fs.readFileSync(manifestPath, 'utf8');
+  } catch (error) {
+    if (isNotThere(error)) return;
+    const why = whyUnread({ file: manifestPath, error });
+    throw new TextNotStoredError(
+      `what PalimTeX stored of it before cannot be opened (${why})`,
+      why === 'not downloaded' ? 'Wait until the paper’s folder is synced' : CHECK_THE_FOLDER,
+    );
+  }
+  let version: unknown;
+  try {
+    version = (JSON.parse(text) as { schemaVersion?: unknown } | null)?.schemaVersion;
+  } catch {
+    return;
+  }
+  if (typeof version === 'number' && version > SNAPSHOT_SCHEMA_VERSION) {
+    throw new TextNotStoredError(
+      'a newer PalimTeX stored it before',
+      'Update PalimTeX on this computer',
+    );
+  }
+}
+
+/**
+ * Fail as storing this version would, as far as that shows beforehand: what is there of it cannot
+ * be completed, or nothing can be written there. Writes nothing itself.
+ */
+export function assertCanBeStored(
+  projectRoot: string,
+  { snapshotId, inventory }: SourceSnapshotIdentity,
+): void {
+  const absRoot = path.resolve(projectRoot);
+  const snapshotsRoot = path.join(absRoot, 'palimtex', 'snapshots');
+  const snapshotDir = path.join(snapshotsRoot, snapshotId);
+  if (fs.existsSync(snapshotDir) && !getSourceSnapshot(absRoot, snapshotId)) {
+    assertCanBeCompleted(path.join(snapshotDir, 'manifest.json'));
+  }
+  const isAllStored = inventory.inputs.every((input) => findBlob(absRoot, input.sha256));
+  for (const dir of [
+    fs.existsSync(snapshotDir) ? snapshotDir : snapshotsRoot,
+    ...(isAllStored ? [] : [blobsDir(absRoot)]),
+  ]) {
+    if (fs.existsSync(dir)) fs.accessSync(dir, fs.constants.W_OK);
+  }
+}
+
 /** `captureSourceSnapshot` for a caller that already holds the snapshots lock. */
 export function captureSourceSnapshotLocked(
   projectRoot: string,
@@ -955,9 +1036,9 @@ export function captureSourceSnapshotLocked(
     noteAgain(absProjectRoot, snapshotDir, options.day);
     return { manifest: existing, snapshotDir, deduplicated: true, inventory };
   }
-  if (fs.existsSync(snapshotDir)) {
-    throw new Error(`Snapshot directory exists but its manifest is invalid: ${snapshotDir}`);
-  }
+  const manifestPath = path.join(snapshotDir, 'manifest.json');
+  const isIncomplete = fs.existsSync(snapshotDir);
+  if (isIncomplete) assertCanBeCompleted(manifestPath);
 
   const manifest: SourceSnapshotManifest = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -971,6 +1052,22 @@ export function captureSourceSnapshotLocked(
     contentHash,
     ...(options.day ? { day: options.day } : { awaitsRecord: true }),
   };
+  const listed = `${JSON.stringify(manifest, null, 2)}\n`;
+  const stored = { manifest, snapshotDir, deduplicated: false, inventory };
+  if (isIncomplete) {
+    try {
+      storeInputBlobs(absProjectRoot, bufferedInputs);
+      writeFileAtomicSync(manifestPath, listed);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === undefined) throw error;
+      throw new TextNotStoredError(
+        `what PalimTeX stored of it before cannot be completed (${whyNotWritten(error)})`,
+        CHECK_THE_FOLDER,
+      );
+    }
+    noteStoredHere(absProjectRoot, snapshotId, 'manifest.json', manifest.createdAt);
+    return stored;
+  }
   storeInputBlobs(absProjectRoot, bufferedInputs);
   fs.mkdirSync(snapshotsRoot, { recursive: true });
   const tempDir = path.join(
@@ -979,11 +1076,7 @@ export function captureSourceSnapshotLocked(
   );
   fs.mkdirSync(tempDir);
   try {
-    fs.writeFileSync(
-      path.join(tempDir, 'manifest.json'),
-      `${JSON.stringify(manifest, null, 2)}\n`,
-      'utf8',
-    );
+    fs.writeFileSync(path.join(tempDir, 'manifest.json'), listed, 'utf8');
     try {
       fs.renameSync(tempDir, snapshotDir);
     } catch (error) {
@@ -998,5 +1091,5 @@ export function captureSourceSnapshotLocked(
     throw error;
   }
   noteStoredHere(absProjectRoot, snapshotId, 'manifest.json', manifest.createdAt);
-  return { manifest, snapshotDir, deduplicated: false, inventory };
+  return stored;
 }

@@ -10,6 +10,7 @@ import {
   type SourceOp,
   applyRevisionOps,
   captureSourceSnapshot,
+  cleanupPdfArchive,
   eventsChangeProposedPdf,
   hasPendingRedlineChanges,
   initProject,
@@ -28,6 +29,7 @@ import {
   renderPdfAsync,
   sha256,
 } from '@palimtex/core';
+import { damageLine, ownFile } from './support/history.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const ACTOR: EventActor = { kind: 'human', name: 'reviewer' };
@@ -170,6 +172,80 @@ describe('Redline only when the Document View has pending changes', () => {
     expect(fs.existsSync(top)).toBe(false);
     expect(fs.existsSync(proposedTop)).toBe(false);
     expect(fs.existsSync(path.join(dir, ...redline.artifacts.pdfRelPath!.split('/')))).toBe(true);
+  });
+
+  it('KF-D150 v8: decided the last suggestion, a copy whose stored PDF is damaged takes its place', () => {
+    const dir = makePaper();
+    const at = (rel: string) => path.join(dir, ...rel.split('/'));
+    const top = (name: string) => `rendered_pdfs/main_${name}.pdf`;
+    const damage = {
+      proposed: (file: string) => fs.truncateSync(file, 0),
+      redline: (file: string) => fs.truncateSync(file, 14),
+    };
+    const stored = (['proposed', 'redline'] as const).map((type) => {
+      const { artifacts } = publishRedline(dir, `recorded ${type}`, type);
+      const [copy, keptAt] = [top(type), artifacts.pdfRelPath!];
+      fs.mkdirSync(path.dirname(at(copy)), { recursive: true });
+      fs.copyFileSync(at(keptAt), at(copy));
+      const whole = fs.readFileSync(at(keptAt));
+      damage[type](at(keptAt));
+      return { copy, keptAt, whole };
+    });
+    const revisionId = suggest(dir, 'sections/methods.tex', 'Methodology', 'Approach');
+    rejectRevision(dir, ACTOR, revisionId);
+
+    expect(pruneStaleRenderedCopies(dir)).toEqual({
+      removed: [],
+      filed: [],
+      mended: stored.map(({ copy, keptAt }) => ({ path: copy, at: keptAt })),
+    });
+    for (const { copy, keptAt, whole } of stored) {
+      expect(fs.readFileSync(at(keptAt))).toEqual(whole);
+      expect(fs.existsSync(at(copy))).toBe(false);
+    }
+  });
+
+  it('KF-D150 v9: the same by tidying is said on its page; one that cannot be read keeps its copy', () => {
+    const dir = makePaper();
+    const { artifacts } = publishRedline(dir, 'recorded');
+    const stored = path.join(dir, ...artifacts.pdfRelPath!.split('/'));
+    const whole = fs.readFileSync(stored);
+    const top = path.join(dir, 'rendered_pdfs', 'main_redline.pdf');
+    fs.mkdirSync(path.dirname(top), { recursive: true });
+    fs.writeFileSync(top, whole);
+    fs.truncateSync(stored, 0);
+
+    fs.chmodSync(stored, 0o000);
+    expect(pruneStaleRenderedCopies(dir)).toEqual({ removed: [], filed: [] });
+    expect(fs.readFileSync(top)).toEqual(whole);
+    expect(applyProjectLayout(dir, ACTOR).applied).toEqual([]);
+    fs.chmodSync(stored, 0o644);
+
+    const { report, applied } = applyProjectLayout(dir, ACTOR);
+    const [from, to] = ['rendered_pdfs/main_redline.pdf', artifacts.pdfRelPath];
+    expect(report).toMatchObject({ moved: [{ from, to, what: 'mended' }], deleted: [] });
+    expect(applied).toMatchObject([{ kind: 'record-mended', path: from, to }]);
+    expect(fs.readFileSync(stored)).toEqual(whole);
+    expect(fs.existsSync(top)).toBe(false);
+  });
+
+  it('KF-D154 v24: copies stay while the suggestion they show can be on a line of the history that cannot be read', () => {
+    const dir = makePaper();
+    const redline = publishRedline(dir, 'recorded');
+    const top = path.join(dir, 'rendered_pdfs', 'main_redline.pdf');
+    fs.mkdirSync(path.dirname(top), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...redline.artifacts.pdfRelPath!.split('/')), top);
+    suggest(dir, 'sections/methods.tex', 'Methodology', 'Approach');
+    damageLine(ownFile(dir), -1);
+    expect(hasPendingRedlineChanges(dir)).toBe(false);
+
+    expect(pruneStaleRenderedCopies(dir)).toEqual({ removed: [], filed: [] });
+    expect(planProjectLayout(dir).matches).toBe(true);
+    expect(fs.existsSync(top)).toBe(true);
+    // The line is lost for good, and the person goes by what is here.
+    cleanupPdfArchive(dir, ACTOR, { asItIs: true });
+    expect(planProjectLayout(dir).matches).toBe(false);
+    expect(pruneStaleRenderedCopies(dir).removed).toEqual(['rendered_pdfs/main_redline.pdf']);
   });
 
   it('Tidying neither writes nor keeps a Redline copy without pending changes', () => {
@@ -423,6 +499,26 @@ describe('applyRevisionOps: the one way suggestions are applied to a file', () =
     // On the same words, only the first of them can be.
     const same = rev('R4', replace(text, 'Alpha', 'Beta'));
     expect(applyRevisionOps(text, [first, same], opsOf).failures).toHaveLength(1);
+  });
+
+  it('says the same in a trial, only without a hash of the text in its steps', () => {
+    const first = rev('R1', replace(text, 'Alpha', 'Alphabet'));
+    const later = rev('R3', replace('Alphabet beta gammas delta.\n', 'delta', 'epsilon'));
+    const all = [first, rev('R2', replace(text, 'gamma', 'gammas')), later];
+    for (const revisions of [all, [...all, stale, rev('R4', replace(text, 'Alpha', 'Beta'))]]) {
+      for (const onFailure of ['skip', 'stop'] as const) {
+        const out = applyRevisionOps(text, revisions, opsOf, { onFailure });
+        const trial = applyRevisionOps(text, revisions, opsOf, { onFailure, isTrial: true });
+        const withoutHash = ({ text: after, steps, failures }: typeof out) => ({
+          ...{ after, failures },
+          steps: steps.map(({ ops, textAfter }) => ({
+            textAfter,
+            ops: ops.map((op) => ({ ...op, baseSha256: '' })),
+          })),
+        });
+        expect(withoutHash(trial)).toEqual(withoutHash(out));
+      }
+    }
   });
 
   it('leaves out a suggestion that no longer applies and applies the rest', () => {

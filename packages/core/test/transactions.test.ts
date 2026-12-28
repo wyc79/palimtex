@@ -2,17 +2,21 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type Change, diffWordsWithSpace } from 'diff';
 import fc from 'fast-check';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
+  ReplacedFileChangedError,
   ReviewError,
   SimulatedCrashError,
+  type SourceOp,
   TransactionError,
   acceptAndSettle,
   acceptBatch,
   acceptRevisions,
   applyOps,
+  captureSession,
   carryAnchor,
   checkRevisionsAgainstDisk,
   checkUnsavedBuffers,
@@ -20,17 +24,21 @@ import {
   commentThread,
   createComment,
   createSourceAnchor,
+  deleteCheckpoint,
   describeDecision,
   detectOverlappingComments,
   finishAnsweredComments,
   followAnchor,
   initProject,
+  listKeptTexts,
   makeOp,
   makeTodo,
   proposeRevisions,
+  putKeptTextBack,
   readCommentThreads,
   readCurrentState,
   readEvents,
+  readKeptText,
   readUnsentAgentItems,
   reanchorComment,
   recoverIncompleteTransaction,
@@ -44,11 +52,41 @@ import {
   revisionsToAccept,
   sha256,
   stageAsset,
+  startSession,
   supersedeRevisions,
   updateReviewSettings,
 } from '@palimtex/core';
+import { placingWork } from '../src/anchors/index.js';
 import { withoutComputer } from '../src/events/names.js';
-import { ownFile } from './support/history.js';
+import { findBlob } from '../src/snapshots/blobs.js';
+import { damageLine, ownFile } from './support/history.js';
+
+/**
+ * Each time two texts were compared word by word: with which limit, whether that was reached, and
+ * how many words differed as far as it came, whose square the time grows with.
+ */
+const { compared } = vi.hoisted(() => ({
+  compared: [] as { most: number | undefined; isGivenUp: boolean; differ: number }[],
+}));
+vi.mock('diff', async (load) => {
+  const diff = await load<typeof import('diff')>();
+  const compare = diff.diffWordsWithSpace as (
+    before: string,
+    after: string,
+    options?: { maxEditLength?: number },
+  ) => Change[] | undefined;
+  return {
+    ...diff,
+    diffWordsWithSpace: (...asked: Parameters<typeof compare>) => {
+      const parts = compare(...asked);
+      const most = asked[2]?.maxEditLength;
+      const changed = parts?.filter(({ added, removed }) => added || removed);
+      const differ = changed?.reduce((n, { count }) => n + count, 0) ?? most!;
+      compared.push({ most, isGivenUp: parts === undefined, differ });
+      return parts;
+    },
+  };
+});
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PNG_BYTES = Buffer.from(
@@ -356,6 +394,418 @@ describe('asset staging, WAL transactions, and crash recovery (T1.6)', () => {
       2,
     ]);
     expect(refusal('BATCH-404')).toEqual(['BATCH_NOT_FOUND', 'Batch not found: BATCH-404', 2]);
+  });
+});
+
+describe('KF-D158 a picture drawn again after its replacement was suggested', () => {
+  const PERSON: EventActor = { kind: 'human', name: 'alice' };
+  const AGENT: EventActor = { kind: 'agent', name: 'claude' };
+  const OTHER_AGENT: EventActor = { kind: 'agent', name: 'codex' };
+  const PLOT = 'figures/architecture.png';
+
+  const put = (dir: string, rel: string, bytes: string) =>
+    fs.writeFileSync(path.join(dir, rel), bytes);
+  const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+  function drawn(bytes: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-drawn-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'plot.png'), bytes);
+    return path.join(dir, 'plot.png');
+  }
+  const suggest = (dir: string, bytes: string, by = AGENT, target = PLOT) =>
+    proposeRevisions(dir, by, {
+      revisions: [
+        {
+          assetOps: [stageAsset(dir, drawn(bytes), target, 'replace_asset')],
+          explanation: 'Larger labels',
+        },
+      ],
+    }).revisions[0]!;
+  /** As a version before this one recorded it, which did not say what it replaces. */
+  const suggestAsBefore = (dir: string, bytes: string) => {
+    const { replacesSha256, ...op } = stageAsset(dir, drawn(bytes), PLOT, 'replace_asset');
+    expect(replacesSha256).toBe(sha256(fs.readFileSync(path.join(dir, PLOT))));
+    return proposeRevisions(dir, AGENT, {
+      revisions: [{ assetOps: [op], explanation: 'Larger labels' }],
+    }).revisions[0]!;
+  };
+  const refusal = (run: () => unknown): TransactionError => {
+    try {
+      run();
+    } catch (error) {
+      return error as TransactionError;
+    }
+    throw new Error('It was not refused.');
+  };
+  const statusOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id)!.status;
+
+  it('original: Accept leaves the newer one alone and says so; accepted anyway, it is kept', async () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggest(dir, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const before = readEvents(dir).events.length;
+
+    const refused = refusal(() => acceptRevisions(dir, PERSON, [revisionId]));
+    expect(refused).toBeInstanceOf(ReplacedFileChangedError);
+    expect(refused).toMatchObject({ code: 'REPLACED_FILE_CHANGED', relPaths: [PLOT] });
+    expect(refused.message).toBe(
+      `${PLOT} was changed after its replacement was suggested, so it was not replaced. Nothing was changed. Look at both, then reject the suggestion, or accept it anyway: the one there now is then kept as an earlier version of the paper.`,
+    );
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+    expect(statusOf(dir, revisionId)).toBe('pending');
+    expect(readEvents(dir).events).toHaveLength(before);
+    expect(listKeptTexts(dir)).toEqual([]);
+
+    const { keptFiles } = acceptAndSettle(dir, PERSON, [revisionId], { replaceChanged: true });
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
+    expect(statusOf(dir, revisionId)).toBe('accepted');
+    const [kept, ...more] = listKeptTexts(dir, { file: PLOT });
+    expect(more).toEqual([]);
+    expect(kept).toMatchObject({ from: 'replaced-file', by: 'alice', documents: ['main.tex'] });
+    expect(kept!.name).toMatch(
+      /^architecture\.png as it was before another file took its place, \d{4}-/,
+    );
+    expect(keptFiles).toEqual([{ relPath: PLOT, checkpointId: kept!.id, name: kept!.name }]);
+    expect(readKeptText(dir, kept!.id).bytes.toString()).toBe('the person’s newer picture');
+
+    // Back again, and the agent's is kept in its turn.
+    const { replaced } = await putKeptTextBack(dir, PERSON, kept!.id);
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+    await putKeptTextBack(dir, PERSON, replaced.id);
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
+    await expect(putKeptTextBack(dir, PERSON, replaced.id)).rejects.toMatchObject({
+      code: 'KEPT_TEXT_ALREADY_THERE',
+    });
+  });
+
+  it('v1: the one it was made to replace, or the suggested one put there by hand: no question', () => {
+    for (const byHand of [undefined, 'the agent’s picture']) {
+      const dir = copyBasicPaper();
+      const { revisionId } = suggest(dir, 'the agent’s picture');
+      if (byHand) put(dir, PLOT, byHand);
+      expect(acceptRevisions(dir, PERSON, [revisionId])).not.toHaveProperty('keptFiles');
+      expect(read(dir, PLOT)).toBe('the agent’s picture');
+      expect(listKeptTexts(dir)).toEqual([]);
+    }
+  });
+
+  it('v2: suggested before PalimTeX noted what it replaces: the one there now is kept first', () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggestAsBefore(dir, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const { keptFiles } = acceptRevisions(dir, PERSON, [revisionId]);
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
+    expect(keptFiles).toHaveLength(1);
+    expect(readKeptText(dir, keptFiles![0]!.checkpointId).bytes.toString()).toBe(
+      'the person’s newer picture',
+    );
+
+    // The same file is not kept twice; the kept one is not replaced where that fails.
+    put(dir, PLOT, 'the person’s newer picture');
+    const again = suggestAsBefore(dir, 'another picture').revisionId;
+    expect(acceptRevisions(dir, PERSON, [again]).keptFiles).toEqual(keptFiles);
+    expect(listKeptTexts(dir)).toHaveLength(1);
+  });
+
+  it('v3: it cannot be kept: nothing is replaced, and that is said in words', () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggestAsBefore(dir, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const snapshots = path.join(dir, 'palimtex', 'snapshots');
+    fs.mkdirSync(snapshots, { recursive: true });
+    fs.chmodSync(snapshots, 0o555);
+    const refused = refusal(() => acceptRevisions(dir, PERSON, [revisionId]));
+    fs.chmodSync(snapshots, 0o755);
+    expect(refused.code).toBe('FILE_NOT_KEPT');
+    expect(refused.message).toBe(
+      `${PLOT} would be replaced by another file, and it could not be kept as an earlier version first: permission denied. Nothing was changed. Try again, or reject the suggestion.`,
+    );
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+    expect(acceptRevisions(dir, PERSON, [revisionId]).keptFiles).toHaveLength(1);
+  });
+
+  it('v4: drawn again while a session worked on it, before the capture', () => {
+    const dir = copyBasicPaper();
+    const { session, stagingDir } = startSession(dir, AGENT, { name: 'Plots' });
+    put(stagingDir, PLOT, 'the agent’s picture');
+    put(dir, PLOT, 'the person’s newer picture');
+    const { revisions } = captureSession(dir, AGENT, session.sessionId);
+    const ids = revisions.map((rev) => rev.revisionId);
+    expect(refusal(() => acceptRevisions(dir, PERSON, ids)).code).toBe('REPLACED_FILE_CHANGED');
+    expect(read(dir, PLOT)).toBe('the person’s newer picture');
+  });
+
+  it('v5: a session that draws it twice: the later one, together with the first or alone', () => {
+    for (const together of [true, false]) {
+      const dir = copyBasicPaper();
+      const { session, stagingDir } = startSession(dir, AGENT, { name: 'Plots' });
+      const ids = ['a first try', 'the agent’s picture'].map((bytes) => {
+        put(stagingDir, PLOT, bytes);
+        const step = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+        return step.revisions[0]!.revisionId;
+      });
+      const accepted = together ? ids : [ids[1]!];
+      expect(acceptRevisions(dir, PERSON, accepted)).not.toHaveProperty('keptFiles');
+      expect(read(dir, PLOT)).toBe('the agent’s picture');
+      expect(accepted.map((id) => statusOf(dir, id))).toEqual(accepted.map(() => 'accepted'));
+      if (together) {
+        expect(fs.readdirSync(path.join(dir, 'palimtex/staging/assets'))).toEqual([]);
+      }
+    }
+  });
+
+  it('v6: two agents suggest one each: not both at once, and the second one after the first asks', () => {
+    const dir = copyBasicPaper();
+    const [first, second] = [
+      suggest(dir, 'one picture'),
+      suggest(dir, 'another picture', OTHER_AGENT),
+    ].map(({ revisionId }) => revisionId) as [string, string];
+    const before = read(dir, PLOT);
+    const both = refusal(() => acceptRevisions(dir, PERSON, [first, second]));
+    expect(both.code).toBe('SAME_FILE_TWICE');
+    expect(both.message).toMatch(/put a different file in the place of figures\/architecture\.png/);
+    expect(read(dir, PLOT)).toBe(before);
+    acceptRevisions(dir, PERSON, [first]);
+    expect(refusal(() => acceptRevisions(dir, PERSON, [second])).code).toBe(
+      'REPLACED_FILE_CHANGED',
+    );
+    expect(read(dir, PLOT)).toBe('one picture');
+  });
+
+  it('v7: accepted with others, all of them wait; so does a whole batch until it is said again', () => {
+    const dir = copyBasicPaper();
+    const intro = 'sections/introduction.tex';
+    const text = read(dir, intro);
+    const { batch, revisions } = proposeRevisions(dir, AGENT, {
+      revisions: [
+        { sourceOps: [makeOp(text, intro, 0, 0, '% A note.\n', 'insert')], explanation: 'A note' },
+        {
+          assetOps: [stageAsset(dir, drawn('the agent’s picture'), PLOT, 'replace_asset')],
+          explanation: 'Larger labels',
+        },
+      ],
+    });
+    put(dir, PLOT, 'the person’s newer picture');
+    const refused = refusal(() => acceptBatch(dir, PERSON, batch.batchId));
+    expect(refused.code).toBe('REPLACED_FILE_CHANGED');
+    expect(read(dir, intro)).toBe(text);
+    const accepted = acceptBatch(dir, PERSON, batch.batchId, { replaceChanged: true });
+    expect(accepted.acceptedRevisionIds).toHaveLength(revisions.length);
+    expect(accepted.keptFiles).toHaveLength(1);
+    expect(read(dir, intro)).toBe(`% A note.\n${text}`);
+  });
+
+  it('v8: a picture beside the folder of the documents that show it, and one none of them shows', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tx-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.mkdirSync(path.join(dir, 'figures'));
+    fs.writeFileSync(
+      path.join(dir, 'src/article.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\includegraphics{../figures/plot}\n\\end{document}\n',
+    );
+    for (const rel of ['figures/plot.png', 'figures/unused.png']) put(dir, rel, `${rel} at first`);
+    initProject(dir, { rootTex: 'src/article.tex' });
+    for (const rel of ['figures/plot.png', 'figures/unused.png']) {
+      const { revisionId } = suggest(dir, `${rel} by the agent`, AGENT, rel);
+      put(dir, rel, `${rel} by the person`);
+      const { keptFiles } = acceptRevisions(dir, PERSON, [revisionId], { replaceChanged: true });
+      expect(read(dir, rel)).toBe(`${rel} by the agent`);
+      await putKeptTextBack(dir, PERSON, keptFiles![0]!.name);
+      expect(read(dir, rel)).toBe(`${rel} by the person`);
+    }
+  });
+
+  it('v9: the picture is deleted since: the suggested one comes in its place, as before', () => {
+    const dir = copyBasicPaper();
+    const { revisionId } = suggest(dir, 'the agent’s picture');
+    fs.rmSync(path.join(dir, PLOT));
+    acceptRevisions(dir, PERSON, [revisionId]);
+    expect(read(dir, PLOT)).toBe('the agent’s picture');
+  });
+
+  it('v26: what was stored of it before is damaged: it is stored whole again, then replaced', () => {
+    const whole = 'the person’s newer picture';
+    for (const damaged of ['', whole.slice(0, 5), ' '.repeat(Buffer.byteLength(whole))]) {
+      const dir = copyBasicPaper();
+      const acceptOver = (bytes: string) => {
+        const { revisionId } = suggest(dir, bytes);
+        put(dir, PLOT, whole);
+        return acceptRevisions(dir, PERSON, [revisionId], { replaceChanged: true }).keptFiles![0]!;
+      };
+      const first = acceptOver('the agent’s picture');
+      fs.writeFileSync(findBlob(dir, sha256(whole))!, damaged);
+      const kept = acceptOver('another picture');
+      expect(read(dir, PLOT)).toBe('another picture');
+      for (const { checkpointId } of [first, kept]) {
+        expect(readKeptText(dir, checkpointId).bytes.toString()).toBe(whole);
+      }
+    }
+  });
+
+  it('v27: its version cannot be stored: what is wrong and what to do, said once', () => {
+    const dir = copyBasicPaper();
+    const newer = 'the person’s newer picture';
+    const suggestOver = (bytes: string) => {
+      const { revisionId } = suggest(dir, bytes);
+      put(dir, PLOT, newer);
+      return revisionId;
+    };
+    const first = suggestOver('the agent’s picture');
+    const { keptFiles } = acceptRevisions(dir, PERSON, [first], { replaceChanged: true });
+    const { checkpointId, documents } = readCurrentState(dir).checkpoints.get(
+      keptFiles![0]!.checkpointId,
+    )!;
+    deleteCheckpoint(dir, PERSON, checkpointId);
+    const second = suggestOver('another picture');
+    const stored = path.join(dir, 'palimtex/snapshots', documents[0]!.snapshotId, 'manifest.json');
+    fs.chmodSync(stored, 0o000);
+    const refused = refusal(() => acceptRevisions(dir, PERSON, [second], { replaceChanged: true }));
+    fs.chmodSync(stored, 0o644);
+    expect(refused.code).toBe('FILE_NOT_KEPT');
+    expect(refused.message).toBe(
+      `${PLOT} would be replaced by another file, and it could not be kept as an earlier version first: what PalimTeX stored of it before cannot be opened (no permission). Nothing was changed. Make sure that you may open and change the files in palimtex/snapshots, then accept again, or reject the suggestion.`,
+    );
+    expect(read(dir, PLOT)).toBe(newer);
+    // Only its list of files is damaged (KF D152): it is written again.
+    fs.writeFileSync(stored, '');
+    acceptRevisions(dir, PERSON, [second], { replaceChanged: true });
+    expect(read(dir, PLOT)).toBe('another picture');
+    expect(readKeptText(dir, listKeptTexts(dir)[0]!.id).bytes.toString()).toBe(newer);
+  });
+
+  describe('after an earlier one was accepted (found by the review)', () => {
+    const OWN = 'the person’s own picture';
+    const paper = () => {
+      const dir = copyBasicPaper();
+      put(dir, PLOT, OWN);
+      return dir;
+    };
+    /** Asked first, with nothing changed; accepted anyway, what was there is kept. */
+    const asksFirst = (dir: string, id: string, there: string, after: string) => {
+      put(dir, PLOT, there);
+      const kept = listKeptTexts(dir).length;
+      expect(refusal(() => acceptRevisions(dir, PERSON, [id])).code).toBe('REPLACED_FILE_CHANGED');
+      expect([read(dir, PLOT), statusOf(dir, id)]).toEqual([there, 'pending']);
+      expect(listKeptTexts(dir)).toHaveLength(kept);
+      const { keptFiles } = acceptRevisions(dir, PERSON, [id], { replaceChanged: true });
+      expect(read(dir, PLOT)).toBe(after);
+      expect(readKeptText(dir, keptFiles![0]!.checkpointId).bytes.toString()).toBe(there);
+    };
+    const goesIn = (dir: string, id: string, after: string) => {
+      expect(acceptRevisions(dir, PERSON, [id])).not.toHaveProperty('keptFiles');
+      expect(read(dir, PLOT)).toBe(after);
+    };
+    /** A session that draws the picture again and again: a suggestion each time. */
+    const drawing = (dir: string) => {
+      const { session, stagingDir } = startSession(dir, AGENT, { name: 'Plots' });
+      return (bytes: string) => {
+        put(stagingDir, PLOT, bytes);
+        const step = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+        return step.revisions[0]!.revisionId;
+      };
+    };
+
+    it('v19: the person puts their own back by hand: the next one, made from the first, asks', () => {
+      const dir = paper();
+      acceptRevisions(dir, PERSON, [suggest(dir, 'first').revisionId]);
+      asksFirst(dir, suggest(dir, 'second').revisionId, OWN, 'second');
+      // The same with a session that goes on.
+      const other = paper();
+      const draw = drawing(other);
+      const first = draw('first');
+      const second = draw('second');
+      goesIn(other, first, 'first');
+      asksFirst(other, second, OWN, 'second');
+    });
+
+    it('v20 (guard): made from the file an accepted one wrote, it goes in without a question', () => {
+      const dir = paper();
+      goesIn(dir, suggest(dir, 'first').revisionId, 'first');
+      goesIn(dir, suggest(dir, 'second').revisionId, 'second');
+      const session = paper();
+      const draw = drawing(session);
+      const ids = ['first', 'second', 'third'].map(draw);
+      goesIn(session, ids[0]!, 'first');
+      // The one in between is still waiting, and the third is made from it.
+      goesIn(session, ids[2]!, 'third');
+    });
+
+    it('v21: of three, the first of the agent’s put back, or the person’s own', () => {
+      for (const back of ['first', OWN]) {
+        const dir = paper();
+        const draw = drawing(dir);
+        const [first, second, third] = ['first', 'second', 'third'].map(draw);
+        goesIn(dir, first!, 'first');
+        goesIn(dir, second!, 'second');
+        asksFirst(dir, third!, back, 'third');
+      }
+      // Only the first is in: over that the third goes, over the person’s own it asks.
+      const dir = paper();
+      const [first, , third] = ['first', 'second', 'third'].map(drawing(dir));
+      goesIn(dir, first!, 'first');
+      asksFirst(dir, third!, OWN, 'third');
+    });
+
+    it('v22 (guard): the earlier one was rejected, or its accept undone: the person’s own was never away', () => {
+      const dir = paper();
+      const [first, second] = ['first', 'second'].map(drawing(dir));
+      rejectRevision(dir, PERSON, first!);
+      goesIn(dir, second!, 'second');
+
+      const undone = paper();
+      const [one, two] = ['first', 'second'].map(drawing(undone));
+      expect(() =>
+        acceptRevisions(undone, PERSON, [one!], { failAfterStep: 'assets_copied' }),
+      ).toThrowError(SimulatedCrashError);
+      expect(recoverIncompleteTransaction(undone).action).toBe('rolled_back');
+      expect(read(undone, PLOT)).toBe(OWN);
+      goesIn(undone, two!, 'second');
+    });
+
+    it('v23: the first was accepted and then taken back: what is there since is asked about', () => {
+      const dir = paper();
+      const draw = drawing(dir);
+      const [first, second] = ['first', 'second'].map(draw);
+      goesIn(dir, first!, 'first');
+      // As an agent asked to revert it does: the old picture suggested again.
+      goesIn(dir, suggest(dir, OWN).revisionId, OWN);
+      asksFirst(dir, second!, OWN, 'second');
+    });
+
+    it('v25: an earlier one nobody accepted, put in by hand and taken out again: it asks', () => {
+      const dir = paper();
+      suggest(dir, 'first');
+      put(dir, PLOT, 'first');
+      const { revisionId } = suggest(dir, 'second', OTHER_AGENT);
+      asksFirst(dir, revisionId, OWN, 'second');
+    });
+
+    it('v30: the accept of the first is on a line of the history that cannot be read: what is there now is kept first', () => {
+      for (const there of [OWN, 'first']) {
+        const dir = paper();
+        const [first, second] = ['first', 'second'].map(drawing(dir));
+        goesIn(dir, first!, 'first');
+        const file = ownFile(dir);
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        damageLine(file, lines.findIndex((line) => line.includes('"revision.accepted"')) + 1);
+        put(dir, PLOT, there);
+        const { keptFiles } = acceptRevisions(dir, PERSON, [second!]);
+        expect(read(dir, PLOT)).toBe('second');
+        // The file it was made for needs no copy: whatever stood there, this one goes over it.
+        expect(keptFiles?.map(({ checkpointId }) => readKeptText(dir, checkpointId).bytes)).toEqual(
+          there === OWN ? [Buffer.from(OWN)] : undefined,
+        );
+      }
+    });
+
+    it('v24 (guard): the first suggested again after that, and a second from it, by one session', () => {
+      const dir = paper();
+      goesIn(dir, suggest(dir, 'first').revisionId, 'first');
+      put(dir, PLOT, OWN);
+      const [, second] = ['first', 'second'].map(drawing(dir));
+      goesIn(dir, second!, 'second');
+    });
   });
 });
 
@@ -1228,6 +1678,281 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
           expect(textAfter.slice(now.from, now.to)).toBe(text.slice(...mine!));
         },
       ),
+    );
+  });
+});
+
+describe('KF-D159 a long stretch written anew, with comments in it', () => {
+  const PERSON: EventActor = { kind: 'human', name: 'alice' };
+  const NAMES = 'lantern harbour granite willow copper meadow signal thicket orchard ribbon'.split(
+    ' ',
+  );
+  /** So many invented lines, each with a number of its own; `anew`: every line in other words. */
+  const lines = (count: number, anew: boolean) =>
+    Array.from({ length: count }, (_, i) => {
+      const words = Array.from(
+        { length: 12 },
+        (_word, k) => NAMES[(i * 7 + k * k * (anew ? 3 : 1) + k * 3) % NAMES.length],
+      );
+      return `${words.join(' ')} ${i}.\n`;
+    }).join('');
+
+  /** Accepts all of `before` written anew as one edit; where each comment is then, and the work. */
+  function accept(before: string, after: string, quotes: readonly string[]) {
+    const dir = copyBasicPaper();
+    const rel = 'sections/results.tex';
+    fs.writeFileSync(path.join(dir, rel), before);
+    const ids = quotes.map((quote) => {
+      const from = before.indexOf(quote);
+      expect(from).toBeGreaterThanOrEqual(0);
+      const anchor = { relPath: rel, from, to: from + quote.length };
+      return createComment(dir, PERSON, { body: 'Why?', anchor }).commentId;
+    });
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'claude' },
+      {
+        revisions: [
+          {
+            sourceOps: [makeOp(before, rel, 0, before.length, after, 'replace')],
+            explanation: 'Anew',
+          },
+        ],
+      },
+    );
+    compared.length = 0;
+    acceptRevisions(dir, PERSON, [revisions[0]!.revisionId]);
+    const { comments } = readCurrentState(dir);
+    const on = ids.map((id) => {
+      const { from, to } = comments.get(id)!.anchor.current as { from: number; to: number };
+      return { from, to, words: after.slice(from, to) };
+    });
+    return { on, asked: [...compared] };
+  }
+
+  it('original: the words are compared once, however many comments are in them', () => {
+    const [before, after] = [lines(60, false), lines(60, true)];
+    const quotes = [5, 20, 35, 50, 59].map((n) => ` ${n}.`);
+    const { on, asked } = accept(before, after, quotes);
+    expect(asked).toHaveLength(1);
+    expect(on.map(({ words }) => ` ${words.split(' ').at(-1)}`)).toEqual(quotes);
+  });
+
+  /** What it took, in words that differ, squared; one comparison to its limit is 16 million. */
+  const work = (asked: typeof compared) => asked.reduce((sum, { differ }) => sum + differ ** 2, 0);
+
+  it('v1: more than can be compared while a person waits, with a number of its own in each line: on it', () => {
+    const [before, after] = [lines(500, false), lines(500, true)];
+    const numbers = [50, 150, 250, 350, 499];
+    const { on, asked } = accept(
+      before,
+      after,
+      numbers.map((n) => ` ${n}.`),
+    );
+    // Nothing is compared for longer than a limit says, whatever the computer.
+    expect(asked[0]).toMatchObject({ most: 4000, isGivenUp: true });
+    expect(work(asked.slice(1))).toBeLessThan(1_000_000);
+    const lineOf = (from: number) => after.slice(0, from).split('\n').length - 1;
+    expect(on.map(({ from }) => lineOf(from))).toEqual(numbers);
+  });
+
+  describe('past the limit, in prose with nothing of its own in a line (found by the review)', () => {
+    /** Invented prose, the same each time: a few words are common and most are rare, as in any. */
+    const prose = (seed: number) => {
+      const upTo = (n: number) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return Math.floor((seed / 2 ** 32) * n);
+      };
+      const syllable = () => 'bcdfglmnprstv'[upTo(13)]! + 'aeiou'[upTo(5)]!;
+      const known = Array.from({ length: 2500 }, () =>
+        Array.from({ length: 2 + upTo(3) }, syllable).join(''),
+      );
+      const word = () => known[Math.floor(2500 ** (upTo(1e6) / 1e6)) - 1]!;
+      const line = () => Array.from({ length: 12 }, word);
+      return {
+        lines: (count: number) => Array.from({ length: count }, line),
+        /** So many in a hundred words changed: another word, two or none in the place of each. */
+        changed: (text: string[][], share: number) =>
+          text.map((words) =>
+            words.flatMap((old) => {
+              if (upTo(100) >= share) return [old];
+              const by = upTo(8);
+              return by === 0 ? [] : by === 1 ? [word(), word()] : [word()];
+            }),
+          ),
+      };
+    };
+    const textOf = (text: string[][]) => text.map((words) => `${words.join(' ')}.\n`).join('');
+    const startOf = (text: string[][], line: number) => textOf(text.slice(0, line)).length;
+    const HEAD = 'What stands before it.\n';
+
+    /** `old` replaced by `anew`, and comments carried through that as one accept carries them. */
+    function through(old: string[][], anew: string[][], limit = placingWork()) {
+      const [was, is] = [textOf(old), textOf(anew)];
+      const before = `${HEAD}${was}What stands after it.\n`;
+      const op = makeOp(before, 'a.tex', HEAD.length, HEAD.length + was.length, is, 'replace');
+      const step = { ops: [op], textAfter: applyOps(before, [op]) };
+      return (from: number, to: number) => {
+        const anchor = createSourceAnchor('ANC-0001', 'a.tex', before, from, to);
+        const { current } = carryAnchor(anchor, before, [step], limit);
+        const words = step.textAfter.slice(current.from, current.to);
+        return { ...current, words, was: before.slice(from, to) };
+      };
+    }
+    type Placed = ReturnType<ReturnType<typeof through>>;
+    /** Shown as one whose words are gone: it marks nothing, and says what they were. */
+    const isGone = ({ status, words, quote, was }: Placed) =>
+      status === 'orphaned' && words === '' && quote === was;
+
+    /** Comments on the first words of every fifth line: how many are how far off, and gone. */
+    function everyFifth(old: string[][], anew: string[][], limit = placingWork()) {
+      const starts = anew.map((_, line) => HEAD.length + startOf(anew, line));
+      const carry = through(old, anew, limit);
+      const found = { onItsLine: 0, besideIt: 0, elsewhere: 0, gone: 0 };
+      for (let line = 3; line < old.length; line += 5) {
+        const from = HEAD.length + startOf(old, line);
+        const placed = carry(from, from + old[line]!.slice(0, 5).join(' ').length);
+        if (isGone(placed)) {
+          found.gone += 1;
+          continue;
+        }
+        expect(placed).toMatchObject({ status: 'valid' });
+        const off = Math.abs(starts.filter((at) => at <= placed.from!).length - 1 - line);
+        found[off === 0 ? 'onItsLine' : off === 1 ? 'besideIt' : 'elsewhere'] += 1;
+      }
+      return found;
+    }
+
+    it('v3: 400 lines with 60 or 80 of 100 words changed: on their line but for a few, and none elsewhere', () => {
+      for (const [seed, share] of [
+        [41, 60],
+        [41, 80],
+        [7, 80],
+      ] as const) {
+        const { lines: some, changed } = prose(seed);
+        const old = some(400);
+        compared.length = 0;
+        const { onItsLine, elsewhere, gone } = everyFifth(old, changed(old, share));
+        expect(compared[0]).toMatchObject({ most: 4000, isGivenUp: true });
+        // Placing all eighty costs less than a third of what was given up.
+        expect(work(compared.slice(1))).toBeLessThan(5_000_000);
+        expect([share, elsewhere]).toEqual([share, 0]);
+        // Over many such papers about one in eighty; here 3 at most.
+        expect(gone).toBeLessThanOrEqual(3);
+        expect(onItsLine).toBeGreaterThanOrEqual(76);
+      }
+    });
+
+    it('v4: other words altogether, or a block of them: gone, and never put on what stands there now', () => {
+      const { lines: some, changed } = prose(41);
+      const old = some(400);
+      const { gone, elsewhere } = everyFifth(old, some(400));
+      expect([gone, elsewhere]).toEqual([80, 0]);
+      // Lines 200 to 239 are written anew, the others changed: those in the middle of them.
+      const anew = changed(old, 60);
+      anew.splice(200, 40, ...some(40));
+      const carry = through(old, anew);
+      for (const line of [210, 215, 220, 225, 229]) {
+        const from = HEAD.length + startOf(old, line);
+        expect([line, isGone(carry(from, from + 30))]).toEqual([line, true]);
+      }
+    });
+
+    it('v8: its own words kept with all around them new: on them, and as sure as before', () => {
+      const { lines: some } = prose(41);
+      const [old, anew] = [some(400), some(400)];
+      anew[180]!.splice(3, 6, ...old[200]!.slice(3, 9));
+      const before = startOf(old, 200) + old[200]!.slice(0, 3).join(' ').length + 1;
+      const from = HEAD.length + before;
+      const { status, confidence, words, was } = through(old, anew)(from, from + 35);
+      expect([status, confidence, words]).toEqual(['valid', 1, was]);
+    });
+
+    it('v5: halves that changed places: on its own words, wherever they are', () => {
+      const old = prose(41).lines(400);
+      const carry = through(old, [...old.slice(200), ...old.slice(0, 200)]);
+      for (const line of [60, 130, 210, 270, 330]) {
+        const from = HEAD.length + startOf(old, line);
+        const { words, was } = carry(from, from + 25);
+        expect(words).toBe(was);
+      }
+    });
+
+    it('v6: on more than a line, from before the edit, up to its end, and on all of it', () => {
+      const { lines: some, changed } = prose(41);
+      const old = some(400);
+      const anew = changed(old, 70);
+      const carry = through(old, anew);
+      const at = (text: string[][], line: number) => HEAD.length + startOf(text, line);
+      for (const [first, end] of [
+        [100, 103],
+        [100, 250],
+        [0, 12],
+        [390, 400],
+        [0, 400],
+      ] as const) {
+        const { from, to, status } = carry(at(old, first), at(old, end) - 1);
+        expect([first, end, status]).toEqual([first, end, 'valid']);
+        // Within the line it began and ended in.
+        expect(from).toBeGreaterThanOrEqual(at(anew, Math.max(0, first - 1)));
+        expect(from).toBeLessThan(at(anew, first + 1));
+        expect(to).toBeGreaterThan(at(anew, end - 1));
+        expect(to).toBeLessThan(at(anew, Math.min(400, end + 1)) + 1);
+      }
+      const { from, words } = carry(5, at(old, 4) - 1);
+      expect(from).toBe(5);
+      expect(words.startsWith('stands before it.')).toBe(true);
+      expect(words.length).toBeLessThan(at(anew, 5));
+    });
+
+    it('v7: the work for all comments of an accept has an end: past it they are gone, not elsewhere', () => {
+      const { lines: some, changed } = prose(41);
+      const old = some(400);
+      const anew = changed(old, 80);
+      const limit = { left: 300_000 };
+      const { gone, elsewhere, onItsLine } = everyFifth(old, anew, limit);
+      expect(limit.left).toBeGreaterThanOrEqual(0);
+      expect(elsewhere).toBe(0);
+      expect(gone).toBeGreaterThan(5);
+      expect(onItsLine).toBeGreaterThan(5);
+      expect(placingWork()).toEqual({ left: 16_000_000 });
+    });
+  });
+
+  it('v2: up to that, every comment is where comparing it alone and to the end puts it', () => {
+    const word = fc.constantFrom(...NAMES.slice(0, 5), 'a', 'the', '\n', '\\cite{one}', '7');
+    const texts = fc.array(word, { minLength: 4, maxLength: 60 }).map((words) => words.join(' '));
+    fc.assert(
+      fc.property(
+        texts,
+        texts,
+        fc.nat(),
+        fc.integer({ min: 1, max: 30 }),
+        (old, anew, at, long) => {
+          const before = `Before it. ${old} After it.`;
+          const from = at % (before.length - 1);
+          const to = Math.min(before.length, from + long);
+          const op = makeOp(before, 'a.tex', 11, 11 + old.length, anew, 'replace');
+          const anchor = createSourceAnchor('ANC-0001', 'a.tex', before, from, to);
+          const step = { ops: [op], textAfter: applyOps(before, [op]) };
+          // Each stretch that differs as an edit of its own: in those no word is the same.
+          const alone: SourceOp[] = [];
+          let now = op.from;
+          for (const { added, removed, value } of diffWordsWithSpace(old, anew)) {
+            const end = added ? now : now + value.length;
+            if (added || removed) {
+              const last = alone.at(-1)?.to === now ? alone.pop() : undefined;
+              const put = (last?.replacement ?? '') + (added ? value : '');
+              alone.push(makeOp(before, 'a.tex', last?.from ?? now, end, put, 'replace'));
+            }
+            now = end;
+          }
+          const isIn = op.from < to && op.to > from;
+          const slow = { ops: isIn ? alone : [op], textAfter: step.textAfter };
+          expect(carryAnchor(anchor, before, [step])).toEqual(carryAnchor(anchor, before, [slow]));
+        },
+      ),
+      { numRuns: 300 },
     );
   });
 });

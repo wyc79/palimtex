@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type EventActor,
   type EventLogRead,
   type PalimtexEvent,
   type ProjectedState,
@@ -10,24 +11,31 @@ import {
   withEventLock,
 } from '../events/index.js';
 import {
+  type LowerRule,
+  type RuleName,
+  keepRulesOf,
+  lastKeepRules,
+  lowerRules,
+  noteKeepRules,
+  recordKeepRules,
+  rulesInForce,
+} from '../events/keep-rules.js';
+import {
   type CleanupMemory,
+  type KeepRules,
   type Remembered,
-  type SeenRules,
   cleanupMemoryPath,
   namesIn,
   recallCleanup,
   rememberForCleanup,
   splitHistories,
 } from '../events/memory.js';
+import { nameOfLine } from '../events/damaged-lines.js';
 import { putAsideSteps } from '../events/history-files.js';
 import { NameError } from '../events/names.js';
-import { missingParts } from '../events/seen.js';
-import { type HistoryCheck, checkHistory } from '../events/whole.js';
-import {
-  type ArchiveRetentionSettings,
-  type PalimtexConfig,
-  ensureProjectIdentity,
-} from '../project/index.js';
+import { type HistoryCheck, LINE_UNREAD, checkHistory, partsNotHere } from '../events/whole.js';
+import { type PalimtexConfig, ProjectError, ensureProjectIdentity } from '../project/index.js';
+import { historyNow } from '../revisions/shown-now.js';
 import { whyUnread } from '../snapshots/daily.js';
 import { saidSteps } from '../snapshots/held.js';
 import { type StoredHere, storedHereSteps } from '../snapshots/stored-here.js';
@@ -42,8 +50,8 @@ import {
   runFileSteps,
   tryLooks,
 } from '../util/file-steps.js';
-import { whyNotWritten } from '../util/atomic-file.js';
-import { errorMessage, listed, plural } from '../util/format.js';
+import { whyNotWritten, writeFileAtomicSync } from '../util/atomic-file.js';
+import { errorMessage, listed, localClock, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { isHeldByAnother } from '../util/lock-file.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
@@ -75,6 +83,8 @@ export interface CleanupNotChecked {
   path: string;
   /** Why, in plain words. */
   why: string;
+  /** All a person has to know of it, in sentences, where that is more than why. */
+  said?: string;
 }
 
 const relativeTo = (root: string, file: string) => toPosix(path.relative(root, file));
@@ -103,9 +113,15 @@ const NOT_CHECKED_WORDS: Record<CleanupNotChecked['what'], (count: number) => st
  * everything. The files are in `path`, for the log.
  */
 export function describeNotChecked(items: readonly CleanupNotChecked[] = []): string {
-  return items.length > 0
-    ? `Could not check ${nameNotChecked(items)}, so everything that may still be needed was kept.`
-    : '';
+  const others = items.filter(({ said }) => said === undefined);
+  return [
+    ...items.flatMap(({ said }) => said ?? []),
+    others.length > 0
+      ? `Could not check ${nameNotChecked(others)}, so everything that may still be needed was kept.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** What could not be read, each with why, within a sentence: "the project's history (damaged)". */
@@ -260,8 +276,15 @@ export function* cleanupBasis(
   }
   const recalled = yield* recallCleanup(root);
   const memory = 'memory' in recalled ? recalled.memory : undefined;
-  const doubt = doubtedRules(config.retention!, memory?.rules);
-  if (doubt) held.push({ what: 'rules', path: 'palimtex/config.json', why: RULES_WHY[doubt] });
+  if (config.retention!.madeAnew) held.push({ ...RULES, why: RULES_WHY.lost });
+  else {
+    const lower = lowerRules(
+      keepRulesOf(config),
+      lastKeepRules(root, log, { projectId: config.projectId, memory }),
+    );
+    const said = `${describeLowerRules(lower)} ${UNTIL_CHOSEN}`;
+    if (lower.length > 0) held.push({ ...RULES, why: RULES_WHY.lower, said });
+  }
   held.push(...missedMemory(root, recalled, nowMs));
   const aside = namesIn(check.aside);
   const otherCopies = splitHistories(memory?.histories ?? [], log.files).others;
@@ -299,41 +322,129 @@ export function* cleanupBasis(
   };
 }
 
+const RULES = { what: 'rules', path: 'palimtex/config.json' } as const;
 const RULES_WHY = {
   lost: 'they were lost, and the usual ones are set now',
   lower: 'they keep less than the ones last set here',
 };
 
-export const seenRules = (retention: ArchiveRetentionSettings): SeenRules => ({
-  recentBuilds: retention.recentBuilds,
-  dailyCanonicalDays: retention.dailyCanonicalDays,
-  dailyTextVersionDays: retention.dailyTextVersionDays,
-  cleanup: retention.cleanup,
-});
+/** What a rule keeps now, and what it kept before. */
+const RULE_WORDS: Record<RuleName, (now: number, before: number) => string> = {
+  recentBuilds: (now, before) => `the ${plural(now, 'newest PDF')} of each document, not ${before}`,
+  dailyCanonicalDays: (now, before) =>
+    `one Original PDF for each day (from before there were daily text versions) for ${plural(now, 'day')}, not ${before}`,
+  dailyTextVersionDays: (now, before) =>
+    now > 0
+      ? `daily text versions for ${plural(now, 'day')}, not ${before}`
+      : `no daily text versions, where they were kept for ${plural(before, 'day')}`,
+  cleanup: () => 'old versions only until the next render, not until you ask for a cleanup',
+  automaticKept: (now, before) =>
+    `the ${plural(now, 'newest automatic checkpoint')}, not ${before}`,
+};
 
-/**
- * Whether the project's rules wait for a person's word: lost and made anew, or lower than the ones
- * last set or found here. Those may be an older copy of the settings, or a co-author's choice.
- */
-function doubtedRules(
-  now: ArchiveRetentionSettings,
-  before: SeenRules | undefined,
-): 'lost' | 'lower' | undefined {
-  if (now.madeAnew) return 'lost';
-  if (!before) return undefined;
-  const isLower =
-    now.recentBuilds < before.recentBuilds ||
-    now.dailyCanonicalDays < before.dailyCanonicalDays ||
-    now.dailyTextVersionDays < before.dailyTextVersionDays ||
-    (now.cleanup === 'automatic' && before.cleanup === 'manual');
-  return isLower ? 'lower' : undefined;
+function describeLowerRule({ rule, now, last }: LowerRule): string {
+  const set = last.at && localClock(new Date(last.at));
+  const who = last.by === undefined ? '' : ` by ${last.by}`;
+  const when = set ? ` (last set${who} on ${set.date} at ${set.hours}:${set.minutes})` : '';
+  return `${RULE_WORDS[rule](Number(now), Number(last.value))}${when}`;
 }
 
-/** {@link doubtedRules} of a project, for the Settings page and Clean Up Now. */
-export function rulesInDoubt(root: string): 'lost' | 'lower' | undefined {
+/** What the settings keep now and what was last set, in sentences for people; empty when nothing. */
+export function describeLowerRules(lower: readonly LowerRule[]): string {
+  if (lower.length === 0) return '';
+  const whence = lower.some(({ last }) => last.isUnsure)
+    ? 'a co-author can have changed them outside PalimTeX, or the change is on a line of this paper’s history that cannot be read'
+    : 'or a co-author changed them outside PalimTeX';
+  return `This paper’s settings keep less than what was last set here: ${lower.map(describeLowerRule).join('; ')}. They can be an older copy, put back by a sync or a backup, ${whence}.`;
+}
+
+const UNTIL_CHOSEN =
+  'Nothing is removed until you choose: set what you want to keep in PalimTeX’s Settings, or press Clean Up Now there to use the rules as they are.';
+
+/** The rules by which the project's settings, as given, keep less than what was last set. */
+function lowerNow(root: string, config: PalimtexConfig): LowerRule[] {
   const recalled = runFileSteps(recallCleanup(root));
-  const before = 'memory' in recalled ? recalled.memory.rules : undefined;
-  return doubtedRules(ensureProjectIdentity(root).retention!, before);
+  const memory = 'memory' in recalled ? recalled.memory : undefined;
+  let log: EventLogRead | undefined;
+  try {
+    // Kept up with the files as they change; a cleanup itself reads them whole.
+    log = historyNow(root);
+  } catch {
+    // By the notes alone.
+  }
+  const beside = { projectId: config.projectId, memory };
+  return lowerRules(keepRulesOf(config), lastKeepRules(root, log, beside));
+}
+
+/** The rules by which a project's settings keep less than what was last set; none while lost. */
+export function lowerKeepRules(root: string): LowerRule[] {
+  const config = ensureProjectIdentity(root);
+  return config.retention!.madeAnew ? [] : lowerNow(root, config);
+}
+
+/**
+ * Whether the project's rules wait for a person's word, for the Settings page and Clean Up Now:
+ * lost and made anew, or lower than what was last set or found here.
+ */
+export function rulesInDoubt(root: string): 'lost' | 'lower' | undefined {
+  if (ensureProjectIdentity(root).retention!.madeAnew) return 'lost';
+  return lowerKeepRules(root).length > 0 ? 'lower' : undefined;
+}
+
+/** The rules that hold in a project: where its settings keep less than what was last set, that. */
+export const keepRulesInForce = (root: string, config: PalimtexConfig): KeepRules =>
+  rulesInForce(keepRulesOf(config), lowerNow(root, config));
+
+/** Whoever set the rules where that is not known: copied from the editor's settings, say. */
+export const OF_NOBODY: EventActor = { kind: 'system', name: 'palimtex-settings' };
+
+/**
+ * Write settings with other rules for what to keep in them, the history first: kept from writing
+ * the file, the paper keeps more or asks again. While the history cannot be written the rules are
+ * set all the same; where they keep less, it asks again once. `settles`: the rules it is a word
+ * about. Under the publication lock.
+ */
+export function changeKeepRules(
+  root: string,
+  actor: EventActor,
+  { from, to }: { from: PalimtexConfig; to: PalimtexConfig },
+  settles: readonly RuleName[],
+): void {
+  const recalled = runFileSteps(recallCleanup(root));
+  const beside = {
+    projectId: from.projectId,
+    memory: 'memory' in recalled ? recalled.memory : undefined,
+  };
+  const rules = { now: keepRulesOf(from), next: keepRulesOf(to) };
+  let isRecorded = true;
+  try {
+    try {
+      recordKeepRules(root, actor, rules, settles, beside);
+    } catch (error) {
+      // Another computer has their name here: that they are not named is no reason to refuse this.
+      if (!(error instanceof NameError)) throw error;
+      recordKeepRules(root, OF_NOBODY, rules, settles, beside);
+    }
+  } catch (error) {
+    // What only a person may say.
+    if (error instanceof ProjectError) throw error;
+    isRecorded = false;
+  }
+  writeFileAtomicSync(
+    path.join(root, 'palimtex', 'config.json'),
+    `${JSON.stringify(to, null, 2)}\n`,
+  );
+  if (isRecorded) noteRulesNow(root, to);
+}
+
+/** Note the rules as they are now, set here or by merging a folder; never throws. */
+export function noteRulesNow(root: string, config: PalimtexConfig): void {
+  if (config.retention!.madeAnew) return;
+  try {
+    noteKeepRules(root, readEvents(root), config, (change) => noteForCleanup(root, change));
+  } catch {
+    // Noted by the next cleanup.
+  }
 }
 
 const once = <T>(make: () => T): (() => T) => {
@@ -371,8 +482,8 @@ function missedMemory(
 /**
  * Names for each part of the history that a problem says is missing or damaged, so that a person
  * who goes on without it does so without this part, and not without what goes missing later: the
- * entry that others follow, the entry that is damaged, the PDF or checkpoint whose first entry is
- * gone, what others had read of a computer's file, and one that is cut short or away with what is
+ * entry that others follow, the entry or the line that is damaged, the PDF or checkpoint whose first
+ * entry is gone, what others had read of a computer's file, and one that is cut short or away with what is
  * there of it now. Undefined when a file only could not be opened now, or all of them are gone.
  */
 function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: HistoryCheck) {
@@ -390,11 +501,15 @@ function gapNamer(root: string, { files }: EventLogRead, { missing, damaged }: H
   };
   /** By what others had read of it and is not here, however far the file has gone on since. */
   const readBefore = (file: string) =>
-    missingParts(files)
+    partsNotHere(files)
       .find((part) => part.file === file)
       ?.marks.map((mark) => `${file} ${mark}`);
+  /** By its text, however far the file has gone on since. */
+  const damagedLines = (name: string) =>
+    files.find((file) => file.name === name)?.damaged?.map((line) => nameOfLine(name, line));
   return ({ path: file, why }: HistoryCheck['problems'][number]): string[] | undefined => {
     try {
+      if (why === LINE_UNREAD) return damagedLines(file);
       if (/entries/.test(why)) return file ? readBefore(file) : missing;
       if (file) return [nameOfFile(file)];
       if (/damaged/.test(why)) return damaged;

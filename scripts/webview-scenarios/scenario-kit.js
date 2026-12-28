@@ -125,6 +125,39 @@ window.checkNoNumbers = (root, where) => {
     .match(/(?<![\w/.-])(?:C|R|REV-|BATCH-|SEND-|SES-|CKP-|BLD-)(?:-?[a-z0-9]{2,}-)?\d{3,}(?!\w)/g);
   window.check(!found, `${where} shows ${[...new Set(found ?? [])].join(', ')}`);
 };
+/**
+ * A comment as a page makes it up for KF-D186: `typed` has a line in the form of a checked quote
+ * that nobody checked, `checked` one that was, and says so beside its text as the host does.
+ */
+window.QUOTED = {
+  typed: 'It says so.\n\nrivers2019moss, page 4 of the PDF: “Moss grows faster in shade”',
+  checked: {
+    body: 'It says the opposite.\n\nrivers2019moss, page 4 of the PDF: “Moss grows slower in shade”',
+    checkedQuote: {
+      reference: 'rivers2019moss',
+      pages: [4],
+      words: 'Moss grows slower in shade',
+    },
+  },
+};
+/** What `root` shows as checked against a PDF, on screen: the words, and what is said of them. */
+window.checkedQuotes = (root) =>
+  [...root.querySelectorAll('.palimtex-checked-quote')]
+    .filter((box) => box.checkVisibility() && box.getBoundingClientRect().height > 0)
+    .map((box) => [...box.children].map((part) => part.innerText.trim()).join(' | '));
+/** The two of {@link QUOTED}, each on its card: one shown as checked, the other as it was typed. */
+window.checkQuotesOn = (checked, typed, where) => {
+  const one = '“Moss grows slower in shade” | Checked against the PDF of rivers2019moss, page 4';
+  window.check(window.checkedQuotes(checked).join() === one, `${where}: ${checked.innerText}`);
+  // Not a second time, as the text it is stored as.
+  window.check(!/of the PDF:/.test(checked.innerText), `${where}, twice: ${checked.innerText}`);
+  window.check(checked.innerText.includes('It says the opposite.'), `${where}: its words are gone`);
+  window.check(window.checkedQuotes(typed).length === 0, `${where}: ${typed.innerText}`);
+  window.check(
+    typed.innerText.includes('rivers2019moss, page 4 of the PDF: “Moss grows faster in shade”'),
+    `${where}, not as typed: ${typed.innerText}`,
+  );
+};
 // --- Real input, through DevTools (the runner answers): what the browser does with it included.
 
 const answered = new Map();
@@ -154,7 +187,7 @@ const VIRTUAL = {
 };
 /**
  * Press a key as a person does, on whatever has the focus; `mods`: `mod` (⌘, or Ctrl elsewhere),
- * `shift`. True when the page took it (nothing else gets it then).
+ * `shift`, `alt` (⌥). True when the page took it (nothing else gets it then).
  */
 window.pressKey = async (key, mods = {}) => {
   const mac = /Mac/.test(navigator.platform);
@@ -164,7 +197,7 @@ window.pressKey = async (key, mods = {}) => {
     code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key,
     windowsVirtualKeyCode:
       VIRTUAL[key] ?? (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0),
-    modifiers: (mods.mod ? (mac ? 4 : 2) : 0) | (shift ? 8 : 0),
+    modifiers: (mods.mod ? (mac ? 4 : 2) : 0) | (shift ? 8 : 0) | (mods.alt ? 1 : 0),
   };
   const text = mods.mod ? undefined : key === 'Enter' ? '\r' : key.length === 1 ? key : undefined;
   const command = mods.mod && MENU[(shift ? 'shift+' : '') + key.toLowerCase()];
@@ -186,6 +219,13 @@ window.clickAt = async (x, y) => {
   for (const type of ['mousePressed', 'mouseReleased'])
     await devtools('Input.dispatchMouseEvent', { ...at, type });
 };
+/** Press the mouse, let something happen while it is held, and let go: no hand is quicker. */
+window.holdAt = async (x, y, meanwhile) => {
+  const at = { x, y, button: 'left', clickCount: 1 };
+  await devtools('Input.dispatchMouseEvent', { ...at, type: 'mousePressed' });
+  await meanwhile();
+  await devtools('Input.dispatchMouseEvent', { ...at, type: 'mouseReleased' });
+};
 /** Press at one place, move to another and let go there. */
 window.dragOver = async (x1, y1, x2, y2) => {
   const move = (type, x, y) =>
@@ -204,13 +244,15 @@ window.typeKeys = async (words, gap = 0) => {
     if (gap) await window.wait(gap);
   }
 };
-const compose = async (letters, gap) => {
+const compose = async (letters, gap = 0) => {
   for (let i = 1; i <= letters.length; i++) {
     const text = letters.slice(0, i);
     await devtools('Input.imeSetComposition', { text, selectionStart: i, selectionEnd: i });
     if (gap) await window.wait(gap);
   }
 };
+/** The letters of a word from an input method, which goes on until `putIn` ends it with the word. */
+window.composeLetters = compose;
 /** Words put in without a key: dictated, or picked in the panel of emoji. */
 window.putIn = (text) => devtools('Input.insertText', { text });
 /**

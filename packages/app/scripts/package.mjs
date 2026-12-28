@@ -4,7 +4,9 @@
  *   node scripts/package.mjs --dmg    also a DMG and a zip, the release downloads (electron-builder
  *                                     fetches its pinned dmgbuild tool the first time)
  * Run after `npm run build:app` (the root `npm run package:app` does both). The app ships:
- *   Resources/app.asar        dist/ (main, preload, host, workbench, webview bootstrap) and node-pty
+ *   Resources/app.asar        dist/ (main, preload, host, workbench, webview bootstrap)
+ *   Resources/app.asar.unpacked/  what the system loads as files: node-pty, and the process speech
+ *                             models run in (dist/speech) with its runner (no model is shipped)
  *   Resources/extension/      the extension as VS Code would get it: package.json, media/ and the
  *                             files its dist/bundle-manifest.json lists (the VSIX ships the same)
  *   Resources/cli/, bin/      the palimtex CLI with PDF.js beside it, and the shim the app puts first on its terminals' PATH
@@ -17,7 +19,7 @@ import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import process from 'node:process';
-import { URL, fileURLToPath } from 'node:url';
+import { URL, fileURLToPath, pathToFileURL } from 'node:url';
 import { CLI_FILES } from './cli-bundle.mjs';
 
 const require = createRequire(import.meta.url);
@@ -49,11 +51,19 @@ for (const built of [
   'host.cjs',
   'agent/pi-engine.mjs',
   ...CLI_FILES.map((file) => `cli/${file}`),
+  'speech/worker.mjs',
   'workbench/workbench.js',
+  'workbench/microphone-worklet.js',
 ]) {
   if (!fs.existsSync(path.join(DIST, built))) {
     fail(`Missing packages/app/dist/${built}. Run "npm run build:app" first.`);
   }
+}
+
+// An optional part of the runner's package: npm leaves it out without a word when it fails.
+const { artifactDir } = await import('transcribe-cpp');
+if (!fs.existsSync(path.join(artifactDir(), 'libtranscribe.dylib'))) {
+  fail('The speech runner has no native library here. Run "npm install" again.');
 }
 
 /** The extension's shipped files, staged as one folder for Resources/extension. */
@@ -90,8 +100,23 @@ const config = {
   // node-pty ships N-API prebuilds that Electron loads as they are.
   npmRebuild: false,
   nodeGypRebuild: false,
-  files: ['package.json', 'dist/**/*', '!dist/cli/**', '!**/*.map'],
-  asarUnpack: ['**/node_modules/node-pty/**'],
+  files: [
+    'package.json',
+    'dist/**/*',
+    '!dist/cli/**',
+    '!**/*.map',
+    // koffi's sources, which only a build of it needs.
+    '!**/node_modules/koffi/{doc,lib,vendor}/**',
+    '!**/node_modules/koffi/src/**/*.{S,asm,cc,def,hh,inc,txt}',
+  ],
+  // The system loads these as files; the speech process is started from there too, so that it
+  // finds its runner beside it as any Node program does.
+  asarUnpack: [
+    '**/node_modules/node-pty/**',
+    'dist/speech/**',
+    '**/node_modules/{transcribe-cpp,koffi}/**',
+    '**/node_modules/{@transcribe-cpp,@koromix}/**',
+  ],
   extraResources: [
     { from: stageExtension(), to: 'extension' },
     { from: 'dist/cli', to: 'cli', filter: CLI_FILES },
@@ -108,6 +133,10 @@ const config = {
     // No Developer ID yet: electron-builder signs nothing and afterPack signs ad hoc.
     identity: null,
     darkModeSupport: true,
+    extendInfo: {
+      NSMicrophoneUsageDescription:
+        'PalimTeX listens while you dictate into one of its text boxes. What you say is written down on this Mac and is not sent anywhere.',
+    },
   },
   dmg: { title: 'PalimTeX ${version}' },
   async afterPack(context) {
@@ -129,5 +158,21 @@ const artifacts = await builder.build({
   publish: 'never',
 });
 fs.rmSync(STAGE, { recursive: true, force: true });
+
+// A file of the speech runner that is left out shows only here, not when the app runs from the
+// repository: the packed app loads it once, as Node, without a model.
+const contents = path.join(appDir, 'PalimTeX.app', 'Contents');
+const runner = path.join(
+  ...[contents, 'Resources', 'app.asar.unpacked', 'node_modules'],
+  ...['transcribe-cpp', 'dist', 'index.js'],
+);
+const loaded = spawnSync(
+  path.join(contents, 'MacOS', 'PalimTeX'),
+  ['-e', `import(${JSON.stringify(pathToFileURL(runner).href)}).then((t) => t.version())`],
+  { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' },
+);
+if (loaded.status !== 0)
+  fail(`The speech runner does not load in the packed app:\n${loaded.stderr}`);
+
 console.log(`PalimTeX.app: ${path.relative(process.cwd(), path.join(appDir, 'PalimTeX.app'))}`);
 for (const file of artifacts) console.log(`artifact: ${path.relative(process.cwd(), file)}`);

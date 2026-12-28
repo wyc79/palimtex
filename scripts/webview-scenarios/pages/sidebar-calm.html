@@ -953,6 +953,80 @@
       );
 
       scenario(
+        'KF-D158 v15: a picture drawn again since: said on the card, Accept anyway, the newer one drawn',
+        async () => {
+          const suggested = (id, relPath, over = {}) =>
+            revision(id, {
+              relPath: undefined,
+              changes: [],
+              explanation: 'Larger labels.',
+              commentIds: [],
+              assetFiles: [{ relPath, kind: 'replace_asset' }],
+              ...over,
+            });
+          const plot = 'figures/results.png';
+          const newPictures = [
+            { relPath: plot, staged: 'figures/architecture.png', replaces: true },
+          ];
+          const show = async (revisions) => {
+            await send({
+              type: 'sidebar.snapshot',
+              projectUri: '/fixtures/basic-paper',
+              snapshot: {
+                ...base,
+                openComments: [],
+                sections: [],
+                pendingBatches: [{ ...base.pendingBatches[0], revisions }],
+              },
+            });
+            await wait(100);
+          };
+          const labels = (id) =>
+            [...revisionCard(id).querySelectorAll('.ptx-sb-actions button')].map(
+              (b) => b.textContent,
+            );
+          await show([suggested('REV-001', plot, { newPictures })]);
+          check(labels('REV-001').includes('Accept'), labels('REV-001').join());
+          check(!revisionCard('REV-001').innerText.includes('was changed'), 'said for nothing');
+          clearPosted();
+          button(revisionCard('REV-001'), 'Accept').click();
+          const [plain] = posted('revision.accept');
+          check(!('replaceChanged' in plain), 'accepted anyway without a word');
+          await send({ type: 'sidebar.done', requestId: plain.requestId });
+
+          await show([
+            suggested('REV-001', plot, {
+              newPictures,
+              changedFiles: [{ relPath: plot, sha256: 'abc123' }],
+            }),
+            suggested('REV-002', 'figures/plan.pdf', {
+              changedFiles: [{ relPath: 'figures/plan.pdf', sha256: 'def456' }],
+            }),
+          ]);
+          const card = revisionCard('REV-001');
+          check(
+            card.innerText.includes(
+              `${plot} was changed after this was suggested. Accept anyway puts the suggested file in its place, and the one there now is kept as an earlier version of the paper.`,
+            ),
+            card.innerText,
+          );
+          const now = card.querySelector('figure img');
+          check(now.src.endsWith('?v=abc123'), `an older picture can be drawn: ${now.src}`);
+          check(!labels('REV-001').includes('Show both files'), 'both are drawn already');
+          check(labels('REV-001').includes('Reject'), labels('REV-001').join());
+          clearPosted();
+          button(card, 'Accept anyway').click();
+          const [anyway] = posted('revision.accept');
+          check(anyway.replaceChanged === true, JSON.stringify(anyway));
+          await send({ type: 'sidebar.done', requestId: anyway.requestId });
+          // A page of PDF is not drawn here: both open beside.
+          await open(revisionCard('REV-002'));
+          button(revisionCard('REV-002'), 'Show both files').click();
+          check(posted('revision.showFiles')[0]?.revisionId === 'REV-002', 'not opened');
+        },
+      );
+
+      scenario(
         'T28: a table that waits as a whole file says what accepting does, a picture does not',
         async () => {
           const file = (id, assetFile) =>
@@ -980,7 +1054,7 @@
             },
           });
           const words =
-            'Accepting replaces the whole file. Changes made to it since this was suggested are not kept.';
+            'Accepting replaces the whole file. If it is changed before that, you are told first.';
           const says = (id) => revisionCard(id).innerText.includes(words);
           check(says('REV-001'), revisionCard('REV-001').innerText);
           check(!says('REV-002'), revisionCard('REV-002').innerText);
@@ -1780,6 +1854,67 @@
         },
       );
 
+      // Where whoever wrote it, and the arrow that says so, stand in a card: at rest, then open.
+      const arrowIn = (card) => {
+        const at = card.getBoundingClientRect().left;
+        const from = own(card, '.ptx-sb-from')[0]?.getBoundingClientRect();
+        const name = own(card, '.ptx-sb-card-head strong')[0].getBoundingClientRect();
+        return {
+          arrow: from && from.left - at,
+          name: name.left - at,
+          // The arrow beside the name.
+          higher: from && name.top - from.top,
+        };
+      };
+      const staysInPlace = async (card, what) => {
+        const before = arrowIn(card());
+        await open(card());
+        check(card().classList.contains('active'), `${what} is not open`);
+        const after = arrowIn(card());
+        check(before.arrow === undefined || after.arrow >= 0, `${what}: cut off, ${after.arrow}`);
+        check(
+          JSON.stringify(after) === JSON.stringify(before),
+          `${what} moved: ${JSON.stringify([before, after])}`,
+        );
+        await atRest();
+      };
+      scenario(
+        'KF-D178 original: the arrow of an opened suggestion is whole, where it was at rest',
+        async () => {
+          await snapshot();
+          await staysInPlace(() => revisionCard('REV-002'), 'a suggestion');
+          // With the comment it answers open, and on it.
+          await open(cardOf('C001'));
+          await staysInPlace(() => revisionCard('REV-001'), 'one on a comment');
+        },
+      );
+
+      scenario(
+        'KF-D178 v1: nor is that of an opened comment on no words; one on words, and one decided, stay as they were',
+        async () => {
+          const none = { quote: undefined, nearbyText: undefined, from: undefined, to: undefined };
+          await snapshot({
+            openComments: [
+              item('C061', none),
+              item('C062', { byAgent: true, ...none }),
+              item('C063'),
+            ],
+            pendingBatches: [],
+            historicalRevisions: [
+              revision('REV-009', { status: 'rejected', decided: 'rejected by reviewer' }),
+            ],
+          });
+          await staysInPlace(() => cardOf('C061'), 'a comment on no words');
+          await staysInPlace(() => cardOf('C062'), 'an agent’s');
+          await staysInPlace(() => cardOf('C063'), 'one on words');
+          body.querySelector('.ptx-sb-resolved-toggle').click();
+          await wait(20);
+          await staysInPlace(() => revisionCard('REV-009'), 'one decided');
+          body.querySelector('.ptx-sb-resolved-toggle').click();
+          await snapshot();
+        },
+      );
+
       scenario('KF-D99 v1: a card taller than the list is shown from its top', async () => {
         const thread = Array.from({ length: 24 }, (_, n) =>
           entry(`r${n}`, 'reply', { text: words }),
@@ -1907,6 +2042,64 @@
         check(menuItems().includes('Edit'), menuItems().join());
         press(document.activeElement, 'Escape');
       });
+
+      const quoted = (...comments) =>
+        snapshot({ openComments: comments, pendingBatches: [], sections: [] });
+      const fromAgent = { author: 'claude', byAgent: true };
+      scenario(
+        'KF-D186 v10: in the app’s Review a quote that was checked has a box of its own, at rest and open; one that was typed is text, on a comment and in a reply',
+        async () => {
+          await quoted(
+            item('C001', { ...fromAgent, ...QUOTED.checked }),
+            item('C002', { ...fromAgent, body: QUOTED.typed }),
+            item('C003', {
+              thread: [
+                entry('1', 'reply', { who: 'claude', byAgent: true, text: QUOTED.typed }),
+                entry('2', 'reply', { text: QUOTED.checked.body }),
+              ],
+            }),
+          );
+          checkQuotesOn(cardOf('C001'), cardOf('C002'), 'at rest');
+          for (const id of ['C001', 'C002', 'C003']) await open(cardOf(id));
+          await open(cardOf('C001'));
+          checkQuotesOn(cardOf('C001'), cardOf('C002'), 'open');
+          await open(cardOf('C003'));
+          check(checkedQuotes(cardOf('C003')).length === 0, cardOf('C003').innerText);
+          check(cardOf('C003').innerText.includes(QUOTED.typed), cardOf('C003').innerText);
+        },
+      );
+
+      scenario(
+        'KF-D186 v11: what is written after a checked quote stays after it, an agent’s names are as on screen, and a word of it is found',
+        async () => {
+          const { body: text, checkedQuote } = QUOTED.checked;
+          await quoted(
+            item('C001', { ...fromAgent, body: `${text}\n\nSee C002 too.`, checkedQuote }),
+          );
+          const card = cardOf('C001');
+          const parts = [...card.children]
+            .filter((el) => el.matches('.ptx-sb-words, .palimtex-checked-quote'))
+            .map((el) => (el.matches('figure') ? 'the quote' : el.textContent));
+          check(
+            parts.join('|') === 'It says the opposite.|the quote|See C002 too.',
+            parts.join('|'),
+          );
+          await quoted(
+            item('C001', {
+              ...fromAgent,
+              body: `Long. ${'It goes on and on. '.repeat(30)}\n\n${text}`,
+              checkedQuote,
+            }),
+          );
+          window.dispatchEvent(
+            new CustomEvent('palimtex:looking', { detail: { has: (t) => /slower/.test(t) } }),
+          );
+          await wait(20);
+          check(cardOf('C001').classList.contains('ptx-sb-has-found'), 'its words are not found');
+          window.dispatchEvent(new CustomEvent('palimtex:looking', { detail: {} }));
+          await wait(20);
+        },
+      );
 
       scenario(
         'KF-D96 v6: an edit begun is not lost to a double click on another message',
@@ -3167,6 +3360,67 @@
           button(revisionCard('REV-003'), 'Reject').click();
           const rejected = posted('revision.reject').map((m) => m.revisionId);
           check(rejected.join() === 'REV-003,REV-001,REV-002', rejected.join());
+          await snapshot();
+        },
+      );
+
+      const todoLine = () => body.querySelector('.ptx-sb-todos-line');
+      const openTodo = (id, over = {}) => item(id, { isTodo: true, todoLabel: 'To-do', ...over });
+      const silent = { sendState: 'answered', agentSaid: { kind: 'nothing' } };
+      scenario(
+        'KF-D181 original: with the To-dos tab turned off, Review says how many to-dos there are and opens them',
+        async () => {
+          const openComments = [openTodo('C070'), item('C071'), openTodo('C072')];
+          await snapshot({ openComments, todosTabOff: true });
+          const line = todoLine();
+          check(line?.firstChild.textContent === 'You have 2 open to-dos.', line?.innerText);
+          check(!cardOf('C070'), 'listed in Review too');
+          clearPosted();
+          button(line, 'Show To-dos').click();
+          check(posted('todos.open').length === 1, 'they do not open');
+          check(
+            todoLine().getBoundingClientRect().top < cardOf('C071').getBoundingClientRect().top,
+            'under the list',
+          );
+          await snapshot({ openComments: [openTodo('C070')], todosTabOff: true });
+          check(todoLine().innerText.startsWith('You have 1 open to-do.'), todoLine().innerText);
+          // None to do, or the tab is there to say so: nothing here.
+          await snapshot({ openComments: [item('C071')], todosTabOff: true });
+          check(!todoLine(), `none open: ${todoLine()?.innerText}`);
+          await snapshot({ openComments });
+          check(!todoLine(), `the tab is there: ${todoLine()?.innerText}`);
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D181 v1: a to-do the agent finished without an answer is told in Review, whether the tab is on or off',
+        async () => {
+          const says = () => todoLine()?.firstChild.textContent;
+          const openComments = [openTodo('C070', silent), openTodo('C072')];
+          await snapshot({ openComments });
+          check(says() === 'The agent finished without an answer on 1 to-do.', says());
+          button(todoLine(), 'Show To-dos').click();
+          await snapshot({ openComments, todosTabOff: true });
+          check(
+            says() === 'You have 2 open to-dos. The agent finished without an answer on 1 of them.',
+            says(),
+          );
+          await snapshot({ openComments: [openComments[0]], todosTabOff: true });
+          check(
+            says() === 'You have 1 open to-do. The agent finished without an answer on it.',
+            says(),
+          );
+          // Not while the list is narrowed to something else.
+          await snapshot({ openComments, highlights: [item('C073', { isHighlight: true })] });
+          const narrow = async (choice) => {
+            top.querySelector('select').value = choice;
+            top.querySelector('select').dispatchEvent(new Event('change'));
+            await wait(20);
+          };
+          await narrow('is:highlights');
+          check(!todoLine(), 'among the highlights');
+          await narrow('is:all');
           await snapshot();
         },
       );

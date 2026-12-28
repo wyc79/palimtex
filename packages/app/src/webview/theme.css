@@ -67,6 +67,7 @@
   --vscode-button-secondaryHoverBackground: var(--chosen);
   --vscode-textLink-foreground: var(--accent);
   --vscode-textBlockQuote-background: transparent;
+  --vscode-charts-green: var(--added);
   --vscode-textPreformat-foreground: var(--text);
   --vscode-badge-background: var(--raised);
   --vscode-badge-foreground: var(--text-2);
@@ -252,6 +253,12 @@ body .ptx-pdf-change-actions button:first-child {
 
 body button:disabled {
   opacity: 0.5;
+}
+
+/* Dictate, as long as it listens. */
+body button[data-action='dictate'][data-dictation='listening'][aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* A control drawn as a line icon; its words stay for the tooltip and screen readers. */
@@ -1534,6 +1541,23 @@ body .ptx-sb-calm .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card) > :first-ch
   background: var(--card);
 }
 
+/* Where that line is whoever wrote it, they and their arrow stay in their columns (KF D178). */
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card)
+  > .ptx-sb-card-head:first-child {
+  padding-left: 30px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card)
+  > .ptx-sb-card-head:first-child
+  > .ptx-sb-from {
+  top: 8px;
+  left: 10px;
+}
+
 /* Lit from the paper, its first line lets the light through. */
 body .ptx-sb-calm .ptx-sb-card.active.ptx-sb-flash:not(.ptx-sb-card .ptx-sb-card) > :first-child {
   background: transparent;
@@ -1794,7 +1818,12 @@ body .ptx-sb-was-who {
 body
   .ptx-sb-calm
   .ptx-sb-card:not(.active)
-  > :is(.ptx-sb-words, .ptx-sb-why, .ptx-sb-change, .ptx-sb-thread) {
+  > :is(.ptx-sb-words, .ptx-sb-why, .ptx-sb-change, .ptx-sb-thread),
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active):not(.ptx-sb-has-found)
+  > .palimtex-checked-quote
+  > blockquote {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -2077,6 +2106,27 @@ body .ptx-sb-calm .ptx-sb-empty {
   padding: 16px 12px;
   font-size: 13px;
   line-height: 20px;
+}
+
+/* What Review says of the to-dos it does not list, with the way to them (KF D181). */
+body .ptx-sb-calm .ptx-sb-todos-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body .ptx-sb-calm .ptx-sb-todos-line button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
 }
 
 /* A long summary gives the list its place back until it is opened. */
@@ -2416,11 +2466,15 @@ body .ptx-threads-page {
 
 /* To-dos: a to-do typed over the list, in line with its cards. */
 body .ptx-todo-add {
+  flex-wrap: wrap;
   align-items: center;
   padding: 8px 12px;
 }
 
 body .ptx-todo-add input {
+  /* In a narrow panel the buttons go on a line of their own, not the words. */
+  flex: 1 1 200px;
+  width: auto;
   min-width: 0;
   height: 32px;
 }

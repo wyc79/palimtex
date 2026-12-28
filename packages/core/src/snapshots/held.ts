@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { EventActor } from '../events/index.js';
+import { lostLines, nameOfLine } from '../events/damaged-lines.js';
+import type { EventActor, HistoryFile } from '../events/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type FileSteps,
@@ -419,4 +420,20 @@ export function* saidSteps(root: string): FileSteps<Said[]> {
       return [];
     }
   });
+}
+
+/**
+ * Whether what a line of the history held is missing, and no person has said to go by what is here:
+ * then nothing is removed only because the rest of the history has no use for it. `files`: of the
+ * history as it was read.
+ */
+export function hasOpenHole(root: string, files: readonly HistoryFile[]): boolean {
+  const lost = lostLines(files).flatMap(({ name, damaged = [] }) =>
+    damaged.map((line) => nameOfLine(name, line)),
+  );
+  if (lost.length === 0) return false;
+  const settled = new Set(
+    runFileSteps(saidSteps(root)).flatMap((it) => (it.said === 'as_it_is' ? it.gaps : [])),
+  );
+  return lost.some((line) => !settled.has(line));
 }

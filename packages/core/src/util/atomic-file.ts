@@ -1,6 +1,8 @@
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 
 interface RenameRetryOptions {
   platform?: NodeJS.Platform;
@@ -49,20 +51,71 @@ export function writerOfTemporary(name: string): number | undefined {
   return pid === undefined ? undefined : Number(pid);
 }
 
+/** Node copies no Finder tags and access lists on a Mac; the system's own `cp` does. */
+const macCopy = (from: string, to: string) =>
+  ['/bin/cp', ['-p', from, to], { timeout: 5000 }] as const;
+
+/**
+ * Copy a file over another with what the system keeps beside its content: its rights, on a Mac also
+ * Finder tags, access lists and the day it was made. For a file that then takes its place.
+ */
+export async function copyWhole(
+  from: string,
+  to: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  if (platform !== 'darwin') return fs.promises.copyFile(from, to);
+  await promisify(execFile)(...macCopy(from, to));
+  // A file dated before it was made was made then: how a Mac takes the day.
+  const { birthtime } = await fs.promises.stat(from);
+  await fs.promises.utimes(to, new Date(), birthtime);
+}
+
+/** {@link copyWhole} on the calling thread. */
+function copyWholeSync(from: string, to: string): void {
+  if (process.platform !== 'darwin') return fs.copyFileSync(from, to);
+  const [cp, args, options] = macCopy(from, to);
+  execFileSync(cp, args, { ...options, stdio: 'ignore' });
+  fs.utimesSync(to, new Date(), fs.statSync(from).birthtime);
+}
+
+/** Make `tempPath`, to be written to, like the file whose place it takes, as far as that can be. */
+function makeLike(old: string, tempPath: string): void {
+  const { mode, gid } = fs.statSync(old);
+  // Made here first: nobody else may read in it what they may not read in the old one.
+  fs.closeSync(fs.openSync(tempPath, 'wx', mode));
+  try {
+    copyWholeSync(old, tempPath);
+  } catch {
+    fs.chmodSync(tempPath, mode);
+  }
+  const made = fs.statSync(tempPath);
+  if (made.gid === gid) return;
+  try {
+    fs.chownSync(tempPath, made.uid, gid);
+  } catch {
+    // A group the person is not in.
+  }
+}
+
 /**
  * Write `data` to a sibling temp file, fsync it, then rename it over `targetPath`. `beforeRename`
  * has the last look at what is there, and leaves it by throwing; it is given the temp file, which
- * keeps its number and time under the new name.
+ * keeps its number and time under the new name. `isLikeOld`: the new file has the rights of the one
+ * whose place it takes (a file of the person's own, not one PalimTeX keeps).
  */
 export function writeFileAtomicSync(
   targetPath: string,
   data: string | Uint8Array,
   beforeRename?: (tempPath: string) => void,
+  { isLikeOld = false }: { isLikeOld?: boolean } = {},
 ): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const tempPath = temporaryName(targetPath);
   try {
-    const fd = fs.openSync(tempPath, 'wx');
+    const isLike = isLikeOld && fs.existsSync(targetPath);
+    if (isLike) makeLike(targetPath, tempPath);
+    const fd = fs.openSync(tempPath, isLike ? 'w' : 'wx');
     try {
       if (typeof data === 'string') fs.writeSync(fd, data, undefined, 'utf8');
       else fs.writeSync(fd, data);
@@ -73,8 +126,19 @@ export function writeFileAtomicSync(
     beforeRename?.(tempPath);
     renameWithWindowsRetrySync(tempPath, targetPath);
   } catch (error) {
-    fs.rmSync(tempPath, { force: true });
+    removeCopy(tempPath);
     throw error;
+  }
+}
+
+/** Also one that has it from the old file that nobody may delete it. */
+function removeCopy(tempPath: string): void {
+  try {
+    fs.rmSync(tempPath, { force: true });
+  } catch (error) {
+    if (process.platform !== 'darwin') throw error;
+    execFileSync('/bin/chmod', ['-N', tempPath], { stdio: 'ignore' });
+    fs.rmSync(tempPath, { force: true });
   }
 }
 

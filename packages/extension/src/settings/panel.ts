@@ -20,6 +20,7 @@ import {
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
+  describeLowerRules,
   describeStopped,
   keepCheckpoint,
   listCheckpoints,
@@ -31,6 +32,7 @@ import {
   projectState,
   readEvents,
   readTidyReport,
+  lowerKeepRules,
   rulesInDoubt,
   scanRootCandidates,
   setProjectRoots,
@@ -63,6 +65,7 @@ import {
   rootsFromChoices,
 } from '../root-documents.js';
 import { agentDecisions, whyNotRead } from './agent-decisions.js';
+import { DictationSection, isDictationMessage } from './dictation.js';
 import { palimtexOutputChannel } from '../render-progress.js';
 import { asShown } from '../shown.js';
 import { timeHandler, timeStep } from '../slow-steps.js';
@@ -121,9 +124,9 @@ async function texMissingInApp(): Promise<SettingsState['tex']> {
  */
 const APP_SIDE_TABS = 'palimtex.app.sideTabs';
 const APP_SET_SIDE_TABS = 'palimtex.app.setSideTabs';
-const SIDE_TABS_SETTING = 'palimtex.app.sideTabs';
+export const SIDE_TABS_SETTING = 'palimtex.app.sideTabs';
 
-async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
+export async function sideTabsInApp(): Promise<SettingsState['sideTabs']> {
   try {
     const tabs = await vscode.commands.executeCommand<SettingsState['sideTabs']>(APP_SIDE_TABS);
     return Array.isArray(tabs) ? tabs : undefined;
@@ -215,6 +218,7 @@ function buildState(projectRoot: string): SettingsState {
   const cfg = vscode.workspace.getConfiguration('palimtex');
   const config = ensureProjectIdentity(projectRoot);
   const doubt = rulesInDoubt(projectRoot);
+  const rulesFound = doubt === 'lower' && describeLowerRules(lowerKeepRules(projectRoot));
   const tidied = readTidyReport(projectRoot);
   return {
     projectName: path.basename(projectRoot),
@@ -228,13 +232,14 @@ function buildState(projectRoot: string): SettingsState {
     })),
     renderDir: projectRenderDir(projectRoot),
     ...(tidied ? { tidiedAt: tidied.at } : {}),
-    ...(inApp() ? { notesFolder: config.notesDir ?? '' } : {}),
+    ...(inApp() ? { inApp: true, notesFolder: config.notesDir ?? '' } : {}),
     archive: {
       recentBuilds: retention.recentBuilds,
       dailyCanonicalDays: retention.dailyCanonicalDays,
       dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
       ...(doubt ? { rulesInDoubt: doubt } : {}),
+      ...(rulesFound ? { rulesFound } : {}),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({
@@ -383,6 +388,10 @@ export function openSettingsPanel(
   const references = new ReferencesSection(projectRoot, () => {
     if (!closed) void send({ type: 'settings.references', references: references.state() });
   });
+  const dictation = new DictationSection(() => {
+    const now = dictation.state();
+    if (!closed && now) void send({ type: 'settings.dictation', dictation: now });
+  });
   /** Asked for before the page had anything to show. */
   let goTo = section;
   goTos.set(projectRoot, (to) => void send({ type: 'settings.goTo', section: to }));
@@ -403,7 +412,10 @@ export function openSettingsPanel(
     recount = asked;
   };
 
-  const show = async (): Promise<void> => {
+  /** The page as it was last shown, but for the Dictation section, which is told apart. */
+  let page = '';
+  /** `ifNew`: the page is drawn anew only when something else than dictation is different. */
+  const show = async (ifNew = false): Promise<void> => {
     if (closed) return;
     let state: SettingsState;
     try {
@@ -425,19 +437,22 @@ export function openSettingsPanel(
       counting?.abort();
       counts = { counting: true };
     }
-    await send({
-      type: 'settings.state',
-      state: {
-        ...state,
-        archive: { ...archive, ...counts },
-        ...(tex ? { tex } : {}),
-        ...(sideTabs ? { sideTabs } : {}),
-        ...(saving ? { saving } : {}),
-        references: references.state(),
-        ...(error ? { error } : {}),
-        ...(notice ? { notice } : {}),
-      },
-    });
+    const now: SettingsState = {
+      ...state,
+      archive: { ...archive, ...counts },
+      ...(tex ? { tex } : {}),
+      ...(sideTabs ? { sideTabs } : {}),
+      ...(saving ? { saving } : {}),
+      references: references.state(),
+      ...(error ? { error } : {}),
+      ...(notice ? { notice } : {}),
+    };
+    const before = page;
+    page = JSON.stringify(now);
+    if (!ifNew || page !== before) {
+      const said = dictation.state();
+      await send({ type: 'settings.state', state: said ? { ...now, dictation: said } : now });
+    }
     await countIfDue();
   };
 
@@ -490,7 +505,10 @@ export function openSettingsPanel(
             void put({ ...stored, counting: true });
           },
         });
-        const keptFor = [plan.note, describeKept(plan)].filter(Boolean);
+        // The rules in doubt stand above the rules on the page.
+        const above = plan.notChecked?.find(({ said }) => said !== undefined)?.said ?? '';
+        const note = plan.note?.replace(above, '').trim();
+        const keptFor = [note, describeKept(plan)].filter(Boolean);
         await put({
           ...stored,
           removableBuilds: plan.eligibleBuilds.length,
@@ -560,12 +578,17 @@ export function openSettingsPanel(
             return;
           }
         }
-        updatePdfArchiveSettings(projectRoot, { [msg.key]: value });
+        const by = deps.resolveAuthor(projectRoot);
+        updatePdfArchiveSettings(projectRoot, { [msg.key]: value }, { by });
         await followExplicitArchiveSetting(msg.key, value);
         return;
       }
       case 'settings.checkpointSetting':
-        updateCheckpointSettings(projectRoot, { [msg.key]: Number(msg.value) });
+        updateCheckpointSettings(
+          projectRoot,
+          { [msg.key]: Number(msg.value) },
+          { by: deps.resolveAuthor(projectRoot) },
+        );
         return;
       case 'settings.renameCheckpoint':
         renameCheckpoint(projectRoot, deps.resolveAuthor(projectRoot), msg.checkpointId, msg.name);
@@ -723,6 +746,7 @@ export function openSettingsPanel(
 
   panel.webview.onDidReceiveMessage(async (msg: SettingsWebviewToHostMessage) => {
     if (isReferenceMessage(msg)) return references.handle(msg);
+    if (isDictationMessage(msg)) return dictation.handle(msg);
     // What an earlier action said goes with the next one.
     const said = error !== undefined || notice !== undefined;
     error = undefined;
@@ -755,7 +779,7 @@ export function openSettingsPanel(
     if (saving) await show();
   };
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration('palimtex')) void show();
+    if (event.affectsConfiguration('palimtex')) void show(true);
     // Also changed by a right click on the tabs.
     if (event.affectsConfiguration(SIDE_TABS_SETTING)) void showSideTabs();
     if (event.affectsConfiguration(SAVING_SETTING)) void showSaving();
@@ -774,6 +798,7 @@ export function openSettingsPanel(
   });
   void showSideTabs();
   void showSaving();
+  void dictation.start().then(() => dictation.state() && show());
   void texMissingInApp().then((missing) => {
     tex = missing;
     if (missing) void show();
@@ -781,6 +806,7 @@ export function openSettingsPanel(
   panel.onDidDispose(() => {
     closed = true;
     references.close();
+    dictation.close();
     counting?.abort();
     openPanels.delete(projectRoot);
     goTos.delete(projectRoot);

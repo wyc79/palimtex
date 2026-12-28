@@ -27,13 +27,18 @@ const HEADING = /^(\d|[ivx])*(abstract|summary|introduction)$/;
 const RUN_IN_HEADING = /^(abstract|key ?words?|index terms)\b/;
 /** Lines above a title, or right below it, that make the page a supplement's or about that paper. */
 const NOT_THE_PAPER = [
-  /^(\w+ )?(supplement(s|al|ary)?|appendi(x|ces))( [a-z]+){0,4}$/,
+  // Not "Supplement article": a paper printed in a journal's supplement.
+  /^(\w+ )?(supplement(s|al|ary)?(?! articles?$)|appendi(x|ces))( [a-z]+){0,4}$/,
   /^supporting (information|materials?|text|data)( [a-z]+){0,3}$/,
-  /^(\w+ )?(errat(um|a)|corrigend(um|a)|corrections?|retraction)( (notice|note))?$/,
-  /^(\w+ )?(rejoinder|reply|response|comments?|commentary|discussion)$/,
+  /^(\w+ )?(errat(um|a)|corrigend(um|a)|addend(um|a)|corrections?|retraction|expression of concern)( (notice|note))?( open access)?$/,
+  /^(\w+ )?(rejoinder|reply|response|comments?|commentary|discussion)( open access)?$/,
   /^book reviews?$|^reviewed by /,
-  /\b(reply|response|comments?|commentary|review|discussion|corrections?|corrigendum|erratum|note) (to|on|of|for)$/,
+  /\b(reply|response|comments?|commentary|review|discussion|corrections?|corrigendum|erratum|addendum|retraction|notice|note) (to|on|of|for)$/,
 ];
+
+/** A line of its own below the authors that makes the page a supplement's. */
+const IS_SUPPLEMENT =
+  /^((online|web|internet|electronic) )?((supplement(al|ary)|supporting) (information|materials?|text|data|notes?|methods|appendi(x|ces)|files?)|appendi(x|ces))( (for|to|of)\b.*)?$/;
 
 /** A file named by an id, as Mendeley does: nothing in it is a year or a name. */
 const IS_ID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\b|^[\da-f]{16,}\b/i;
@@ -46,6 +51,13 @@ export function numbersOf({ doi, arxiv }: BibEntry): string[] {
   const plain = plainDoi(doi);
   return [...(plain ? [`doi:${plain}`] : []), ...(arxiv ? [`arxiv:${arxiv}`] : [])];
 }
+
+/**
+ * The DOI only an entry's `url` has: it finds a PDF nothing else finds, and says nothing against
+ * one that is found otherwise.
+ */
+export const numbersOfAddress = ({ urlDoi }: BibEntry): string[] =>
+  urlDoi ? [`doi:${urlDoi}`] : [];
 
 /** The number of an entry a PDF contradicts: it gives another of that kind, and none that agrees. */
 export const contradicted = (own: readonly string[], numbers: readonly string[]) =>
@@ -86,6 +98,42 @@ function topOf(start: readonly string[], title: string): readonly string[] {
   return start.slice(0, at < 0 ? TOP_LINES : at);
 }
 
+/** What on a page says that it is not the paper whose title is on these lines; undefined: nothing. */
+function sayingOther(
+  lines: readonly string[],
+  [first, last]: [first: number, last: number],
+  title: string,
+): string | undefined {
+  const around = [...lines.slice(0, first), ...lines.slice(last + 1, last + 2)];
+  const said = around.find((line) => NOT_THE_PAPER.some((kind) => kind.test(line)));
+  // Where an abstract follows, it is the paper, which only links to its supplement there.
+  if (said || lines.slice(last + 1).some(isAbstract)) return said;
+  return topOf(lines, title)
+    .slice(last + 1)
+    .find((line) => IS_SUPPLEMENT.test(line));
+}
+
+const isAbstract = (words: string) =>
+  /^(abstract|summary)$/.test(inOnePiece(words)) || /^abstract\b/.test(words);
+
+/**
+ * Whether a page that names an entry's number is that paper's: its title is there on lines of its
+ * own, wherever a publisher's own column lets it stand, and nothing says that the page is an
+ * erratum's, a reply's or a supplement's, which print the number and the title too.
+ */
+export function isUnderItsTitle(entry: BibEntry, start: readonly string[]): boolean {
+  const before = beforeReferences(start);
+  const at = linesOf(before, titleOf(entry));
+  return at !== undefined && sayingOther(before, at, titleOf(entry)) === undefined;
+}
+
+/** Whether something on a page with an entry's title says that it is about that paper only. */
+export function isAboutIt(entry: BibEntry, start: readonly string[]): boolean {
+  const before = beforeReferences(start);
+  const at = linesOf(before, titleOf(entry));
+  return at !== undefined && sayingOther(before, at, titleOf(entry)) !== undefined;
+}
+
 /** Why the title is not the PDF's own; undefined when it is. */
 function titleProblem(entry: BibEntry, start: readonly string[]): string | undefined {
   const title = titleOf(entry);
@@ -93,9 +141,7 @@ function titleProblem(entry: BibEntry, start: readonly string[]): string | undef
   const before = beforeReferences(start);
   const at = linesOf(topOf(before, title), title);
   if (at) {
-    const other = [...before.slice(0, at[0]), ...before.slice(at[1] + 1, at[1] + 2)].find((line) =>
-      NOT_THE_PAPER.some((kind) => kind.test(line)),
-    );
+    const other = sayingOther(before, at, title);
     return other && `the first page also says “${other}”, so it may not be the paper itself`;
   }
   if (isInLines(start, title)) return 'the title is on the first page, but not at its top';
@@ -146,7 +192,7 @@ export function signsOf(
           (year
             ? `the year ${year} is not on the first page${inName[0] ? `, and the file name says ${inName[0]}` : ''}`
             : 'the .bib file gives no year'),
-        numberInWords(numbersOf(entry), facts),
+        numberInWords(entry, facts),
       ]
     : ['the first page cannot be read'];
   const said = [
@@ -158,13 +204,15 @@ export function signsOf(
 }
 
 /** Why an entry's own number does not settle it. */
-function numberInWords(numbers: readonly string[], { own, named }: PdfFacts): string | false {
-  const [number] = numbers;
-  if (!number || own.some((one) => numbers.includes(one))) return false;
+function numberInWords(entry: BibEntry, { own, named }: PdfFacts): string | false {
+  const numbers = numbersOf(entry);
+  const all = [...numbers, ...numbersOfAddress(entry)];
+  if (own.some((one) => all.includes(one))) return false;
   const other = contradicted(own, numbers);
   if (other) return `the PDF gives another ${NUMBERS[kindOf(other)]} as its own`;
-  const there = named.flat().find((one) => numbers.includes(one));
-  const shown = there ?? number;
+  const there = named.flat().find((one) => all.includes(one));
+  const shown = there ?? numbers[0];
+  if (!shown) return false;
   const what = `the ${NUMBERS[kindOf(shown)]} ${shown.slice(shown.indexOf(':') + 1)}`;
   return there
     ? `${what} is on the first page, maybe as that of another paper`

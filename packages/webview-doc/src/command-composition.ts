@@ -272,11 +272,40 @@ export interface CommandCompositionPluginOptions {
   getMode: () => EditorMode;
   isImeComposing: () => boolean;
   isActive: () => boolean;
+  /** Whether there is a command to pick for what is typed. */
+  isKnown: () => boolean;
   onTrigger: (ctx: { view: EditorView; from: number; to: number }) => void;
-  onKeyCommand: (
-    key: 'type' | 'backspace' | 'up' | 'down' | 'confirm' | 'escape',
-    char?: string,
-  ) => void;
+  onKeyCommand: (key: CommandKey, char?: string) => void;
+  /**
+   * The command ends as it is, and what was typed of it is put in the text (KF D167). `isTypedOn`:
+   * more was typed, which takes the place of words selected; another key leaves those alone.
+   */
+  onEnd: (isTypedOn: boolean) => void;
+}
+
+export type CommandKey = 'type' | 'backspace' | 'up' | 'down' | 'confirm' | 'escape';
+
+/** What a command's name can be, after its backslash: letters and a star, or one more backslash. */
+const NAME = /^(?:[A-Za-z]+\*?|\\)$/;
+/** What some keys do in the menu, while it has something to pick. */
+const PICKS: Partial<Record<string, CommandKey>> = {
+  ArrowDown: 'down',
+  ArrowUp: 'up',
+  Enter: 'confirm',
+  Tab: 'confirm',
+};
+/** Keys that do nothing by themselves, or begin a letter. */
+const SILENT_KEYS = new Set([
+  ...['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'Fn'],
+  ...['Dead', 'Process', 'Unidentified'],
+]);
+
+/** Type a character where the cursor is, as the browser does: whatever takes typed text has it first. */
+function typeAgain(view: EditorView, text: string): void {
+  const { from, to } = view.state.selection;
+  const put = () => view.state.tr.insertText(text).scrollIntoView();
+  if (!view.someProp('handleTextInput', (take) => take(view, from, to, text, put)))
+    view.dispatch(put());
 }
 
 /**
@@ -317,13 +346,15 @@ export function createCommandCompositionPlugin(
           return false;
         }
         if (opts.isActive()) {
-          if (text.length === 1 && /[A-Za-z0-9\\*_-]/.test(text)) {
+          const { query } = commandCompositionPluginKey.getState(view.state)!;
+          if (text.length === 1 && NAME.test(query + text)) {
             opts.onKeyCommand('type', text);
             return true;
           }
-          // `\%`, as LaTeX has the sign: it is written so when typed alone, and is no command.
-          if (text === '%') opts.onKeyCommand('escape');
-          return false;
+          // No part of its name: the person goes on with the sentence.
+          opts.onEnd(true);
+          typeAgain(view, text);
+          return true;
         }
         // Only trigger on single native LaTeX backslash `\`, never forward slash `/`.
         if (text === '\\') {
@@ -336,19 +367,10 @@ export function createCommandCompositionPlugin(
         if (!opts.isActive() || opts.isImeComposing()) {
           return false;
         }
-        if (event.key === 'ArrowDown') {
+        const picks = PICKS[event.key];
+        if (picks && opts.isKnown()) {
           event.preventDefault();
-          opts.onKeyCommand('down');
-          return true;
-        }
-        if (event.key === 'ArrowUp') {
-          event.preventDefault();
-          opts.onKeyCommand('up');
-          return true;
-        }
-        if (event.key === 'Enter' || event.key === 'Tab') {
-          event.preventDefault();
-          opts.onKeyCommand('confirm');
+          opts.onKeyCommand(picks);
           return true;
         }
         if (event.key === 'Escape') {
@@ -361,6 +383,15 @@ export function createCommandCompositionPlugin(
           opts.onKeyCommand('backspace');
           return true;
         }
+        // With both, a letter of some keyboards (AltGr).
+        const isShortcut = event.metaKey || (event.ctrlKey && !event.altKey);
+        const isLetter = event.key.length === 1 && !isShortcut;
+        // Any other key does what it does, in the text with the command in it.
+        if (!isLetter && !SILENT_KEYS.has(event.key)) opts.onEnd(event.key === 'Enter');
+        return false;
+      },
+      handlePaste() {
+        if (opts.isActive()) opts.onEnd(true);
         return false;
       },
       decorations(state: EditorState) {

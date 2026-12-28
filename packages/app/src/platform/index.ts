@@ -14,8 +14,24 @@ import { win32Platform } from './win32.js';
 
 export type RunningCommand = ChildProcessByStdio<null, Readable, Readable>;
 
+/** The system's word on the microphone (Electron's `systemPreferences`). */
+export interface MicrophoneQuestion {
+  getMediaAccessStatus(what: 'microphone'): string;
+  /** Asks the person, once; later it answers what they said. */
+  askForMediaAccess(what: 'microphone'): Promise<boolean>;
+}
+
 export interface PlatformServices {
   readonly id: NodeJS.Platform;
+  readonly microphone: {
+    /** Whether the app may use it; the first time, the system may ask the person. */
+    mayUse(system: MicrophoneQuestion): Promise<boolean>;
+    /** Where the person allows it, in words, and the page of the system's settings if it has one. */
+    readonly allowIn: string;
+    readonly settingsUrl?: string;
+  };
+  /** An English word list the system comes with, one word a line. */
+  readonly wordList?: string;
   /**
    * The environment a terminal would have. Apps opened from the Finder or Dock get a minimal
    * PATH on macOS, so `latexmk`, `git` and the agent command would not be found otherwise.
@@ -51,6 +67,8 @@ export interface PlatformServices {
   /** The apps here that open a file, the system's own choice first; none where it cannot say. */
   appsFor(file: string): Promise<InstalledApp[]>;
   openIn(file: string, app: string): Promise<void>;
+  /** The pages of the system's own settings that PalimTeX sends a person to, by address. */
+  readonly settingsPages: readonly string[];
   /** What to do when the system asks about the sign-ins it keeps for the app, where it asks. */
   readonly signInStoreHint?: string;
   /** The system's own "Open with" question, where it has one. */
@@ -63,6 +81,14 @@ export function platformFor(id: NodeJS.Platform): PlatformServices {
 
 export function currentPlatform(): PlatformServices {
   return platformFor(process.platform);
+}
+
+/**
+ * Whether an address a view asks to open is handed to the system: the web, mail, and the pages of
+ * its settings PalimTeX knows. Any other could start any program.
+ */
+export function isForSystem(url: string, { settingsPages }: PlatformServices): boolean {
+  return /^(https?|mailto):/i.test(url) || settingsPages.includes(url);
 }
 
 /** The app's own data folder, apart from core's records in `<appData>/PalimTeX` (rule 6). */

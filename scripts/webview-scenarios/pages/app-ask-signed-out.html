@@ -1,0 +1,68 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app/xterm.css" />
+    <link rel="stylesheet" href="/app/workbench.css" />
+  </head>
+  <body>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="app-window.js"></script>
+    <script type="module" src="app-paper.js"></script>
+    <script type="module" src="app-find-kit.js"></script>
+    <script type="module">
+      // Ask in the desktop app's real window with nobody signed in (KF-D184): what was typed beside
+      // the words is seen, and is in the message box, all of it in sight, once an agent is set up.
+      const invented = await stationPaper();
+      const { model, models, ...agent } = invented.agent;
+      const missing = {
+        why: 'signedOut',
+        text: 'No agent is set up yet.',
+        how: 'Sign in to one in the Agent tab.',
+      };
+      const signedOut = { ...agent, items: [], models: [], missing };
+      await appWindow({ ...invented, agent: signedOut });
+      await settled();
+      const passage = {
+        words: 'the quick layout shortened the slowest station',
+        quote: 'the quick layout shortened the slowest station',
+        file: 'sections/timing.tex',
+        line: 3,
+        section: 'Timing',
+      };
+      const question = 'By how much?\nAnd for which shift?\nWas the lift counted?';
+      const kept = () =>
+        window.__asked
+          .filter(([what, given]) => what === 'agent.call' && given.call === 'keepUnsent')
+          .at(-1)?.[1].args[0];
+
+      scenario(
+        'KF-D184 v6: in the app’s window the question is seen with nobody signed in, and in the message box in full once somebody is',
+        async () => {
+          await window.__palimtexWorkbench.run('palimtex.app.attachPassage', passage, question);
+          await until(
+            () => document.querySelector('.agent-kept-words')?.checkVisibility(),
+            'what was typed is not in sight',
+          );
+          const words = document.querySelector('.agent-kept-words');
+          check(words.innerText === question, words.innerText);
+          check(words.scrollHeight <= words.clientHeight, 'a part of it is cut off');
+          const input = document.querySelector('.agent-input');
+          check(!input.checkVisibility(), 'a box to write in, though nothing can be sent');
+          check(kept()?.text === question, `kept: ${JSON.stringify(kept())}`);
+
+          hostTells('agent.state', { ...agent, items: [], models, model });
+          await until(() => input.checkVisibility(), 'no message box');
+          check(input.value === question, input.value);
+          check(
+            input.scrollHeight <= input.clientHeight + 1 && input.clientHeight > 40,
+            `the box shows ${input.clientHeight} of ${input.scrollHeight} px`,
+          );
+          check(!document.querySelector('.agent-kept-words')?.checkVisibility(), 'said twice');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

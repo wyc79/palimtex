@@ -42,6 +42,8 @@ export const dialogs: MessageParams[] = [];
 /** What the person presses in the next ones (undefined cancels); the first button otherwise. */
 export const dialogAnswers: (() => number | undefined)[] = [];
 export const messages: MessageParams[] = [];
+/** The buttons pressed on the next ones, in order; none is pressed otherwise. */
+export const messageAnswers: number[] = [];
 /** The system's file dialogs: what each was opened with, and the file the person picks. */
 export const fileDialogs: { method: string; params: Record<string, unknown> }[] = [];
 export const picked: { file?: string } = {};
@@ -81,7 +83,7 @@ main.handle(MainMethods.openDialog, (params: Record<string, unknown>) => {
 });
 workbench.handle(WorkbenchMethods.showMessage, (p: MessageParams) => {
   messages.push(p);
-  return undefined;
+  return messageAnswers.shift();
 });
 workbench.handle(WorkbenchMethods.openText, (p: OpenTextParams) => {
   openedText.push(p);

@@ -154,6 +154,12 @@ p {
   padding: 0 8px;
 }
 
+/* Dictate, as long as it listens. */
+.button[data-dictation='listening'] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
 .icon-button {
   flex: none;
   display: inline-grid;
@@ -1621,6 +1627,19 @@ select {
   font-size: 12px;
   line-height: 16px;
   overflow-wrap: anywhere;
+}
+
+/* A message written while nobody could take it. */
+.agent-kept {
+  margin: 0 4px 8px;
+}
+
+.agent-kept-words {
+  overflow-y: auto;
+  max-height: 160px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .agent-attached {

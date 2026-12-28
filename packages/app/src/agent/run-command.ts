@@ -451,7 +451,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     const onlyMarks: string[] = [];
     const made = changed.flatMap(({ file, before, now }) => {
       if (now === undefined || isSamePicture(before, now)) return [];
-      const id = waitingAlready(file, now, commentIds);
+      const id = waitingAlready(file, before, now, commentIds);
       if (id) {
         waiting.push({ file, id, insteadOf: [], whole: !isFigure(file) });
         return [];
@@ -526,20 +526,22 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     // Looked at before it is staged: a file refused leaves nothing behind, nor holds back others.
     assertWholeFileFits(root, { file, before: old, after: bytes });
     if (isText) fs.writeFileSync(now, encodePaperText(is.text, was.marked));
-    return { assetOps: [stageAsset(root, now, file, 'replace_asset')] };
+    return { assetOps: [stageAsset(root, now, file, 'replace_asset', sha256(old))] };
   }
 
   /**
    * An agent's suggestion of this very picture, for the same comments: it stays (KF D103), also
-   * where the agent on another computer made it.
+   * where the agent on another computer made it; not one made in the place of an older picture,
+   * which can only be accepted with a question (KF D158).
    */
   function waitingAlready(
     file: string,
+    before: string,
     now: string,
     commentIds: readonly string[],
   ): string | undefined {
     const state = readCurrentState(root);
-    const digest = sha256(fs.readFileSync(now));
+    const [replaced, digest] = [before, now].map((each) => sha256(fs.readFileSync(each)));
     return [...state.revisions.values()].find(
       (revision) =>
         revision.status === 'pending' &&
@@ -548,6 +550,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
         revision.sourceOps.length === 0 &&
         revision.assetOps.length === 1 &&
         toPosix(revision.assetOps[0]!.targetRelPath) === file &&
+        (revision.assetOps[0]!.replacesSha256 ?? replaced) === replaced &&
         revision.assetOps[0]!.sha256 === digest,
     )?.revisionId;
   }

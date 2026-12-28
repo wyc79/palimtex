@@ -15,6 +15,7 @@ import type {
   SessionRecord,
   UnplacedEntry,
 } from '../revisions/types.js';
+import { type CheckedQuote, checkedQuoteIn } from '../revisions/checked-quote.js';
 import { type CommentPicture, picturesIn } from '../revisions/picture-rules.js';
 import {
   isActiveRevision,
@@ -31,7 +32,19 @@ import { isProcessAlive } from '../util/program.js';
 import { computerName } from '../util/this-computer.js';
 // Called only at run time, so this import cycle with the project's settings is safe.
 import { statedDecisionRule } from '../project/index.js';
+import {
+  type DamagedLine,
+  damagedLine,
+  entriesOnLine,
+  hasLostLines,
+  isLost,
+  lostLines,
+  noteDamagedLines,
+  withLost,
+  withStandIns,
+} from './damaged-lines.js';
 import { AGENT_DECISIONS_SET, foundChoice, rememberChoice } from './decision-choices.js';
+import { KEEP_RULES_SET, rememberKeepRules } from './keep-rules.js';
 import { LEFT_ALONE_MS, mendHistoryFile } from './history-files.js';
 import {
   type IdKind,
@@ -42,6 +55,7 @@ import {
   parseNumericSuffix,
 } from './ids.js';
 import { noteHistory, rememberForCleanup } from './memory.js';
+import { movedComments, movedRevisions } from './moved.js';
 import {
   type HistoryComputer,
   computersOf,
@@ -77,7 +91,9 @@ export type EventType =
   | 'comment.edited'
   | 'comment.reply_edited'
   | 'comment.todo_set'
+  | 'comment.quote_checked'
   | 'comment.reanchored'
+  | 'comment.moved'
   | 'comment.pdf_document_inferred'
   | 'comment.deleted'
   | 'batch.created'
@@ -90,6 +106,7 @@ export type EventType =
   | 'revision.reactivated'
   | 'revision.closed'
   | 'revision.rebased'
+  | 'revision.moved'
   | 'session.started'
   | 'session.captured'
   | 'session.discarded'
@@ -112,7 +129,8 @@ export type EventType =
   | 'agent.check_answered'
   | 'writer.started'
   | 'writer.named'
-  | typeof AGENT_DECISIONS_SET;
+  | typeof AGENT_DECISIONS_SET
+  | typeof KEEP_RULES_SET;
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -167,7 +185,10 @@ export interface PalimtexEvent {
   seq: number;
   eventId: string;
   streamId?: string;
-  /** One more than the highest step its writer had read; not in entries of versions before 0.2. */
+  /**
+   * One more than the highest step its writer had read, or more (`EventDraft.steps`); not in
+   * entries of versions before 0.2.
+   */
   step?: number;
   /** What its writer had read of the other files since its entry before (`seen.ts`), by name. */
   seen?: Record<string, string>;
@@ -193,6 +214,8 @@ export interface EventDraft {
   /** An entry merged from an inner folder: who made it there, and which it was. */
   actor?: EventActor;
   origin?: EventOrigin;
+  /** How many steps it takes, where it is written in place of several entries (`moved.ts`). */
+  steps?: number;
 }
 
 export class LockError extends Error {
@@ -298,6 +321,11 @@ export interface ProjectedState {
   agentRequests: Map<string, AgentRequestRecord>;
   /** Inner PalimTeX folders merged into this project, oldest first. */
   mergedFolders: MergedFolderRecord[];
+  /**
+   * Suggestions and comments that were moved by a short entry since their last whole one
+   * (`moved.ts`): where they are now, a version before that kind of entry can only look for.
+   */
+  onlyMoved?: Set<string>;
   /** The computers that write in this paper, and what their people are called. */
   computers: HistoryComputer[];
   /** Numbers that versions before 0.2 gave to several things (`EventLogRead.twice`). */
@@ -371,43 +399,37 @@ export const parseJsonlEventsFile = (filePath: string): ParsedEvents =>
 export interface ParsedEvents {
   events: PalimtexEvent[];
   truncatedTail: boolean;
+  /** Lines with their end that are no entry, or not only entries (`damaged-lines.ts`). */
+  damaged: DamagedLine[];
 }
 
 /** The entries in the text of a history file, or in the end of one, after `linesBefore`. */
 export function parseJsonlEvents(raw: string, linesBefore = 0): ParsedEvents {
   const endsWithNewline = raw.endsWith('\n');
-  const lines = raw.split('\n');
+  // Some editors put a byte-order mark before the first line.
+  const lines = (linesBefore === 0 ? raw.replace(/^\ufeff/, '') : raw).split('\n');
   if (endsWithNewline) {
     lines.pop();
   }
 
   const events: PalimtexEvent[] = [];
+  const damaged: DamagedLine[] = [];
   // The file is made with its first entry, and every entry is written with its line end. So one
   // that is empty, or does not end with a line end, is cut short, whatever its last line holds.
   const truncatedTail = !endsWithNewline;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim() === '') {
-      continue;
-    }
-    const isLastLine = i === lines.length - 1;
-    try {
-      const parsed = JSON.parse(line) as PalimtexEvent;
-      if (typeof parsed !== 'object' || parsed === null || typeof parsed.seq !== 'number') {
-        throw new Error('Malformed event object');
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === '') continue;
+    const isCut = truncatedTail && index === lines.length - 1;
+    for (const entry of entriesOnLine(line)) {
+      if (typeof entry !== 'string') events.push(entry);
+      else if (!isCut) {
+        damaged.push(damagedLine(line, entry, linesBefore + index + 1, events.length));
       }
-      events.push(parsed);
-    } catch (err) {
-      if (isLastLine && truncatedTail) break;
-      throw new EventLogError(
-        'CORRUPT_EVENT_LOG',
-        `Failed to parse event log line ${linesBefore + i + 1}: ${(err as Error).message}`,
-      );
     }
   }
 
-  return { events, truncatedTail };
+  return { events, truncatedTail, damaged };
 }
 
 /**
@@ -433,7 +455,19 @@ export interface HistoryFile {
   entries: PalimtexEvent[];
   /** Its last line is not whole. */
   isCut?: true;
+  /** Its lines that cannot be read, when there are any: what they held is missing. */
+  damaged?: DamagedLine[];
 }
+
+/** A file as it was parsed. */
+export const historyFile = (
+  name: string,
+  { events: entries, truncatedTail, damaged }: ParsedEvents,
+): HistoryFile => ({
+  ...{ name, entries },
+  ...(truncatedTail ? { isCut: true } : {}),
+  ...(damaged.length > 0 ? { damaged } : {}),
+});
 
 export interface EventLogRead {
   /**
@@ -470,7 +504,8 @@ export const isSharedCopy = ({ name }: HistoryFile): boolean =>
 /**
  * Read `palimtex/history/events.jsonl` plus all per-user stream files in
  * `palimtex/history/users/*.jsonl`, and cloud-sync conflict copies of either. Fails when one that
- * is there cannot be read: what it holds is never left out as if nothing had happened. (A conflict
+ * is there cannot be read: what it holds is never left out as if nothing had happened. A line that
+ * is no entry is told of its file (`damaged`), and the entries around it are read. (A conflict
  * copy of `events.jsonl` that cannot be read is left out, as versions before 0.2 left out all of
  * them; `checkHistory` tells of it.)
  *
@@ -482,9 +517,7 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
   const read = (name: string) => {
     const file = path.join(historyDir(root), ...name.split('/'));
     const found = ifThere(file, () => parseJsonlEventsFile(file), undefined);
-    if (!found) return;
-    const { events: entries, truncatedTail: isCut } = found;
-    files.push({ name, entries, ...(isCut ? { isCut } : {}) });
+    if (found) files.push(historyFile(name, found));
   };
   const namesIn = (dir: string) =>
     ifThere(dir, () => fs.readdirSync(dir), [])
@@ -505,14 +538,19 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
 
 /**
  * What `readEvents` gives, of files that were read already (`reader.ts`), in its order; with `root`,
- * as on this computer, which knows of the last choice on agents' decisions from then on.
+ * as on this computer, which knows of the last choice on agents' decisions, and of the rules for
+ * what to keep, from then on.
  * `isLook`: nothing is written into the paper's folder for that.
  */
 export function logOf(files: HistoryFile[], root?: string, { isLook = false } = {}): EventLogRead {
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
   const log = { ...asRead(files, root), truncatedTail, files };
-  if (root !== undefined) rememberChoice(root, log, { isLook });
+  if (root !== undefined) {
+    rememberChoice(root, log, { isLook });
+    rememberKeepRules(root, log);
+    if (hasLostLines(files)) noteDamagedLines(path.resolve(root), files);
+  }
   return log;
 }
 
@@ -526,18 +564,29 @@ function asRead(
     const key = hash || eventId;
     return !known.has(key) && known.add(key);
   };
+  const lost = lostLines(files);
+  const isWhole = !lost.some(({ damaged }) => damaged);
+  const all = new Set(
+    isWhole ? [] : files.flatMap(({ entries }) => entries.map(({ hash }) => hash)),
+  );
+  const linesOf = (file: HistoryFile) =>
+    isWhole ? file.entries : withLost(file, (hash) => all.has(hash));
   // A copy after the file it is of: only what that one does not have is the copy's own.
   const inTurn = [
-    ...files.filter((file) => !isConflictCopy(file)),
-    ...files.filter((file) => isConflictCopy(file)),
-  ].map(({ name, entries }) => ({ name, entries: entries.filter(isNew) }));
+    ...lost.filter((file) => !isConflictCopy(file)),
+    ...lost.filter((file) => isConflictCopy(file)),
+  ].map((file) => ({ name: file.name, entries: linesOf(file).filter(isNew) }));
   const { lines, twice } = tellApart(
     inTurn.map(({ entries }) => entries),
     files,
   );
   const { read, here } = readAsNamedNow(files, root);
-  const told = inTurn.map(({ name }, index) => ({ name, entries: lines[index]!.map(read) }));
-  return { events: inOrder(told, twice.size > 0), twice, here };
+  const told = inTurn.map(({ name }, index) => ({
+    name,
+    entries: (isWhole ? lines[index]! : lines[index]!.filter((entry) => !isLost(entry))).map(read),
+  }));
+  const events = inOrder(told, twice.size > 0);
+  return { events: isWhole ? events : withStandIns(events, lost), twice, here };
 }
 
 /** Every entry once, as it was written. */
@@ -553,12 +602,17 @@ export function asWritten({ files }: Pick<EventLogRead, 'files'>): PalimtexEvent
  * Verify that each entry is as it was written and follows one that is there, with the number after
  * its. More than one may follow the same one: the lines of two git branches, or entries of versions
  * before 0.2 while a clock was behind. It takes the log, as its `events` are not all as they were
- * written.
+ * written. `isAtDamagedLines`: nothing is wrong but that lines cannot be read, which stood right
+ * before the entries that follow none.
  */
 export function verifyChain(
   log: Pick<EventLogRead, 'files'>,
-): { ok: true } | { ok: false; badSeq: number } {
+): { ok: true } | { ok: false; badSeq: number; isAtDamagedLines?: true } {
   const entries = asWritten(log);
+  const afterDamaged = new Set(
+    log.files.flatMap(({ entries: its, damaged = [] }) => damaged.map(({ after }) => its[after])),
+  );
+  let atDamagedLines: { ok: false; badSeq: number; isAtDamagedLines: true } | undefined;
   const byHash = new Map(entries.map((entry) => [entry.hash, entry]));
   for (const entry of entries) {
     const { hash, ...withoutHash } = entry;
@@ -571,9 +625,13 @@ export function verifyChain(
     const earlier = entries
       .filter(({ streamId, seq }) => streamId === entry.streamId && seq < entry.seq)
       .map(({ seq }) => seq);
-    return { ok: false, badSeq: follows ? entry.seq : Math.max(0, ...earlier) + 1 };
+    const badSeq = follows ? entry.seq : Math.max(0, ...earlier) + 1;
+    const isAfterDamaged =
+      !before && afterDamaged.has(entry) && computeEventHash(withoutHash) === hash;
+    if (!isAfterDamaged) return { ok: false, badSeq };
+    atDamagedLines ??= { ok: false, badSeq, isAtDamagedLines: true };
   }
-  return { ok: true };
+  return atDamagedLines ?? { ok: true };
 }
 
 /** The strings of a payload's list; none for anything else. */
@@ -696,7 +754,12 @@ function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment,
   }
 }
 
-type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
+type Reducer = (
+  state: ProjectedState,
+  event: PalimtexEvent,
+  /** The entries before it. */
+  before: () => readonly PalimtexEvent[],
+) => void;
 
 /**
  * Whether somebody accepted, rejected or closed it, maybe on another copy: then its author's
@@ -1077,6 +1140,11 @@ const REDUCERS: Record<string, Reducer> = {
     }
     comment.updatedAt = event.at;
   },
+  // The words a comment of an earlier version quotes were looked for again, and found.
+  'comment.quote_checked': (state, event) => {
+    const comment = state.comments.get(String(event.payload.commentId));
+    if (comment) comment.checkedQuote = event.payload.checkedQuote as CheckedQuote;
+  },
   'comment.reanchored': (state, event) => {
     const commentId = event.payload.commentId;
     const rawAnchor = event.payload.anchor as Anchor | undefined;
@@ -1093,6 +1161,19 @@ const REDUCERS: Record<string, Reducer> = {
     // Moved with its text (KF D120), not by anyone: it was not touched.
     if (event.payload.carried !== true) comment.updatedAt = event.at;
     state.anchors.set(comment.anchor.anchorId, comment.anchor);
+    state.onlyMoved?.delete(commentId);
+  },
+  // The same for comments whose words are as they were, all in one entry (`moved.ts`).
+  'comment.moved': (state, event, before) => {
+    for (const { id, placeOf } of movedComments(event, before)) {
+      const comment = state.comments.get(id);
+      if (!comment) continue;
+      const current = placeOf(comment);
+      if (!current) continue;
+      comment.anchor = { ...comment.anchor, current };
+      state.anchors.set(comment.anchor.anchorId, comment.anchor);
+      (state.onlyMoved ??= new Set()).add(id);
+    }
   },
   // Which document's PDF an older PDF comment is on, found later (its history stays as made).
   'comment.pdf_document_inferred': (state, event) => {
@@ -1226,8 +1307,8 @@ const REDUCERS: Record<string, Reducer> = {
       }
     }
   },
-  // These four (`…rebased` too) come from looking at the files, on any computer, perhaps before a
-  // co-author's decision had arrived there: they never change a suggestion that is decided.
+  // These (`…rebased` and `…moved` too) come from looking at the files, on any computer, perhaps
+  // before a co-author's decision had arrived there: they never change a suggestion that is decided.
   'revision.conflicted': (state, event) => {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
@@ -1270,7 +1351,10 @@ const REDUCERS: Record<string, Reducer> = {
     // Written where nobody had heard of the accept yet: what that made conflict stays so.
     if (rev.status === 'conflicting' && !rev.conflictsWithFile) return;
     rev.status = 'pending';
-    if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
+    if (Array.isArray(sourceOps)) {
+      rev.sourceOps = sourceOps as Revision['sourceOps'];
+      state.onlyMoved?.delete(revisionId);
+    }
     delete rev.appliedReason;
     delete rev.conflictReason;
     delete rev.conflictsWithFile;
@@ -1306,7 +1390,22 @@ const REDUCERS: Record<string, Reducer> = {
     const rev = state.revisions.get(revisionId);
     if (!rev || isSettledRevision(rev)) return;
     rev.sourceOps = sourceOps as Revision['sourceOps'];
-    rev.updatedAt = event.at;
+    state.onlyMoved?.delete(revisionId);
+    // Where it was already (`moved.ts`): nothing about it changed.
+    if (event.payload.again !== true) rev.updatedAt = event.at;
+  },
+  // The same for those whose words and the text around them are as they were, all in one entry
+  // (`moved.ts`).
+  'revision.moved': (state, event, before) => {
+    for (const { id, opsOf } of movedRevisions(event, before)) {
+      const rev = state.revisions.get(id);
+      if (!rev || isSettledRevision(rev)) continue;
+      const sourceOps = opsOf(rev);
+      if (!sourceOps) continue;
+      rev.sourceOps = sourceOps;
+      rev.updatedAt = event.at;
+      (state.onlyMoved ??= new Set()).add(id);
+    }
   },
   'session.started': (state, event) => {
     const raw = event.payload.session as SessionRecord | undefined;
@@ -1416,7 +1515,7 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
   const takenBack = new Set<string>();
   const decided = new Set<string>();
   const decisions = new Set(['revision.accepted', 'revision.rejected', 'revision.closed']);
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     const unplaced = unplacedEntry(event);
     if (unplaced) {
       leaveUnplaced(state, event, unplaced);
@@ -1424,7 +1523,7 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
     }
     const reducer = REDUCERS[event.type];
     if (reducer) {
-      reducer(state, event);
+      reducer(state, event, () => events.slice(0, index));
     }
     if (decisions.has(event.type)) {
       const { revisionId, takenBack: isTakenBack } = event.payload;
@@ -1437,6 +1536,13 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
       state,
       [...takenBack].filter((id) => !decided.has(id)),
     );
+  // By each comment's words as they are in the end, in whatever order they were changed.
+  for (const comment of state.comments.values()) {
+    if (!('checkedQuote' in comment)) continue;
+    const quote = checkedQuoteIn(comment.checkedQuote, comment.body);
+    if (quote) comment.checkedQuote = quote;
+    else delete comment.checkedQuote;
+  }
   state.computers = computersOf(events);
   return state;
 }
@@ -1469,8 +1575,8 @@ export function stateAfter(
 }
 
 const OF_THE_FILE: ReadonlySet<string> = new Set(['writer.started', 'writer.named']);
-/** Read by themselves, not into the state (`decision-choices.ts`). */
-const OF_THE_SETTINGS: ReadonlySet<string> = new Set([AGENT_DECISIONS_SET]);
+/** Read by themselves, not into the state (`decision-choices.ts`, `keep-rules.ts`). */
+const OF_THE_SETTINGS: ReadonlySet<string> = new Set([AGENT_DECISIONS_SET, KEEP_RULES_SET]);
 
 /** Whether this version knows an entry's type; a newer one may write others. */
 export function knowsEventType(type: string): boolean {
@@ -1550,7 +1656,8 @@ const startOfFile = ({ earlier }: HistoryWriter, at: string): Unwritten => {
 type Unwritten = Omit<
   PalimtexEvent,
   'schemaVersion' | 'seq' | 'eventId' | 'streamId' | 'prevHash' | 'hash'
->;
+> &
+  Pick<EventDraft, 'steps'>;
 
 /** The entries as they follow `last` in the file of `streamId`. */
 function inFile(
@@ -1589,8 +1696,8 @@ function readSince(
   const said: Record<string, string> = {};
   for (const { seen } of before) Object.assign(said, seen);
   const seen: Record<string, string> = {};
-  for (const { name, entries } of files) {
-    const mark = name === own ? undefined : markOf(entries);
+  for (const { name, entries, damaged } of files) {
+    const mark = name === own ? undefined : markOf(entries, damaged);
     if (mark && mark !== said[name]) seen[name] = mark;
   }
   return seen;
@@ -1635,12 +1742,13 @@ export function transact(
         actor: draft.actor ?? actor,
         payload: draft.payload,
         ...(draft.origin ? { origin: draft.origin } : {}),
+        ...(draft.steps ? { steps: draft.steps } : {}),
       });
       const now = new Date().toISOString();
       let written: string;
       let before: readonly PalimtexEvent[] = [];
       let created: PalimtexEvent[];
-      const isChoice = ({ type }: PalimtexEvent) => type === AGENT_DECISIONS_SET;
+      const isChoice = ({ type }: PalimtexEvent) => OF_THE_SETTINGS.has(type);
       let hasChoice = false;
 
       if (opts.ownFile) {
@@ -1687,7 +1795,7 @@ export function transact(
               dated(draft.at),
             ),
           ),
-        ].map((entry) => ({ ...entry, step: (step += 1) }));
+        ].map(({ steps = 1, ...entry }) => ({ ...entry, step: (step += steps) }));
         const seen = readSince(files, written, before);
         const [first, ...rest] = entries;
         const all = inFile([{ ...first!, seen }, ...rest], streamId, last);
@@ -1700,8 +1808,10 @@ export function transact(
         before = [...before, ...all.slice(0, all.length - created.length)];
       }
 
+      const { damaged } = files.find(({ name }) => name === written) ?? {};
       const after = files.filter(({ name }) => name !== written);
-      after.push({ name: written, entries: [...before, ...created] });
+      const entries = [...before, ...created];
+      after.push({ name: written, entries, ...(damaged ? { damaged } : {}) });
       // In its place, or removed by a cleanup and not deleted yet.
       const places = [root, ...bundleNames(root).map((name) => path.join(heldDir(root), name))];
       const isStored = (snapshotId: string) =>
@@ -1709,7 +1819,9 @@ export function transact(
       rememberForCleanup(root, (memory) => noteHistory(memory, after, isStored));
       if (hasChoice) {
         // Before anybody reads it: an older copy of the folder can come back first.
-        rememberChoice(root, { ...asRead(after, root), truncatedTail: false, files: after });
+        const read = { ...asRead(after, root), truncatedTail: false, files: after };
+        rememberChoice(root, read);
+        rememberKeepRules(root, read);
       }
       return created;
     },

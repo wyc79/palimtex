@@ -18,6 +18,7 @@ import {
   makeOp,
   pictureFile,
   proposeRevisions,
+  readEvents,
   readCurrentState,
   readUnsentAgentItems,
   requestAgent,
@@ -26,7 +27,7 @@ import {
 import { makePng } from '../../core/test/support/images.js';
 import type { TidiedState } from '../../extension/src/settings/protocol.js';
 import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
-import { currentPlatform } from '../src/platform/index.js';
+import { currentPlatform, platformFor } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
@@ -67,6 +68,7 @@ import {
   hostEnds,
   init,
   manifest,
+  messageAnswers,
   messages,
   notes,
   opened,
@@ -925,6 +927,61 @@ describe('the extension on the app layer', () => {
     fs.rmSync(project);
     await vi.waitFor(() => expect(inPaper()).toBeUndefined(), 10_000);
   }, 30_000);
+
+  it('KF-D181 v5: the To-dos tab turned off, Review is told at once, and again when it is back', async () => {
+    await workbench.request(HostMethods.resolveView, { viewId: 'palimtex.reviewSidebar' });
+    const { id } = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => (p.placement as { kind: string }).kind === 'view',
+    );
+    const ready = { type: 'sidebar.ready', sections: true };
+    workbench.notify(HostMethods.webviewMessage, { id, message: ready });
+    const isOff = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => n.params.message as { type: string; snapshot?: SidebarSnapshot })
+        .filter((message) => message.type === 'sidebar.snapshot')
+        .at(-1)?.snapshot?.todosTabOff;
+    const set = (tabs: unknown) =>
+      workbench.request(HostMethods.executeCommand, {
+        id: 'palimtex.app.setSideTabs',
+        args: [tabs],
+      });
+    await set([{ id: 'todos', on: false }]);
+    await vi.waitFor(() => expect(isOff()).toBe(true));
+    await set(sideTabs(undefined));
+    await vi.waitFor(() => expect(isOff()).toBeUndefined());
+  }, 30_000);
+
+  it('KF-D185 original: dictation the Mac does not let start: Open Accessibility Settings opens them', async () => {
+    const before = { path: process.env.PATH, platform: process.platform };
+    const bin = path.join(root, 'no-dictation');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'osascript'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await workbench.request(HostMethods.resolveView, { viewId: 'palimtex.reviewSidebar' });
+    const { id } = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => (p.placement as { kind: string }).kind === 'view',
+    );
+    opened.length = 0;
+    messages.length = 0;
+    messageAnswers.push(0);
+    process.env.PATH = `${bin}${path.delimiter}${before.path}`;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'dictate' } });
+      await vi.waitFor(() => expect(opened).toHaveLength(1));
+    } finally {
+      process.env.PATH = before.path;
+      Object.defineProperty(process, 'platform', { value: before.platform });
+    }
+    expect(messages[0]).toMatchObject({ items: ['Open Accessibility Settings'] });
+    // It names the app it is about, and the address is one the Mac is given.
+    expect(messages[0]!.message).toContain('macOS did not let PalimTeX start dictation.');
+    expect(messages[0]!.message).not.toContain('VS Code');
+    expect(platformFor('darwin').settingsPages).toEqual(opened);
+    messageAnswers.length = 0;
+  });
 
   it('a kept text chosen from the versions to compare with opens as text in the app', async () => {
     const kept = await keepFileText(
@@ -1829,6 +1886,59 @@ describe('the extension on the app layer', () => {
           created[0]!.revisionId,
         )!;
         expect([status, sourceOps[0]!.from]).toEqual(['pending', at]);
+      } finally {
+        savingByItself.later = later;
+      }
+    }, 60_000);
+
+    it('KF-D176 v13: typed above ten suggestions and ten comments, each save writes where they are in a few words', async () => {
+      const name = 'marked.tex';
+      const lines = Array.from({ length: 10 }, (_, n) => `Lamp ${n} stands beside kettle ${n}.`);
+      const opening = 'The opening says at some length where all of this took place, and when.';
+      const start = `${opening}\n\n${lines.join('\n\n')}\n`;
+      const { edit, doc } = await editingView(name, start);
+      const file = path.join(folder, name);
+      const writer = { kind: 'human', name: 'A. Writer' } as const;
+      for (const n of lines.keys()) {
+        const [from, at] = [start.indexOf(`Lamp ${n}`), start.indexOf(`kettle ${n}`)];
+        const op = makeOp(start, name, from, from + 6, 'Light', 'replace');
+        proposeRevisions(folder, writer, {
+          revisions: [{ sourceOps: [op], explanation: 'Reword' }],
+        });
+        const anchor = { relPath: name, from: at, to: at + 8 };
+        createComment(folder, writer, { body: 'Which one?', anchor });
+      }
+      const entries = () => readEvents(folder).events;
+      const due: (() => void)[] = [];
+      const { later } = savingByItself;
+      savingByItself.later = (ms, act) => (ms < 1000 && due.push(act), () => undefined);
+      try {
+        let text = start;
+        for (const on of [false, true]) {
+          savingByItself.set({ on, minutes: 1 });
+          text = await edit(text, ['The opening', on ? 'So the opening' : 'And The opening']);
+          const before = entries().length;
+          if (on) {
+            workbench.notify(HostMethods.movedOn);
+            await vi.waitFor(() => expect(due.length).toBeGreaterThan(0), 10_000);
+            due.pop()!();
+          } else await services.documents.save(doc);
+          await vi.waitFor(() => expect(fs.readFileSync(file, 'utf8')).toBe(text), 10_000);
+          await vi.waitFor(() => expect(entries().length).toBeGreaterThan(before), 10_000);
+          const written = entries().slice(before);
+          expect(written.map(({ type }) => type)).toEqual(['revision.moved', 'comment.moved']);
+          expect(JSON.stringify(written).length).toBeLessThan(2_000);
+          const { revisions, comments } = readCurrentState(folder);
+          const suggested = [...revisions.values()].flatMap(({ sourceOps }) =>
+            sourceOps.filter((op) => op.relPath === name).map((op) => text.slice(op.from, op.to)),
+          );
+          const commented = [...comments.values()]
+            .map(({ anchor }) => anchorSpan(anchor))
+            .filter(({ relPath }) => relPath === name)
+            .map(({ from, to }) => text.slice(from, to));
+          expect(suggested).toEqual(lines.map((_, n) => `Lamp ${n}`));
+          expect(commented).toEqual(lines.map((_, n) => `kettle ${n}`));
+        }
       } finally {
         savingByItself.later = later;
       }

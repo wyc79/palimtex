@@ -81,11 +81,13 @@ const VERSIONS_LISTED = 4;
 const KEPT_TEXTS_LISTED = 2;
 const NOTES_LISTED = 5;
 
+const isKept = ({ isKeptText, isKeptFile }: PaperVersionDto) => isKeptText || isKeptFile;
+
 /** The versions listed at once, newest first; all of them are behind "Another version…". */
 export function listedVersions(versions: readonly PaperVersionDto[]): PaperVersionDto[] {
   let kept = 0;
   return versions
-    .filter(({ isKeptText }) => !isKeptText || ++kept <= KEPT_TEXTS_LISTED)
+    .filter((version) => !isKept(version) || ++kept <= KEPT_TEXTS_LISTED)
     .slice(0, VERSIONS_LISTED);
 }
 
@@ -594,14 +596,19 @@ export class PaperPanel {
   }
 
   private version(document: PaperDocumentDto, version: PaperVersionDto): HTMLElement {
-    if (version.isKeptText) {
+    if (isKept(version)) {
       return this.row({
         // Its file, whose text it is and when: all of it is read, on more lines than one.
         label: version.keptBy ? `${version.name} · ${version.keptBy}` : version.name,
         // Its name too: ⌘F tells a row by its title.
-        title: `Read “${version.name}”, see what differs from the file as it is now, or put it back`,
+        title: version.isKeptFile
+          ? `Look at “${version.name}”, or put it back`
+          : `Read “${version.name}”, see what differs from the file as it is now, or put it back`,
         class: 'kept-text',
-        onclick: () => this.deps.openKeptText(document.path, version.against),
+        onclick: () =>
+          version.isKeptFile
+            ? this.deps.compareWith(document.path, version.against)
+            : this.deps.openKeptText(document.path, version.against),
       });
     }
     const day = dayLabel(new Date(version.savedAt));

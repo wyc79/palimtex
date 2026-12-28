@@ -94,6 +94,12 @@ export {
   type PictureKind,
 } from './revisions/picture-rules.js';
 export {
+  checkedAgainst,
+  partsSaid,
+  typedWords,
+  type CheckedQuote,
+} from './revisions/checked-quote.js';
+export {
   ACTIVE_REVISION_STATUSES,
   CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,
@@ -167,6 +173,7 @@ export {
 export {
   FOUND_BY,
   REFERENCE_STATES,
+  canBeRefused,
   type ReferenceList,
   type ReferenceRow,
   type ReferenceState,

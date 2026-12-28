@@ -1,13 +1,11 @@
 /** macOS and Linux: the login shell's environment, its shell, and the usual install folders. */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
+import { copyWhole } from '@palimtex/core';
 import { macAppsFor, openInMacApp, startWith } from './apps.js';
 import type { PlatformServices } from './index.js';
-
-const run = promisify(execFile);
 
 const START = '__PALIMTEX_ENV_START__';
 const END = '__PALIMTEX_ENV_END__';
@@ -77,6 +75,27 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
     ...(id === 'darwin'
       ? { signInStoreHint: 'If macOS asks about the Keychain, choose Always Allow.' }
       : {}),
+    microphone:
+      id === 'darwin'
+        ? {
+            async mayUse(system) {
+              const status = system.getMediaAccessStatus('microphone');
+              return status === 'not-determined'
+                ? system.askForMediaAccess('microphone')
+                : status === 'granted';
+            },
+            allowIn: 'System Settings > Privacy & Security > Microphone',
+            settingsUrl:
+              'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+          }
+        : { mayUse: () => Promise.resolve(true), allowIn: 'your system’s settings' },
+    // macOS has it; a Linux system may.
+    wordList: '/usr/share/dict/words',
+    settingsPages:
+      id === 'darwin'
+        ? // Where the person allows PalimTeX to start the Mac's dictation (KF D185).
+          ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']
+        : [],
     async resolveShellEnv(base) {
       // Started from a terminal (`npm run start:app`): its environment is already the shell's.
       if (base.TERM && base.PATH?.includes('/usr/local/bin')) return base;
@@ -116,14 +135,7 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
       end('SIGTERM');
       setTimeout(() => end('SIGKILL'), 2000).unref();
     },
-    async copyWhole(from, to) {
-      if (id !== 'darwin') return fs.promises.copyFile(from, to);
-      // Node copies no tags and access lists on a Mac; the system's own `cp` does.
-      await run('/bin/cp', ['-p', from, to], { timeout: 5000 });
-      // A file dated before it was made was made then: how a Mac takes the day.
-      const { birthtime } = await fs.promises.stat(from);
-      await fs.promises.utimes(to, new Date(), birthtime);
-    },
+    copyWhole: (from, to) => copyWhole(from, to, id),
     replacesOpenFiles: true,
     extraPathEntries(env) {
       const home = env.HOME || os.homedir();

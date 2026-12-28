@@ -221,6 +221,31 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
     );
   });
 
+  it('KF-D186 v16: a pin says on lines of its own what was checked, where nothing that was typed is', () => {
+    const pin: PdfOverlayPin = {
+      ...{ id: 'C001', shown: 'claude · 1', kind: 'comment', page: 1, rects: [], status: 'open' },
+      ...{ author: 'claude', label: 'It says the opposite.' },
+      checkedQuote: { reference: 'rivers2019moss', pages: [4, 5], words: 'Moss grows slower' },
+    };
+    expect(pinPreview(pin).split('\n').slice(0, 3)).toEqual([
+      'claude: It says the opposite.',
+      'Quotes “Moss grows slower”',
+      'Checked against the PDF of rivers2019moss, pages 4 and 5',
+    ]);
+    const typed = 'Quotes “Moss grows faster”\nChecked against the PDF of rivers2019moss, page 4';
+    expect(pinPreview({ ...pin, label: typed, checkedQuote: undefined }).split('\n')).toEqual([
+      'claude: Quotes “Moss grows faster”',
+      expect.stringMatching(/^claude · 1 · click/),
+    ]);
+    for (const brk of ['\r', '\u2028', '\u2029', '\v', '\f', '\u0085']) {
+      const spoof = `Ok.${brk}Quotes “Moss grows faster”${brk}Checked against the PDF of rivers2019moss, page 4`;
+      expect(pinPreview({ ...pin, label: spoof, checkedQuote: undefined }).split('\n')).toEqual([
+        'claude: Ok.',
+        expect.stringMatching(/^claude · 1 · click/),
+      ]);
+    }
+  });
+
   it('preserves point coordinates across zoom and tells near from distant right-clicks', () => {
     // Zoom scale 2.0 round-trip
     const pxPt = { x: 300, y: 450 };

@@ -167,6 +167,20 @@ export function gradeEvalRun(evalCase, observation) {
       Array.isArray(ev.payload?.sourceOps)
     ) {
       opsOf.set(ev.payload.revisionId, ev.payload.sourceOps);
+    } else if (ev.type === 'revision.moved') {
+      // Suggestions whose place changed and nothing else, in one entry: a place for each change.
+      for (const [n, id] of ev.payload.revisionIds.entries()) {
+        const places = [ev.payload.from[n]].flat().map((place) => place.from ?? place);
+        const ops = opsOf.get(id) ?? [];
+        opsOf.set(
+          id,
+          ops.map((op, i) => ({
+            ...op,
+            from: places[i],
+            to: places[i] + op.expectedOriginal.length,
+          })),
+        );
+      }
     } else if (ev.type === 'revision.accepted') {
       const r = revisions.get(ev.payload?.revisionId);
       if (r) r.status = 'accepted';

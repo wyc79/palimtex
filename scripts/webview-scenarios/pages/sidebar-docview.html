@@ -241,6 +241,37 @@
       );
 
       scenario(
+        'KF-D180 original: a place under Also changes chosen on a card that is not: the card is chosen too, and all of them are lit',
+        async () => {
+          await snapshot({ groupPlaces });
+          // Nothing chosen: a click beside the cards.
+          document.querySelector('.ptx-sb-body').click();
+          await wait(20);
+          check(!document.querySelector('.ptx-sb-card.active'), 'a card is chosen already');
+          clearPosted();
+          revisionCard('REV-001').querySelector('button.ptx-sb-also-place').click();
+          check(revisionCard('REV-001').classList.contains('active'), 'its card is not chosen');
+          const { places } = posted('review.lit').at(-1) ?? { places: [] };
+          check(
+            places.map((place) => `${place.id} ${place.from}`).join() === 'REV-001 60,REV-002 80',
+            JSON.stringify(places),
+          );
+          const [went, ...more] = posted('reveal.doc');
+          check(went?.revisionId === 'REV-002' && more.length === 0, JSON.stringify([went, more]));
+          // From one card to another, as with any click on a card.
+          revisionCard('REV-004').querySelector('.ptx-sb-diff').click();
+          revisionCard('REV-002').querySelector('button.ptx-sb-also-place').click();
+          const chosen = [...document.querySelectorAll('.ptx-sb-card.active')];
+          check(
+            chosen.map((card) => card.dataset.revisionId).join() === 'REV-002',
+            chosen.map((card) => card.innerText).join(' | '),
+          );
+          document.querySelector('.ptx-sb-body').click();
+          await snapshot();
+        },
+      );
+
+      scenario(
         'D6 v4: clicking a suggestion card shows it in Document View; its buttons do not',
         async () => {
           clearPosted();
@@ -364,6 +395,33 @@
           data.setData('text/plain', 'the words alone');
           clipboard('paste', data, raw);
           check(raw.value === 'a $t^2$ term', `pasted in Raw LaTeX: ${raw.value}`);
+          button(revisionCard('REV-002'), 'Close Edit').click();
+          await wait(30);
+        },
+      );
+
+      scenario(
+        'KF-D169 v8: words copied from a figure’s caption are pasted over all of an Edit box',
+        async () => {
+          button(revisionCard('REV-002'), 'Edit').click();
+          await wait(30);
+          const box = amendIn(revisionCard('REV-002'));
+          const rich = box.querySelector('.ptx-doc-snippet-editor .ProseMirror');
+          rich.focus();
+          getSelection().selectAllChildren(rich.querySelector('p'));
+          await wait(60);
+          const clipboardData = new DataTransfer();
+          clipboardData.setData('text/plain', 'A kettle.');
+          clipboardData.setData(
+            'text/html',
+            '<div class="palimtex-caption-block" data-caption-kind="figure" data-pm-slice="1 1 []">A kettle.</div>',
+          );
+          const event = { clipboardData, bubbles: true, cancelable: true };
+          rich.dispatchEvent(new ClipboardEvent('paste', event));
+          await wait(60);
+          button(box, 'Raw LaTeX').click();
+          const raw = box.querySelector('textarea.ptx-doc-snippet-raw');
+          check(raw.value.trim() === 'A kettle.', `pasted: ${raw.value}`);
           button(revisionCard('REV-002'), 'Close Edit').click();
           await wait(30);
         },

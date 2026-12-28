@@ -1,9 +1,11 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type AcceptRevisionsResult,
   type EventActor,
   type NewPicture,
   ReviewError,
+  TransactionError,
   type UnsavedTexts,
   acceptAndSettle,
   acceptBatch,
@@ -12,17 +14,32 @@ import {
   batchPendingRevisions,
   errorMessage,
   finishAnsweredComments,
+  plural,
   readCurrentState,
   revisionsToAccept,
   toPosix,
 } from '@palimtex/core';
 import type { BulkReviewConfirm } from './bulk-review.js';
+import { inApp } from './agent-launch.js';
 import { triggerOsDictation } from './dictation.js';
 import { asShown } from './shown.js';
+import { decidedTogether } from './sidebar/model.js';
 
-/** Start OS dictation for the focused comment box (Document View and PDF View). */
-export async function startDictation(): Promise<void> {
-  const res = await triggerOsDictation();
+/** Where in a paper somebody dictates: the desktop app knows its words, nearest first. */
+export interface DictatedAt {
+  /** The file's path on this computer. */
+  file: string;
+  /** In its text. */
+  offset?: number;
+}
+
+/**
+ * Dictate, pressed beside the box the cursor is in: the desktop app's own dictation where the
+ * person has chosen that (it answers whether it took it), else the system's.
+ */
+export async function startDictation(at?: DictatedAt): Promise<void> {
+  if (inApp() && (await askApp<boolean>('palimtex.app.dictate', at))) return;
+  const res = await triggerOsDictation(process.platform, vscode.env.appName);
   if (res.ok || !res.hint) return;
   if (process.platform !== 'darwin') {
     void vscode.window.showInformationMessage(res.hint);
@@ -35,6 +52,15 @@ export async function startDictation(): Promise<void> {
         'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
       ),
     );
+  }
+}
+
+/** One of the desktop app's own commands; nothing where there is none, as in VS Code. */
+export async function askApp<T>(command: string, ...args: unknown[]): Promise<T | undefined> {
+  try {
+    return await vscode.commands.executeCommand<T>(command, ...args);
+  } catch {
+    return undefined;
   }
 }
 
@@ -102,6 +128,7 @@ export async function saveFilesOfSuggestions(
 /**
  * Accept suggestions from a card: their unsaved files are saved first. With `resolve`, what they
  * answer is done with too, and `instruct` becomes a new comment on the changed words (KF D86).
+ * What it kept of files it replaced (`keptFiles`) is for the caller to tell (`tellKeptFiles`).
  */
 export async function acceptRevisionsFromView(
   projectRoot: string,
@@ -112,12 +139,46 @@ export async function acceptRevisionsFromView(
     resolve?: boolean;
     instruct?: string;
     pictures?: readonly NewPicture[];
+    /** Accept anyway: also where a file was changed after its replacement was suggested. */
+    replaceChanged?: boolean;
   } = {},
-): Promise<void> {
+): Promise<AcceptRevisionsResult> {
   const { resolve, ...rest } = opts;
   await saveFilesOfSuggestions(projectRoot, revisionIds);
-  if (resolve) acceptAndSettle(projectRoot, actor, revisionIds, rest);
-  else acceptRevisions(projectRoot, actor, revisionIds, { reason: rest.reason });
+  try {
+    if (resolve) return acceptAndSettle(projectRoot, actor, revisionIds, rest);
+    const { reason, replaceChanged } = rest;
+    return acceptRevisions(projectRoot, actor, revisionIds, { reason, replaceChanged });
+  } catch (error) {
+    throw sayWhatDoesNotFit(projectRoot, error, revisionIds);
+  }
+}
+
+/**
+ * Why nothing was accepted, for the person at a card: which suggestion does not fit the text any
+ * more, and what Reject there does, which takes all that is decided with it (KF D179). The agent
+ * and the command line reject one by one, and get core's words.
+ */
+function sayWhatDoesNotFit(
+  projectRoot: string,
+  error: unknown,
+  revisionIds: readonly string[],
+): unknown {
+  if (!(error instanceof TransactionError) || error.code !== 'REVISION_CONFLICTING') return error;
+  const state = readCurrentState(projectRoot);
+  const out = revisionsToAccept(state, [...revisionIds]).find((r) => r.status === 'conflicting');
+  if (!out) return error;
+  const others = (decidedTogether(state).get(out.revisionId)?.length ?? 1) - 1;
+  const why = out.conflictReason ?? 'The text it changes was changed after it was suggested.';
+  const whatNow =
+    others > 0
+      ? `It goes together with ${plural(others, 'other suggestion')}, so none was accepted and nothing was changed. Reject turns down all ${others + 1} of them; what should still be changed can be suggested again.`
+      : 'Nothing was changed. Reject it, or suggest the change again.';
+  return new TransactionError(
+    error.code,
+    `${out.revisionId} does not fit the paper any more. ${why} ${whatNow}`,
+    error.exitCode,
+  );
 }
 
 /**
@@ -131,12 +192,13 @@ export async function acceptBatchFromView(
   actor: EventActor,
   batchId: string,
   opts: { reason?: string; resolve?: boolean } = {},
-): Promise<void> {
+): Promise<AcceptRevisionsResult | undefined> {
+  let pending: string[] = [];
   try {
+    const revisions = batchPendingRevisions(readCurrentState(projectRoot), batchId);
+    pending = revisions.map(({ revisionId }) => revisionId);
     const files = new Set(
-      batchPendingRevisions(readCurrentState(projectRoot), batchId).flatMap((revision) =>
-        revision.sourceOps.map((op) => toPosix(op.relPath)),
-      ),
+      revisions.flatMap((revision) => revision.sourceOps.map((op) => toPosix(op.relPath))),
     );
     await saveUnsavedFiles(projectRoot, files);
     const accepted = acceptBatch(projectRoot, actor, batchId, { reason: opts.reason });
@@ -148,14 +210,15 @@ export async function acceptBatchFromView(
         `PalimTeX: ${asShown(projectRoot, applied.join(', '))} ${applied.length === 1 ? 'is' : 'are'} already in the file and ${applied.length === 1 ? 'was' : 'were'} not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`,
       );
     }
+    return accepted;
   } catch (error) {
     if (
       error instanceof ReviewError &&
       (error.code === 'NO_PENDING_REVISIONS' || error.code === 'BATCH_NOT_FOUND')
     ) {
       void vscode.window.showInformationMessage(asShown(projectRoot, `PalimTeX: ${error.message}`));
-      return;
+      return undefined;
     }
-    throw error;
+    throw sayWhatDoesNotFit(projectRoot, error, pending);
   }
 }

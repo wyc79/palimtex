@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { type Anchor, anchorSpan, rebaseAnchor } from '../anchors/index.js';
+import { type Anchor, anchorSpan, isOnWholeDocument, rebaseAnchor } from '../anchors/index.js';
 import {
   type PalimtexEvent,
   type RoundRecord,
@@ -7,7 +7,15 @@ import {
   readEvents,
   readState,
 } from '../events/index.js';
+import { documentContents } from '../latex/outline.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
+import { listProjectRoots } from '../project/roots.js';
+import {
+  type CheckedQuote,
+  toldQuotes,
+  typedWords,
+  withToldQuotes,
+} from '../revisions/checked-quote.js';
 import {
   type BatchConflict,
   type Comment,
@@ -21,10 +29,17 @@ import {
   isClosedComment,
   isHighlightComment,
   isProposedRevision,
+  isTodoComment,
 } from '../revisions/index.js';
 import { ShownNames, plainly } from '../revisions/shown.js';
 import { type Block, partition } from '../source/partition.js';
-import { type SourceOp, makeOp, replacementRangesOverlap, validateOp } from '../source/ops.js';
+import {
+  type SourceOp,
+  makeOp,
+  offsetToLineCol,
+  replacementRangesOverlap,
+  validateOp,
+} from '../source/ops.js';
 import { readSnapshotSource } from '../snapshots/index.js';
 import { type InsideRootReadError, readFileInsideRoot } from '../util/paths.js';
 
@@ -99,6 +114,9 @@ export interface HistorySearchHit {
   relPath?: string;
   score: number;
   snippet: string;
+  /** Of a comment, what it quotes: `snippet` has the words that were typed. */
+  checkedQuote?: CheckedQuote;
+  quotesNotChecked?: string[];
   /** A settled revision's decision as people read it (`accepted by claude on behalf of alice: "…"`). */
   decided?: string;
 }
@@ -194,7 +212,8 @@ export function searchHistory(
         sectionId,
         relPath,
         score,
-        snippet: truncateSnippet(comment.body),
+        snippet: truncateSnippet(typedWords(comment.body, comment.checkedQuote)),
+        ...toldQuotes(comment.body, comment.checkedQuote),
       });
     }
   }
@@ -371,6 +390,36 @@ function extractLineWindow(text: string, fromOffset: number, radiusLines = 10): 
     .join('\n');
 }
 
+/** The paper's documents with their sections, a line each: its name, file and line. */
+function describeDocuments(root: string): string {
+  const texts = new Map<string, string>();
+  const lineOf = (relPath: string, from: number) => {
+    if (!texts.has(relPath)) texts.set(relPath, readLiveFile(root, relPath) ?? '');
+    return offsetToLineCol(texts.get(relPath)!, from).line + 1;
+  };
+  return listProjectRoots(root)
+    .flatMap(({ path: rootTex, role }) => {
+      const document = `${rootTex} (${role === 'supplement' ? 'supplement' : 'main document'})`;
+      let contents: ReturnType<typeof documentContents> = [];
+      try {
+        contents = documentContents(root, rootTex);
+      } catch {
+        // A file of it is not downloaded.
+      }
+      if (contents.length === 0) return [`${document}: cannot be read now`];
+      const sections = contents.filter(({ kind }) => kind !== 'front');
+      const top = Math.min(...sections.map(({ level }) => level));
+      return [
+        document,
+        ...sections.map(({ title, level, relPath, from }) => {
+          const place = `${relPath}, line ${lineOf(relPath, from)}`;
+          return `${'  '.repeat(level - top + 1)}${title} (${place})`;
+        }),
+      ];
+    })
+    .join('\n');
+}
+
 function readLiveFile(root: string, relPath?: string): string | null {
   const read = relPath ? readFileInsideRoot(root, relPath) : undefined;
   return read && 'text' in read ? read.text : null;
@@ -385,12 +434,15 @@ function sameProjectPath(root: string, left: string, right: string): boolean {
 /**
  * A comment's context for an agent, the passage first: the numbered lines around where the
  * comment points now, then the comment without its anchor, then the anchor once
- * (`rebasedAnchor`: where it was made, `historical`, and where it points now, `current`).
+ * (`rebasedAnchor`: where it was made, `historical`, and where it points now, `current`). One
+ * about the paper as a whole has no passage: `about` says so, and the documents are listed.
  */
 export interface CommentContextBundle {
   kind: 'comment';
   dataPolicy: string;
-  wrappedPassage: string;
+  about?: string;
+  wrappedPassage?: string;
+  wrappedDocuments?: string;
   comment: Omit<Comment, 'anchor'>;
   wrappedCommentBody: string;
   rebasedAnchor: Anchor;
@@ -778,10 +830,12 @@ export function buildContextBundle(
     const sectionId = comment.anchor.historical.sectionId;
     const liveText = readLiveFile(root, relPath);
     const rebasedAnchor = rebaseAnchor(comment.anchor, liveText);
-    const offset = anchorSpan(rebasedAnchor).from ?? 0;
-    const rawPassage = liveText
-      ? extractLineWindow(liveText, offset, 10)
-      : (comment.anchor.historical.quote ?? '');
+    const isAboutThePaper = isOnWholeDocument(rebasedAnchor);
+    const { from: offset } = anchorSpan(rebasedAnchor);
+    const rawPassage =
+      liveText && offset !== undefined
+        ? extractLineWindow(liveText, offset, 10)
+        : (comment.anchor.historical.quote ?? '');
 
     const sameSectionHistoricalComments = [...state.comments.values()].filter((other) => {
       if (other.commentId === comment.commentId || isHighlightComment(other)) return false;
@@ -829,11 +883,16 @@ export function buildContextBundle(
     return {
       kind: 'comment',
       dataPolicy: UNTRUSTED_DATA_POLICY,
-      wrappedPassage: wrapUntrustedData(rawPassage),
-      comment: withoutAnchor as Omit<Comment, 'anchor'>,
+      ...(isAboutThePaper
+        ? {
+            about: `This ${isTodoComment(comment) ? 'to-do' : 'comment'} is about the whole paper, not about a passage of it. The paper’s documents and their sections are listed.`,
+            wrappedDocuments: wrapUntrustedData(describeDocuments(root)),
+          }
+        : { wrappedPassage: wrapUntrustedData(rawPassage) }),
+      comment: withToldQuotes(withoutAnchor as Omit<Comment, 'anchor'>),
       wrappedCommentBody: wrapUntrustedData(comment.body),
       rebasedAnchor,
-      sameSectionHistoricalComments,
+      sameSectionHistoricalComments: sameSectionHistoricalComments.map(withToldQuotes),
       rejectedRevisions,
       relatedHistoryHits,
       conflicts: [...commentConflicts, ...revConflicts],
@@ -862,7 +921,7 @@ export function buildContextBundle(
       exists: liveText !== null,
       blocks,
       wrappedContent: wrapUntrustedData(liveText ?? ''),
-      comments,
+      comments: comments.map(withToldQuotes),
       rejectedRevisions,
     };
   }
@@ -908,10 +967,13 @@ export function buildContextBundle(
     kind: 'round',
     dataPolicy: UNTRUSTED_DATA_POLICY,
     round,
-    comments: roundComments.map((c) => ({ ...c, wrappedBody: wrapUntrustedData(c.body) })),
+    comments: roundComments.map((c) => ({
+      ...withToldQuotes(c),
+      wrappedBody: wrapUntrustedData(c.body),
+    })),
     pendingBatches,
     pendingRevisions,
-    historicalComments,
+    historicalComments: historicalComments.map(withToldQuotes),
     rejectedRevisions,
     conflicts,
   };

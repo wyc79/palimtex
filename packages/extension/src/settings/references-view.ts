@@ -3,6 +3,7 @@ import type { ReferencePdfName, ReferenceProgram } from '@palimtex/core';
 import {
   FOUND_BY,
   REFERENCE_STATES,
+  canBeRefused,
   listed,
   plural,
   type ReferenceRow,
@@ -131,7 +132,7 @@ function paperReferences(
       .filter((words) => words !== unsure && inState(words).length > 0)
       .map((words) => group(words, inState(words), button)),
     ...refusals(rows, button),
-    ...(rows.some(({ foundBy }) => foundBy && foundBy !== 'person')
+    ...(rows.some((row) => row.pdf && !canBeRefused(row))
       ? [
           hint(
             'Is a PDF not the paper? If there is no button to say so, put the right one in bib_pdfs, named after the citation key, and take the wrong one out if it is there.',
@@ -191,7 +192,7 @@ function group(words: string, rows: readonly ReferenceRow[], button: Button): HT
         { className: 'ptx-row' },
         nameOf(row),
         ...(pdf ? [openButton(pdf, button)] : []),
-        ...(pdf && (signs || foundBy === 'person')
+        ...(pdf && canBeRefused(row)
           ? [
               button(
                 'This is not the paper',

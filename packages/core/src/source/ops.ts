@@ -96,6 +96,10 @@ export function validateOp(text: string, op: SourceOp): ValidateOpResult {
   return { ok: true, stale: textHash(text) !== op.baseSha256 };
 }
 
+/** Whether an op applies to a text as it stands: {@link validateOp}'s `ok`, without a hash of the text. */
+export const opFits = (text: string, op: SourceOp): boolean =>
+  placementProblem(text, op) === undefined;
+
 function placementProblem(
   text: string,
   op: SourceOp,
@@ -124,6 +128,21 @@ function nearContextMatches(
 }
 
 /**
+ * Whether words stand at `from` in `text` between the text recorded around them, and nowhere else
+ * with what is right beside them: then whoever looks for them finds this place, wherever they were
+ * last seen (`rebaseOp`; `followAnchor` in `../anchors/index.ts`).
+ */
+export function standsAlone(
+  text: string,
+  from: number,
+  [before, words, after]: readonly [string, string, string],
+): boolean {
+  if (!text.startsWith(before + words + after, from - before.length)) return false;
+  const near = before.slice(-NEAR_CONTEXT) + words + after.slice(0, NEAR_CONTEXT);
+  return near !== '' && text.indexOf(near) === text.lastIndexOf(near);
+}
+
+/**
  * An op recorded by 0.1 on a file with a byte-order mark, which counted the mark as text: its words
  * without it. Its place is one too far along, which `rebaseOp` finds.
  */
@@ -140,12 +159,12 @@ export function withoutMarkInOp(op: SourceOp): SourceOp {
 }
 
 /** The op moved to [from, to) of `text`, with its context and base hash taken from there. */
-function relocate(text: string, op: SourceOp, from: number, to: number): SourceOp {
+function relocate(text: string, op: SourceOp, from: number, to: number, isHashed = true): SourceOp {
   return {
     ...op,
     from,
     to,
-    baseSha256: textHash(text),
+    baseSha256: isHashed ? textHash(text) : op.baseSha256,
     contextPrefix: text.slice(Math.max(0, from - 40), from),
     contextSuffix: text.slice(to, Math.min(text.length, to + 40)),
   };
@@ -161,16 +180,34 @@ export function transformOp(
   applied: readonly SourceOp[],
   textAfter: string,
 ): SourceOp | undefined {
-  let delta = 0;
-  for (const change of applied) {
-    if (change.relPath !== op.relPath) continue;
-    if (replacementRangesOverlap(change.from, change.to, op.from, op.to)) return undefined;
-    if (change.to <= op.from) delta += change.replacement.length - (change.to - change.from);
+  return transformThrough(op, [{ ops: applied, textAfter }]);
+}
+
+/**
+ * {@link transformOp} through steps made one after another, each on the text after the one before:
+ * the same op, but the text is hashed once, at the end. A hash of a paper's text takes longer than
+ * all the rest, and with many suggestions there were as many as pairs of them. `isHashed: false`:
+ * not even once, for one who only asks whether it has a place; `baseSha256` stays as it was.
+ */
+export function transformThrough(
+  op: SourceOp,
+  steps: ReadonlyArray<{ ops: readonly SourceOp[]; textAfter: string }>,
+  { isHashed = true }: { isHashed?: boolean } = {},
+): SourceOp | undefined {
+  let { from, to } = op;
+  for (const { ops, textAfter } of steps) {
+    let delta = 0;
+    for (const change of ops) {
+      if (change.relPath !== op.relPath) continue;
+      if (replacementRangesOverlap(change.from, change.to, from, to)) return undefined;
+      if (change.to <= from) delta += change.replacement.length - (change.to - change.from);
+    }
+    from += delta;
+    to += delta;
+    if (textAfter.slice(from, to) !== op.expectedOriginal) return undefined;
   }
-  const from = op.from + delta;
-  const to = op.to + delta;
-  if (textAfter.slice(from, to) !== op.expectedOriginal) return undefined;
-  return relocate(textAfter, op, from, to);
+  const last = steps.at(-1);
+  return last ? relocate(last.textAfter, op, from, to, isHashed) : op;
 }
 
 /**
@@ -204,10 +241,8 @@ export function applyOps(text: string, ops: SourceOp[]): string {
   const sortedAsc = [...ops].sort((a, b) => a.from - b.from || a.to - b.to);
   for (let i = 0; i < sortedAsc.length; i++) {
     const curr = sortedAsc[i]!;
-    const check = validateOp(text, curr);
-    if (!check.ok) {
-      throw new OpError(check.code, `Op ${curr.opId} failed validation: ${check.code}`);
-    }
+    const problem = placementProblem(text, curr);
+    if (problem) throw new OpError(problem, `Op ${curr.opId} failed validation: ${problem}`);
     if (i > 0) {
       const prev = sortedAsc[i - 1]!;
       if (prev.to > curr.from || (prev.from === curr.from && prev.to === curr.to)) {

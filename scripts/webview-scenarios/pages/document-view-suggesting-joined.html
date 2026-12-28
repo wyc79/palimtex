@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        backspace,
+        caretIn,
+        drawn,
+        isStored,
+        loadDoc,
+        press,
+        settleHost,
+        suggestedByAgent,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Two paragraphs joined in Suggesting, with something typed before and after that, and ⌘Z
+      // (KF D143). Real keys. Invented content only.
+      await wait(300);
+      const PAPER =
+        'The first \\textbf{layout} cut the wait in half.\n\nEach station was timed \\emph{over} one week.\n\nNobody saw it.\n';
+      scenario(
+        'KF-D143 v27: a letter typed, the next paragraph joined with Backspace, more typed, and ⌘Z: the page stays joined, with the letter and without what was typed last; ⌘⇧Z brings all of it back',
+        async () => {
+          for (const isBeside of [false, true]) {
+            const relPath = `d143-v27-${isBeside}.tex`;
+            await loadDoc(relPath, PAPER);
+            if (isBeside) await suggestedByAgent(['station', 'stop']);
+            await settleHost();
+            const pages = [drawn()];
+            for (const act of [
+              () => caretIn('The first', 0).then(() => type('Q')),
+              () => caretIn('Each ', 0).then(() => backspace()),
+              () => caretIn('Q', 0).then(() => type('Now ')),
+            ]) {
+              await act();
+              await settleHost();
+              pages.push(drawn());
+            }
+            check(/^\{\+Now Q\+\}The first .*half\.Each /.test(pages[3]), `joined: ${pages[3]}`);
+            const isPage = (i, when) =>
+              check(drawn() === pages[i], `${when}: ${visible(drawn())}, not ${visible(pages[i])}`);
+            for (const i of [2, 1, 0]) {
+              await press('z');
+              isPage(i, '⌘Z');
+              await settleHost();
+              isPage(i, '⌘Z, once stored');
+            }
+            isStored(relPath, isBeside ? ['agent: station>stop'] : [], 'after ⌘Z');
+            for (const i of [1, 2, 3]) {
+              await press('z', true);
+              await settleHost();
+              isPage(i, '⌘⇧Z');
+            }
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -97,6 +97,8 @@ import {
   listProjectRoots,
   scanRootCandidates,
   setProjectRoots,
+  damagedLinesJustRead,
+  describeDamagedLines,
   putAsideFromHistory,
   putAsideJustNow,
   settingsNotMadeAgain,
@@ -104,6 +106,7 @@ import {
   discoverRootTex,
   createComment,
   createCommentQuoting,
+  checkEarlierQuotes,
   lookForReferences,
   confirmReference,
   readReferencePages,
@@ -171,7 +174,9 @@ import {
   rejectRevision,
   restoreChange,
   type Restores,
+  type AcceptRevisionsOptions,
   type AcceptRevisionsResult,
+  ReplacedFileChangedError,
   renderPdf,
   reopenComment,
   replyComment,
@@ -181,9 +186,12 @@ import {
   startRound,
   supersedeRevisions,
   startSession,
+  timeToRead,
+  toldQuotes,
   transact,
   updatePdfArchiveSettings,
   validateProposalInputs,
+  withToldQuotes,
   verifyChain,
   verifyProject,
   withLocalDates,
@@ -204,6 +212,7 @@ import {
   checkSubmissionCopy,
   exportSubmission,
   type EventActor,
+  type EventLogRead,
   type RenderPdfResult,
   addCheckpoint,
   buildCheckpointPdfs,
@@ -325,6 +334,19 @@ Who decides:
               palimtex agent-decisions allowed --human-confirm.
 `;
 
+/** What `pdf archive cleanup` says to do while the rules for what to keep are in doubt. */
+const SET_KEEP_RULES =
+  'The person decides: `palimtex pdf archive configure --recent <count> --text-days <count>` sets the rules, without any of them it takes those of the settings as they are; `palimtex checkpoint configure --automatic-keep <count>` sets how many automatic checkpoints stay.';
+
+interface ConfigureArchiveOptions {
+  recent?: string;
+  dailyDays?: string;
+  textDays?: string;
+  cleanup?: string;
+  author?: string;
+  actorKind: string;
+}
+
 interface DecisionCommandOptions {
   humanConfirm?: boolean;
   author?: string;
@@ -332,7 +354,27 @@ interface DecisionCommandOptions {
   onBehalfOf?: string;
   instruction?: string;
   reason?: string;
+  replaceChanged?: boolean;
 }
+
+/** What an accept is asked to do, and in words how to go on where a file was changed since (KF D158). */
+function accepting(
+  { reason, replaceChanged }: DecisionCommandOptions,
+  accept: (opts: AcceptRevisionsOptions) => AcceptRevisionsResult,
+): AcceptRevisionsResult {
+  try {
+    return accept({ reason, replaceChanged });
+  } catch (error) {
+    if (!(error instanceof ReplacedFileChangedError)) throw error;
+    throw new CliError(error.code, `${error.message} To accept it anyway, add --replace-changed.`);
+  }
+}
+
+const REPLACE_CHANGED = [
+  '--replace-changed',
+  'Also where a picture or another whole file was changed after its replacement was suggested; the one there now is kept as an earlier version (see kept-texts)',
+  false,
+] as const;
 
 /** The options every decision command (accept, reject, close) takes. */
 function decisionOptions(command: Command): Command {
@@ -463,11 +505,14 @@ function readProjectText(root: string, relPath: string): string | undefined {
   return fs.existsSync(abs) ? readPaperText(abs) : undefined;
 }
 
-/** A comment as listed: with its location and, when an agent suggested one, its to-do type. */
+/**
+ * A comment as listed: with its location, what is known of its quotes and, when an agent suggested
+ * one, its to-do type.
+ */
 function withLocation(c: Comment) {
   const suggestedTodoType = suggestedTodoTypeOf(c);
   return {
-    ...c,
+    ...withToldQuotes(c),
     ...(suggestedTodoType ? { suggestedTodoType } : {}),
     location: describeAnchorLocation(c.anchor),
   };
@@ -493,10 +538,12 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
     ...(pdf ? { page: pdf.page } : {}),
     ...(quote ? { quote } : pdf?.nearbyText ? { nearbyText: pdf.nearbyText } : {}),
     body: c.body,
+    ...toldQuotes(c.body, c.checkedQuote),
     ...(c.pictures ? { pictures: c.pictures } : {}),
     replies: c.replies.map((reply) => ({
       author: reply.actor.name,
       body: reply.body,
+      ...toldQuotes(reply.body),
       ...(reply.pictures ? { pictures: reply.pictures } : {}),
     })),
     ...(c.linkedRevisionIds.length > 0
@@ -602,14 +649,8 @@ function citedQuote(opts: {
   };
 }
 
-/** How long a command reads PDFs it has not seen before it answers with how far it got. */
-const READING_MS = 40_000;
-
-/** True once a command has read PDFs for as long as whoever called it may wait. */
-function timeLimit(ms = READING_MS): () => boolean {
-  const end = Date.now() + ms;
-  return () => Date.now() >= end;
-}
+/** True once a command has read PDFs for as long as whoever called it may wait (60 s for some). */
+const timeLimit = () => timeToRead(40_000, 10_000);
 
 interface ConfirmOptions {
   pdf?: string;
@@ -735,8 +776,15 @@ function threadForCli(
     const isNew =
       (original.kind === 'comment' && newComment) ||
       (original.kind === 'reply' && newReplies?.has(original.replyId));
+    const quotes =
+      original.kind === 'comment'
+        ? toldQuotes(original.body, original.checkedQuote)
+        : original.kind === 'reply' || original.kind === 'proposed'
+          ? toldQuotes(original.kind === 'reply' ? original.body : original.explanation)
+          : {};
     const out: Record<string, unknown> = {
       ...entry,
+      ...quotes,
       by: actor.name,
       byKind: actor.kind,
       ...(actor.onBehalfOf ? { onBehalfOf: actor.onBehalfOf, instruction: actor.instruction } : {}),
@@ -787,13 +835,30 @@ function notUtf8Status(root: string): { notUtf8?: { files: string[]; message: st
 function withCurrentCopies<T extends object>(
   root: string,
   result: T,
-): T & { removedCopies?: string[]; setAsideCopies?: string[] } {
+): T & {
+  removedCopies?: string[];
+  setAsideCopies?: string[];
+  mendedPdfs?: { files: Array<{ copy: string; to: string; aside?: string }>; message: string };
+} {
   try {
     const pruned = pruneStaleRenderedCopies(root);
     return {
       ...result,
       ...(pruned.removed.length > 0 ? { removedCopies: pruned.removed } : {}),
       ...(pruned.filed.length > 0 ? { setAsideCopies: pruned.filed } : {}),
+      ...(pruned.mended
+        ? {
+            mendedPdfs: {
+              files: pruned.mended.map(({ path: copy, at, ...rest }) => ({
+                copy,
+                to: at,
+                ...rest,
+              })),
+              message:
+                'What PalimTeX kept of these PDFs was damaged (empty, cut short or changed). The copies in the render folder were whole, so each was moved into its place instead of being removed.',
+            },
+          }
+        : {}),
     };
   } catch {
     return result; // the decision stands; tidying copies never fails it
@@ -933,6 +998,19 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
   };
 }
 
+/** What of the paper's history cannot be read, or was put aside, for the person. */
+const historyProblemOf = (root: string, files: EventLogRead['files']): string =>
+  [putAsideFromHistory(root), describeDamagedLines(files)].filter(Boolean).join(' ');
+
+/** The files of the history; none where they cannot be opened just now. */
+function historyFilesOf(root: string): EventLogRead['files'] {
+  try {
+    return readEvents(root).files;
+  } catch {
+    return [];
+  }
+}
+
 export function createProgram(): Command {
   const program = new Command();
   program
@@ -963,9 +1041,10 @@ export function createProgram(): Command {
     numbers && numbers.notes.length > 0 ? { ...envelope, numberNotes: numbers.notes } : envelope;
   // Stored times stay UTC; each object with one also gets its local day (`localDates`).
   const printData = (data: unknown): void => {
-    const historyProblem = putAsideJustNow();
+    const damaged = projectRoot && damagedLinesJustRead(path.resolve(projectRoot));
+    const historyProblem = [putAsideJustNow(), damaged].filter(Boolean).join(' ');
     const isRecord = typeof data === 'object' && data !== null && !Array.isArray(data);
-    const answer = historyProblem && isRecord ? { ...data, historyProblem } : data;
+    const answer = historyProblem && isRecord ? { historyProblem, ...data } : data;
     // Each picture as a file of this computer, wherever a comment or reply is given.
     const root =
       projectRoot ??
@@ -1264,7 +1343,7 @@ export function createProgram(): Command {
           // Keep the recorded root when discovery cannot decide.
         }
 
-        const historyProblem = putAsideFromHistory(root);
+        const historyProblem = historyProblemOf(root, log.files);
         const nameTaken = nameProblemIn(root, log.files);
         const missing = missingParts(log.files);
 
@@ -1551,7 +1630,14 @@ export function createProgram(): Command {
                       follows: {
                         comments: comment.follows.commentIds.flatMap((earlier) => {
                           const asked = state.comments.get(earlier);
-                          return asked ? [{ id: earlier, body: asked.body }] : [];
+                          return asked
+                            ? [
+                                {
+                                  ...{ id: earlier, body: asked.body },
+                                  ...toldQuotes(asked.body, asked.checkedQuote),
+                                },
+                              ]
+                            : [];
                         }),
                         [followsRejected(state, comment) ? 'rejected' : 'accepted']:
                           comment.follows.revisionIds,
@@ -1643,9 +1729,12 @@ export function createProgram(): Command {
     )
     .option(
       '--cites <key>',
-      "The comment gives a cited paper's own words: its citation key, with --cited-page and --cited-words. PalimTeX checks that the words are on that page, refuses the comment when they are not, and puts them with the page at its end",
+      "The comment gives a cited paper's own words: its citation key, with --cited-page and --cited-words. PalimTeX checks that the words are on that page, refuses the comment when they are not, and puts them with the page at its end, recorded as checked (`checkedQuote`)",
     )
-    .option('--cited-page <n>', "The page of that reference's PDF, counted from its first page")
+    .option(
+      '--cited-page <n>',
+      "The page of that reference's PDF, counted from its first page; the first of the two when the words run on to the next",
+    )
     .option('--cited-words <text>', 'One passage of that page, word for word')
     .option('--picture <file>', PICTURE_HELP, eachPicture)
     .action(
@@ -1694,14 +1783,19 @@ export function createProgram(): Command {
             suggestedTodoType: opts.suggestTodo,
             pictures,
           });
-          if (!quote) return createComment(root, actor, input(placeOfComment(opts, readSource())));
+          if (!quote) {
+            const anchor = placeOfComment(opts, readSource());
+            return withToldQuotes(createComment(root, actor, input(anchor)));
+          }
 
           // Refused before a PDF is read when there is no such place, and worked out again after:
           // the file may have been saved meanwhile.
           const asked = readSource();
           placeOfComment(opts, asked);
           const comment = () => input(placeOfComment(opts, asked, readSource()));
-          return createCommentQuoting(root, actor, comment, quote(), timeLimit());
+          return createCommentQuoting(root, actor, comment, quote(), timeLimit()).then(
+            withToldQuotes,
+          );
         };
         // Reading a PDF takes a moment; any other comment is added as ever, at once.
         return quote ? runAsyncAction(async () => prepare()) : runAction(prepare);
@@ -1737,11 +1831,13 @@ export function createProgram(): Command {
           if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
             throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
           }
-          return replyComment(root, by(root, opts), id, opts.body, {
-            markNeedsClarification: opts.needsClarification,
-            ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
-            pictures: readPictures(opts.picture),
-          });
+          return withToldQuotes(
+            replyComment(root, by(root, opts), id, opts.body, {
+              markNeedsClarification: opts.needsClarification,
+              ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
+              pictures: readPictures(opts.picture),
+            }),
+          );
         }),
     );
 
@@ -1873,10 +1969,12 @@ export function createProgram(): Command {
     )
     .action((opts: { brief: boolean; lookAgain: boolean }) =>
       runAsyncAction(async () => {
-        const list = await lookForReferences(paperRoot(), {
-          again: opts.lookAgain,
-          timeIsUp: timeLimit(),
-        });
+        const [root, timeIsUp] = [paperRoot(), timeLimit()];
+        const list = await lookForReferences(root, { again: opts.lookAgain, timeIsUp });
+        // What cannot be recorded now (another program holds the history) is by a later look.
+        if (list.finished) {
+          await checkEarlierQuotes(root, { timeIsUp, looked: list }).catch(() => undefined);
+        }
         if (opts.brief) return briefReferences(list);
         return list.finished ? list : { ...list, next: STILL_READING };
       }),
@@ -1884,7 +1982,7 @@ export function createProgram(): Command {
   referencesCmd
     .command('confirm <key>')
     .description(
-      "The person's answer about a reference: which PDF it is when that is Not sure, or that a PDF is not the paper (--none), also one that was found by its title, first author and year. An agent asks the person and never answers for them",
+      "The person's answer about a reference: which PDF it is when that is Not sure, or that a PDF is not the paper (--none), also one that was found by what is on its first page. An agent asks the person and never answers for them",
     )
     .option('--pdf <path>', 'The PDF it is; needed when several are possible')
     .option('--none', 'None of the possible PDFs is this reference, nor the one found', false)
@@ -2213,6 +2311,7 @@ export function createProgram(): Command {
         "Accept pending revision(s) into canonical files: a person's (--human-confirm), or an agent's on the person's quoted instruction",
       )
       .option('--human-confirm', "The person's own confirmation", false)
+      .option(...REPLACE_CHANGED)
       .option('--reason <text>', 'Optional acceptance note'),
   ).action((ids: string[], opts: DecisionCommandOptions) =>
     runAction(() => {
@@ -2224,7 +2323,7 @@ export function createProgram(): Command {
       );
       return withCurrentCopies(
         root,
-        withAppliedNotice(acceptRevisions(root, actor, ids, { reason: opts.reason })),
+        withAppliedNotice(accepting(opts, (how) => acceptRevisions(root, actor, ids, how))),
       );
     }),
   );
@@ -2328,6 +2427,7 @@ export function createProgram(): Command {
         "Accept all pending revisions in a batch (ones already in the file are skipped and named): a person's (--human-confirm), or an agent's on the person's quoted instruction",
       )
       .option('--human-confirm', "The person's own confirmation", false)
+      .option(...REPLACE_CHANGED)
       .option('--reason <text>', 'Optional acceptance note'),
   ).action((id: string, opts: DecisionCommandOptions) =>
     runAction(() => {
@@ -2339,7 +2439,7 @@ export function createProgram(): Command {
       );
       return withCurrentCopies(
         root,
-        withAppliedNotice(acceptBatch(root, actor, id, { reason: opts.reason })),
+        withAppliedNotice(accepting(opts, (how) => acceptBatch(root, actor, id, how))),
       );
     }),
   );
@@ -2676,8 +2776,11 @@ export function createProgram(): Command {
       runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const { keptTexts, ...recovered } = await recoverAccept(root);
+        // What it does not put right is said here too: this is where a person looks for it.
+        const historyProblem = historyProblemOf(root, historyFilesOf(root));
         const transaction = {
           ...recovered,
+          ...(historyProblem ? { historyProblem } : {}),
           ...(keptTexts ? { keptTexts: keptTexts.map(asListed) } : {}),
         };
         try {
@@ -3059,18 +3162,32 @@ export function createProgram(): Command {
     .description('Set the automatic checkpoint taken when you come back after days away')
     .option('--automatic-after-days <count>', 'Days away before one is taken (0: never)')
     .option('--automatic-keep <count>', 'Automatic checkpoints kept (1 or more)')
-    .action((opts: { automaticAfterDays?: string; automaticKeep?: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const count = (value: string | undefined) =>
-          value === undefined ? undefined : Number(value);
-        return updateCheckpointSettings(root, {
-          ...(opts.automaticAfterDays !== undefined
-            ? { automaticAfterDays: count(opts.automaticAfterDays) }
-            : {}),
-          ...(opts.automaticKeep !== undefined ? { automaticKept: count(opts.automaticKeep) } : {}),
-        });
-      }),
+    .option('--author <name>', PERSON)
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action(
+      (
+        opts: { automaticAfterDays?: string; automaticKeep?: string } & {
+          author?: string;
+          actorKind: string;
+        },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const count = (value: string | undefined) =>
+            value === undefined ? undefined : Number(value);
+          return updateCheckpointSettings(
+            root,
+            {
+              ...(opts.automaticAfterDays !== undefined
+                ? { automaticAfterDays: count(opts.automaticAfterDays) }
+                : {}),
+              ...(opts.automaticKeep !== undefined
+                ? { automaticKept: count(opts.automaticKeep) }
+                : {}),
+            },
+            { by: actorOf(root, opts) },
+          );
+        }),
     );
 
   // 12d. kept-texts
@@ -3107,6 +3224,13 @@ export function createProgram(): Command {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const kept = findKeptText(root, { kind: 'system', name: 'palimtex' }, id);
         const { bytes, ...listed } = kept;
+        if (kept.from === 'replaced-file') {
+          return {
+            ...asListed(listed),
+            bytes: bytes.length,
+            notice: `This is a file as a whole, not a text to be read. “palimtex kept-texts put-back ${kept.id}” puts it back as ${kept.file}; the file there now is kept first.`,
+          };
+        }
         if (!opts.diff) return { ...asListed(listed), text: decodePaperText(bytes).text };
         const diff = keptTextDiff(root, kept);
         if (diff === undefined) {
@@ -3399,7 +3523,9 @@ export function createProgram(): Command {
     );
   pdfArchiveCmd
     .command('configure')
-    .description('Update PDF archive retention settings')
+    .description(
+      'Set the rules for what to keep; without any, a person takes them as the settings have them now, also where they keep less than what was last set',
+    )
     .option('--recent <count>', 'Recent successful builds retained per stream')
     .option(
       '--daily-days <count>',
@@ -3413,7 +3539,9 @@ export function createProgram(): Command {
       '--cleanup <mode>',
       'automatic (remove unprotected archived PDFs after each render) or manual',
     )
-    .action((opts: { recent?: string; dailyDays?: string; textDays?: string; cleanup?: string }) =>
+    .option('--author <name>', PERSON)
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action((opts: ConfigureArchiveOptions) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const parseCount = (value: string | undefined, label: string): number | undefined => {
@@ -3431,12 +3559,16 @@ export function createProgram(): Command {
         ) {
           throw new CliError('INVALID_RETENTION', '--cleanup must be automatic or manual');
         }
-        return updatePdfArchiveSettings(root, {
-          recentBuilds: parseCount(opts.recent, '--recent'),
-          dailyCanonicalDays: parseCount(opts.dailyDays, '--daily-days'),
-          dailyTextVersionDays: parseCount(opts.textDays, '--text-days'),
-          ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
-        });
+        return updatePdfArchiveSettings(
+          root,
+          {
+            recentBuilds: parseCount(opts.recent, '--recent'),
+            dailyCanonicalDays: parseCount(opts.dailyDays, '--daily-days'),
+            dailyTextVersionDays: parseCount(opts.textDays, '--text-days'),
+            ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
+          },
+          { by: actorOf(root, opts) },
+        );
       }),
     );
   pdfArchiveCmd
@@ -3462,12 +3594,15 @@ export function createProgram(): Command {
       ) =>
         runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
-          if (opts.dryRun) return planPdfArchiveCleanup(root);
-          // Thing by thing: the app or VS Code can have the same paper open (KF D139).
-          return cleanupPdfArchiveAsync(root, actorOf(root, opts), {
-            forceBuildIds: opts.force,
-            asItIs: opts.asItIs,
-          });
+          const said = opts.dryRun
+            ? planPdfArchiveCleanup(root)
+            : // Thing by thing: the app or VS Code can have the same paper open (KF D139).
+              await cleanupPdfArchiveAsync(root, actorOf(root, opts), {
+                forceBuildIds: opts.force,
+                asItIs: opts.asItIs,
+              });
+          const isLower = said.notChecked?.some(({ what }) => what === 'rules') ?? false;
+          return { ...said, ...(isLower ? { next: SET_KEEP_RULES } : {}) };
         }),
     );
   pdfArchiveCmd

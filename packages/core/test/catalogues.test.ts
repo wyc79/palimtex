@@ -33,6 +33,7 @@ const CATALOGUES = [
   'packages/app/src/agent',
   'packages/app/src/host/vscode',
   'packages/app/src/shared',
+  'packages/app/src/speech',
   'packages/app/src/workbench',
   'scripts/webview-scenarios',
   'scripts/vscode-scenarios',

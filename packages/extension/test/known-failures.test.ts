@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  describeDamagedLines,
   type Comment,
   type EventActor,
   type PdfBuildRecord,
@@ -23,11 +24,14 @@ import {
   answerAgentRequest,
   answerCheck,
   anchorSpan,
+  captureSession,
   captureSourceSnapshot,
   checkRevisionsAgainstDisk,
   createComment,
+  createCommentQuoting,
   getPdfBuildStatus,
   initProject,
+  listKeptTexts,
   listNativePdfNotes,
   MACHINE_DIR_ENV,
   makeOp,
@@ -47,6 +51,7 @@ import {
   setProjectRoots,
   sha256,
   stageAsset,
+  startSession,
   supersedeRevisions,
   transact,
   untrackedPdfRecordOf,
@@ -57,6 +62,13 @@ import {
 } from '@palimtex/core';
 import { idNamePartOf } from '../../core/src/events/ids.js';
 import { withoutComputer } from '../../core/src/events/names.js';
+import {
+  atComputer,
+  damageLine,
+  filesOfComputers,
+  ownFile,
+} from '../../core/test/support/history.js';
+import { putPdf } from '../../core/test/support/invented-pdfs.js';
 import { nth } from '../../core/test/support/numbers.js';
 import {
   type PdfCommentDraft,
@@ -67,6 +79,7 @@ import {
   localTimeLabel,
 } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
+import { runBulkReview } from '../src/bulk-review.js';
 import { asShown } from '../src/shown.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { describeChanges, projectFiles } from '../src/project-updates.js';
@@ -167,6 +180,7 @@ vi.mock('../../core/src/project/index.js', async (importOriginal) => {
 });
 
 import { activate } from '../src/extension.js';
+import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { ProjectInitializationGate } from '../src/project-initialization.js';
 import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
@@ -733,6 +747,496 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
     const state = readCurrentState(dir);
     expect(state.revisions.get(ok!)!.status).toBe('accepted');
     expect(state.revisions.get(stale!)!.status).toBe('conflicting');
+  });
+});
+
+describe('KF-D163 Accept all accepts nothing when one suggestion of a group is out of date', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  interface Change {
+    find: string;
+    instead: string;
+    group?: string;
+    after?: string;
+    file?: string;
+  }
+  /** An agent's suggestions, or somebody else's, one after the other; the numbers of all. */
+  function suggested(dir: string, changes: Change[], by: EventActor = AGENT): string[] {
+    return changes.reduce<string[]>((ids, { find, instead, group, after, file = FINDINGS }) => {
+      const text = fs.readFileSync(path.join(dir, file), 'utf8');
+      const at = text.indexOf(find);
+      const before = changes.findIndex((one) => one.find === after);
+      const { revisions } = proposeRevisions(dir, by, {
+        batchName: find,
+        revisions: [
+          {
+            sourceOps: [makeOp(text, file, at, at + find.length, instead, 'replace')],
+            explanation: find,
+            ...(group ? { groupId: group } : {}),
+            ...(after ? { dependsOnRevisionIds: [ids[before]!] } : {}),
+          },
+        ],
+      });
+      return [...ids, revisions[0]!.revisionId];
+    }, []);
+  }
+  /** The person changes these words in the file themselves: a suggestion on them is out of date. */
+  function change(dir: string, words: string, instead: string, relPath = FINDINGS) {
+    const file = path.join(dir, relPath);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(words, instead));
+  }
+  const textOf = (dir: string, relPath = FINDINGS) =>
+    fs.readFileSync(path.join(dir, relPath), 'utf8');
+  const statuses = (dir: string, ids: string[]) =>
+    ids.map((id) => readCurrentState(dir).revisions.get(id)!.status);
+  const acceptAll = async (dir: string, ids: string[]) => {
+    vscodeState.warningAnswers.push('Accept');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids });
+    return sidebar;
+  };
+  const CUT = { find: 'shortened', instead: 'cut' };
+  const GROUP = [
+    { find: 'second layout', instead: 'later layout', group: 'layouts' },
+    { find: 'slowest station', instead: 'longest station', group: 'layouts' },
+    { find: 'Error rates', instead: 'Error counts', group: 'layouts' },
+  ];
+  const REJECT_IT = '1 conflicting suggestion is skipped: reject it or suggest the change again.';
+
+  it('original: the group is left out, the question says so, and everything else is accepted', async () => {
+    const dir = project();
+    const ids = suggested(dir, [...GROUP, CUT]);
+    change(dir, 'slowest station', 'station on the left');
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${REJECT_IT} 2 suggestions that can only be accepted together with it are left out too.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'conflicting', 'pending', 'accepted']);
+    expect(textOf(dir)).toContain('second layout');
+    expect(textOf(dir)).not.toContain('shortened');
+  });
+
+  it('v1: so are those made one on top of another, when one of them is out of date', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      { find: 'second layout', instead: 'later layout' },
+      { find: 'slowest station', instead: 'longest station', after: 'second layout' },
+      { find: 'Error rates', instead: 'Error counts', after: 'slowest station' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    change(dir, 'slowest station', 'station on the left');
+    const before = textOf(dir);
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    // Whether it fits is not known before the first is in the file: it is asked of the text then.
+    expect(vscodeState.warningDetails[0]).toContain(
+      '2 suggestions made one on top of another do not fit the text as it is now and are skipped: decide on them one by one, on their cards. 1 suggestion that can only be accepted together with one of them is left out too.',
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'pending', 'pending', 'accepted']);
+    expect(textOf(dir)).toBe(before);
+  });
+
+  /** The steps of a staged copy, each captured on top of the one before. */
+  function steps(dir: string, ...changes: Array<[words: string, instead: string]>): string[] {
+    const { session, stagingDir } = startSession(dir, AGENT);
+    return changes.map(([words, instead]) => {
+      const staged = path.join(stagingDir, FINDINGS);
+      fs.writeFileSync(staged, fs.readFileSync(staged, 'utf8').replace(words, instead));
+      const captured = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+      return captured.revisions[0]!.revisionId;
+    });
+  }
+
+  it('v7: a longer or shorter change higher up, listed before the steps of a staged copy, goes in with them', async () => {
+    for (const instead of ['The second and by far the better', 'A']) {
+      const dir = project();
+      const above = suggested(dir, [{ find: 'The second', instead }], HUMAN);
+      const [first, second] = [
+        ['slowest station', 'longest station'],
+        ['Error rates by shift', 'Counts'],
+      ] as const;
+      const ids = [...above, ...steps(dir, [...first], [...second])];
+      vscodeState.warnings.length = 0;
+      const sidebar = await acceptAll(dir, ids);
+      expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+      expect(vscodeState.warnings).toEqual(['Accept 3 suggestions?']);
+      expect(statuses(dir, ids)).toEqual(['accepted', 'accepted', 'accepted']);
+      expect(textOf(dir)).toContain(`${instead} layout shortened the longest station`);
+      expect(textOf(dir)).toContain('Counts are reported');
+    }
+  });
+
+  it('v8: two that wait on the same words are left to the person, and the rest goes in', async () => {
+    const dir = project();
+    const ids = suggested(dir, [{ find: 'slowest station', instead: 'longest station' }, CUT]);
+    const [other] = suggested(dir, [{ find: 'slowest', instead: 'last' }], HUMAN);
+    const sidebar = await acceptAll(dir, [...ids, other!]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `2 suggestions change the same words and are skipped: ${asShown(dir, ids[0]!)} and ${asShown(dir, other!)}. Choose between them on their cards.`,
+    );
+    expect(statuses(dir, [...ids, other!])).toEqual(['pending', 'accepted', 'pending']);
+  });
+
+  it('v9: what the question says is what is done: one of a group that the list does not show is named', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      { find: 'second layout', instead: 'later layout', group: 'both' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', group: 'both', file: SUPP },
+    ]);
+    await acceptAll(dir, [ids[0]!]);
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `This includes 1 more suggestion that can only be accepted together with them: ${SUPP} (1).`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted']);
+  });
+
+  it('v10: text put in while the question is open: nothing goes in half, and it is said in words', async () => {
+    const dir = project();
+    const ids = steps(
+      dir,
+      ['second layout', 'later layout'],
+      ['slowest station', 'longest station'],
+    );
+    const before = 'A sentence came in first. The second layout';
+    await expect(
+      runBulkReview(dir, HUMAN, { action: 'acceptSuggestions', ids }, async (message) => {
+        expect(message).toBe('Accept 2 suggestions?');
+        change(dir, 'The second layout', before);
+        return true;
+      }),
+    ).rejects.toThrow(/^The text was changed while you were asked, so nothing was accepted\./);
+    expect(statuses(dir, ids)).toEqual(['pending', 'pending']);
+    expect(textOf(dir)).toContain(`${before} shortened the slowest station`);
+  });
+
+  it('v6: so are the steps of a staged copy when text came in above them, and none of them is lost', async () => {
+    const dir = project();
+    const [other] = suggested(dir, [
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    const chain = steps(
+      dir,
+      ['second layout', 'later layout'],
+      ['slowest station', 'longest station'],
+    );
+    change(dir, 'The second layout', 'A sentence came in first. The second layout');
+    await acceptAll(dir, [...chain, other!]);
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain('2 suggestions made one on top of another');
+    // Accepted without the second, the first could take away the words that one is found by.
+    expect(statuses(dir, [...chain, other!])).toEqual(['pending', 'pending', 'accepted']);
+    expect(textOf(dir)).toContain('first. The second layout shortened the slowest station');
+  });
+
+  it('v2: also when the list does not show the one out of date, as with one document chosen', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      { find: 'second layout', instead: 'later layout', group: 'both' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', group: 'both', file: SUPP },
+      CUT,
+    ]);
+    change(dir, 'Error rate by shift.', 'Mistakes by shift.', SUPP);
+    // The page has not heard of the change yet either.
+    const sidebar = await acceptAll(dir, [ids[0]!, ids[2]!]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${REJECT_IT} 1 suggestion that can only be accepted together with it is left out too.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'conflicting', 'accepted']);
+  });
+
+  it('v3: with nothing else to accept it is said why, and nobody is asked', async () => {
+    const dir = project();
+    const ids = suggested(dir, GROUP);
+    change(dir, 'slowest station', 'station on the left');
+    const before = textOf(dir);
+    const sidebar = await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual([]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')?.message).toBe(
+      `Nothing here can be accepted now. ${REJECT_IT} 2 suggestions that can only be accepted together with it are left out too.`,
+    );
+    expect(textOf(dir)).toBe(before);
+  });
+
+  it('v4: one of the group whose words are in the file already holds nobody back', async () => {
+    const dir = project();
+    const ids = suggested(dir, [...GROUP, CUT]);
+    change(dir, 'slowest station', 'longest station');
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual(['Accept 3 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain('1 suggestion already in the file is skipped');
+    expect(vscodeState.warningDetails[0]).not.toContain('left out');
+    expect(statuses(dir, ids)).toEqual(['accepted', 'already_applied', 'accepted', 'accepted']);
+  });
+
+  const LAYOUT = 'src/figures/main/diagram.png';
+  const CURVE = 'src/figures/supp/curve_a.png';
+  /** Another picture suggested for one of the paper's; `isOld`: by 0.1, which did not note over which. */
+  function picture(
+    dir: string,
+    relPath: string,
+    bytes: string,
+    { by = AGENT, group, isOld }: { by?: EventActor; group?: string; isOld?: true } = {},
+  ): string {
+    const drawn = path.join(dir, 'drawn.png');
+    fs.writeFileSync(drawn, bytes);
+    const { replacesSha256, ...op } = stageAsset(dir, drawn, relPath, 'replace_asset');
+    fs.rmSync(drawn);
+    const { revisions } = proposeRevisions(dir, by, {
+      revisions: [
+        {
+          assetOps: [{ ...op, ...(isOld ? {} : { replacesSha256 }) }],
+          explanation: 'Larger labels',
+          ...(group ? { groupId: group } : {}),
+        },
+      ],
+    });
+    return revisions[0]!.revisionId;
+  }
+  const put = (dir: string, relPath: string, bytes: string) =>
+    fs.writeFileSync(path.join(dir, relPath), bytes);
+  /** Every file of the folder with what it holds: the paper, the history, staged copies, kept texts. */
+  const everything = (dir: string) =>
+    Object.fromEntries(
+      (fs.readdirSync(dir, { recursive: true }) as string[])
+        .filter((name) => fs.statSync(path.join(dir, name)).isFile())
+        .map((name) => [name, sha256(fs.readFileSync(path.join(dir, name)))]),
+    );
+  /** What the question says when it is answered No, which must leave everything as it was. */
+  async function askedInVain(dir: string, ids: string[]): Promise<string> {
+    const before = everything(dir);
+    let said = '';
+    await runBulkReview(dir, HUMAN, { action: 'acceptSuggestions', ids }, async (...words) => {
+      said = words.join(' ');
+      return false;
+    });
+    expect(everything(dir)).toEqual(before);
+    return said;
+  }
+
+  it('v13: a picture changed since is left out with its group, the rest goes in, and nothing is kept for it', async () => {
+    const dir = project();
+    const ids = [
+      ...suggested(dir, [CUT, { ...GROUP[0]!, group: 'drawn' }]),
+      picture(dir, LAYOUT, 'by the agent', { group: 'drawn' }),
+      picture(dir, CURVE, 'by the agent too'),
+    ];
+    put(dir, LAYOUT, 'by the person');
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `1 suggestion is skipped, as ${LAYOUT} was changed after it was suggested: decide on it on its card. 1 suggestion that can only be accepted together with it is left out too.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'pending', 'pending', 'accepted']);
+    expect([textOf(dir, LAYOUT), textOf(dir, CURVE)]).toEqual([
+      'by the person',
+      'by the agent too',
+    ]);
+    expect(listKeptTexts(dir)).toEqual([]);
+
+    // With nothing else to accept nobody is asked, and its card says from then on what it is about.
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toHaveLength(1);
+    const again = openSidebar(dir, HUMAN);
+    await again.send({ type: 'bulk', action: 'acceptSuggestions', ids: [ids[2]!] });
+    expect(lastPosted(again.posted, 'sidebar.error')?.message).toBe(
+      `Nothing here can be accepted now. 1 suggestion is skipped, as ${LAYOUT} was changed after it was suggested: decide on it on its card.`,
+    );
+    const card = () =>
+      again.posted
+        .filter((msg) => msg.type === 'sidebar.snapshot')
+        .at(-1)
+        ?.snapshot.pendingBatches.flatMap((batch) => batch.revisions)
+        .find(({ revisionId }) => revisionId === ids[2]);
+    await vi.waitFor(() => expect(card()?.changedFiles).toMatchObject([{ relPath: LAYOUT }]));
+  });
+
+  it('v14: what changes a locked file is left out, also behind a link, and the rest goes in', async () => {
+    const dir = project();
+    const linked = 'src/sections/linked.tex';
+    fs.symlinkSync('findings.tex', path.join(dir, linked));
+    const ids = [
+      ...suggested(dir, [
+        { ...CUT, file: linked },
+        { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+      ]),
+      picture(dir, LAYOUT, 'by the agent'),
+    ];
+    for (const relPath of [FINDINGS, LAYOUT]) fs.chmodSync(path.join(dir, relPath), 0o444);
+    const before = textOf(dir);
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `2 suggestions are skipped, as ${linked} and ${LAYOUT} are locked and cannot be changed: allow changes to the files, then accept them.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'accepted', 'pending']);
+    expect(textOf(dir)).toBe(before);
+    fs.chmodSync(path.join(dir, FINDINGS), 0o644);
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted', 'pending']);
+  });
+
+  it('v15: of one file under two names the changes under its own name go in, the others are left for afterwards', async () => {
+    const linked = 'src/sections/linked.tex';
+    const paper = () => {
+      const dir = project();
+      fs.symlinkSync('findings.tex', path.join(dir, linked));
+      return dir;
+    };
+    const dir = paper();
+    const ids = suggested(dir, [
+      { find: 'slowest station', instead: 'longest station', file: linked },
+      CUT,
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `1 suggestion is skipped, as it changes ${FINDINGS} under another name, ${linked}: accept it on its card once the others are in the file.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['pending', 'accepted', 'accepted']);
+    expect(fs.lstatSync(path.join(dir, linked)).isSymbolicLink()).toBe(true);
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted', 'accepted']);
+    expect(textOf(dir)).toContain('cut the longest station');
+
+    // The same change under both is one change, and both go in.
+    const same = paper();
+    const both = suggested(same, [CUT, { ...CUT, file: linked }]);
+    vscodeState.warnings.length = 0;
+    await acceptAll(same, both);
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(statuses(same, both)).toEqual(['accepted', 'accepted']);
+  });
+
+  it('v16: two pictures for one place are left to the person, but not those one was made from the other', async () => {
+    const dir = project();
+    const [cut] = suggested(dir, [CUT]);
+    const two = [
+      picture(dir, LAYOUT, 'by the agent'),
+      picture(dir, LAYOUT, 'by another', { by: { kind: 'agent', name: 'other-agent' } }),
+    ];
+    // One session that draws the other picture twice.
+    const { session, stagingDir } = startSession(dir, AGENT);
+    const twice = ['a first try', 'a better one'].map((bytes) => {
+      fs.writeFileSync(path.join(stagingDir, CURVE), bytes);
+      const step = captureSession(dir, AGENT, session.sessionId, { incremental: true });
+      return step.revisions[0]!.revisionId;
+    });
+    const ids = [cut!, ...two, ...twice];
+    await askedInVain(dir, ids);
+    const sidebar = await acceptAll(dir, ids);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(vscodeState.warnings).toEqual(['Accept 3 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `2 suggestions are skipped, as each has another version of ${LAYOUT}: ${asShown(dir, two[0]!)} and ${asShown(dir, two[1]!)}. Choose between them on their cards.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'pending', 'pending', 'accepted', 'accepted']);
+    expect(textOf(dir, CURVE)).toBe('a better one');
+  });
+
+  it('v17: a file of which nobody can tell is kept first, which is said; one that cannot be kept is left out', async () => {
+    const dir = project();
+    const ids = [...suggested(dir, [CUT]), picture(dir, LAYOUT, 'by the agent', { isOld: true })];
+    put(dir, LAYOUT, 'by the person');
+    const snapshots = path.join(dir, 'palimtex', 'snapshots');
+    fs.mkdirSync(snapshots, { recursive: true });
+    // It could be kept, and is not before the person says yes.
+    expect(await askedInVain(dir, ids)).toContain('Accept 2 suggestions?');
+    fs.chmodSync(snapshots, 0o555);
+    try {
+      expect(await askedInVain(dir, ids)).toContain('Accept 1 suggestion?');
+      await acceptAll(dir, ids);
+    } finally {
+      fs.chmodSync(snapshots, 0o755);
+    }
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `1 suggestion is skipped, as ${LAYOUT} cannot be kept as an earlier version before it is replaced: decide on it on its card.`,
+    );
+    expect(statuses(dir, ids)).toEqual(['accepted', 'pending']);
+    expect(textOf(dir, LAYOUT)).toBe('by the person');
+
+    vscodeState.infos.length = 0;
+    vscodeState.infoAnswers.push('Put It Back');
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted']);
+    expect(vscodeState.infos).toEqual([
+      expect.stringMatching(
+        /^PalimTeX: The src\/figures\/main\/diagram\.png that was replaced is kept/,
+      ),
+    ]);
+    await vi.waitFor(() => expect(textOf(dir, LAYOUT)).toBe('by the person'));
+  });
+
+  it('v18: whatever else an accept is refused for is said before the question, not after it', async () => {
+    const dir = project();
+    const ids = [...suggested(dir, [CUT]), picture(dir, LAYOUT, 'by the agent')];
+    fs.rmSync(path.join(dir, 'palimtex', 'staging'), { recursive: true });
+    const sidebar = await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual([]);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeDefined();
+    expect(statuses(dir, ids)).toEqual(['pending', 'pending']);
+  });
+
+  it('v20: with a line of the history that cannot be read the question says so; an agent is refused before it', async () => {
+    const dir = project();
+    const ids = suggested(dir, [CUT, GROUP[0]!]);
+    comment(dir, FINDINGS, 'slowest station');
+    const file = ownFile(dir);
+    const whole = fs.readFileSync(file);
+    damageLine(file, -1);
+    const LINE_OUT =
+      'A line of this paper’s history cannot be read: one of these may have been decided on it, or belong together with one that does not show.';
+    expect(await askedInVain(dir, ids)).toMatch(
+      new RegExp(`^Accept 2 suggestions\\?.*${LINE_OUT}`),
+    );
+
+    const agent = { ...AGENT, onBehalfOf: 'Ann', instruction: 'accept all of them' };
+    const before = everything(dir);
+    const asked = vi.fn(async () => true);
+    await expect(
+      runBulkReview(dir, agent, { action: 'acceptSuggestions', ids }, asked),
+    ).rejects.toThrow(/It cannot be told whether agents may decide in this paper/);
+    expect(asked).not.toHaveBeenCalled();
+    expect(everything(dir)).toEqual(before);
+
+    await acceptAll(dir, ids);
+    expect(statuses(dir, ids)).toEqual(['accepted', 'accepted']);
+    fs.writeFileSync(file, whole);
+    expect(vscodeState.warningDetails[0]).toContain(LINE_OUT);
+  });
+
+  it('v5: two out of date, one of them in a group: another group goes in whole', async () => {
+    const dir = project();
+    const ids = suggested(dir, [
+      ...GROUP.slice(0, 2),
+      { find: 'Error rates', instead: 'Error counts', group: 'errors' },
+      { ...CUT, group: 'errors' },
+      { find: 'Error rate by shift.', instead: 'Errors by shift.', file: SUPP },
+    ]);
+    change(dir, 'slowest station', 'station on the left');
+    change(dir, 'Error rate by shift.', 'Mistakes by shift.', SUPP);
+    await acceptAll(dir, ids);
+    expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain(
+      '2 conflicting suggestions are skipped: reject them or suggest the change again. 1 suggestion that can only be accepted together with one of them is left out too.',
+    );
+    expect(statuses(dir, ids)).toEqual([
+      ...['pending', 'conflicting', 'accepted', 'accepted'],
+      'conflicting',
+    ]);
   });
 });
 
@@ -4009,7 +4513,9 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
         requestId: 'accept-2',
       });
       expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
-        message: expect.stringContaining('conflicting'),
+        message: expect.stringMatching(
+          / does not fit the paper any more\. .* Nothing was changed\. /,
+        ),
       });
       expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'accept-2' });
       expect(textOf(dir)).toBe(before);
@@ -4097,12 +4603,34 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       expect(vscodeState.warnings).toEqual([
         'Accept 2 suggestions and resolve the comment they answer?',
       ]);
+      // By its name on its card, not by its number (KF D164).
       expect(vscodeState.warningDetails[0]).toContain(
-        `${c2} stays open: the agent has not answered what you wrote there.`,
+        ` ${asShown(dir, c2)} stays open: the agent has not answered what you wrote there.`,
       );
       expect(card(dir, c1).status).toBe('resolved');
       expect(snap(dir).openComments.map((c) => c.commentId)).toEqual([c2]);
       expect(snap(dir).unsent.map((item) => item.body)).toEqual(['And by line.']);
+    });
+
+    it('KF-D164 v1: the question calls what stays open what its card calls it, and shows no number of a record', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      const c3 = comment(dir, FINDINGS, 'second layout', 'Which one?');
+      suggest(dir, c3, 'second layout', 'later layout');
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'And by line.' });
+      await sidebar.send({ type: 'comment.reply', commentId: c3, body: 'The one of May.' });
+      vscodeState.warningAnswers.push(YES);
+      const ids = ['REV-001', 'REV-002', 'REV-003'].map((id) => nth(dir, id));
+      await sidebar.send({ ...acceptAll, ids });
+      const { shown } = snap(dir);
+      const [detail] = vscodeState.warningDetails;
+      expect(shown[c2]).toMatch(new RegExp(`^${HUMAN.name} · \\d+$`));
+      expect(detail).toContain(
+        ` ${shown[c2]} and ${shown[c3]} stay open: the agent has not answered what you wrote there.`,
+      );
+      expect(detail).not.toMatch(/C-?[a-z0-9]*-?\d{3}/);
+      expect(card(dir, c1).status).toBe('resolved');
     });
 
     it('v2: cancelled, nothing is accepted or resolved', async () => {
@@ -5741,6 +6269,58 @@ describe('KF-D81 "it should have some minimal capability of changing and making 
     expect(decodeURIComponent(last.projectUri!)).toContain(dir);
   });
 
+  it('KF-D158 v10: drawn again since, Accept says so on its card, and Accept anyway keeps the newer one', async () => {
+    const { dir, revisionId, staged } = withPicture();
+    const png = path.join(dir, FIGURE);
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'sidebar.ready' });
+    const card = () => {
+      const last = sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1)!;
+      return last.snapshot.pendingBatches
+        .flatMap((batch) => batch.revisions)
+        .find((rev) => rev.revisionId === revisionId);
+    };
+    expect(card()).not.toHaveProperty('changedFiles');
+
+    fs.writeFileSync(png, 'drawn again by the person');
+    await sidebar.send({ type: 'revision.accept', revisionIds: [revisionId], resolve: true });
+    const [refused] = sidebar.posted.filter((msg) => msg.type === 'sidebar.error');
+    expect(refused!.message).toMatch(
+      /^src\/figures\/layout\.png was changed after its replacement was suggested, .*accept it anyway/,
+    );
+    expect(fs.readFileSync(png, 'utf8')).toBe('drawn again by the person');
+    // The list was told too, so the card says it from now on, with another button.
+    await vi.waitFor(() =>
+      expect(card()?.changedFiles).toEqual([
+        { relPath: FIGURE, sha256: sha256('drawn again by the person') },
+      ]),
+    );
+
+    // Both can be looked at where the card draws neither.
+    const opened = vi.spyOn(vscode.env, 'openExternal');
+    await sidebar.send({ type: 'revision.showFiles', revisionId });
+    expect(opened.mock.calls.map(([uri]) => uri.fsPath)).toEqual([png, path.join(dir, staged)]);
+    opened.mockRestore();
+
+    vscodeState.infos.length = 0;
+    vscodeState.infoAnswers.push('Put It Back');
+    await sidebar.send({
+      type: 'revision.accept',
+      revisionIds: [revisionId],
+      resolve: true,
+      replaceChanged: true,
+    });
+    expect(readCurrentState(dir).revisions.get(revisionId)!.status).toBe('accepted');
+    expect(vscodeState.infos).toEqual([
+      expect.stringMatching(
+        /^PalimTeX: The src\/figures\/layout\.png that was replaced is kept as an earlier version, “layout\.png as it was before another file took its place, /,
+      ),
+    ]);
+    // Put back at once from that message, and the suggested one is kept in its turn.
+    await vi.waitFor(() => expect(fs.readFileSync(png, 'utf8')).toBe('drawn again by the person'));
+    expect(listKeptTexts(dir)).toHaveLength(2);
+  });
+
   it('v11: once decided, it is a line in the record: no picture is drawn again', () => {
     const { dir, revisionId } = withPicture();
     rejectRevision(dir, HUMAN, revisionId, 'Too thick.');
@@ -6650,6 +7230,100 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
   });
 });
 
+describe('KF-D179 (found while 0.2 was built) one suggestion of a group is out of date: the message does not say that Reject takes the others too', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  const EDITS: Array<[string, string]> = [
+    ['The second layout', 'Layout two'],
+    ['the slowest station', 'the longest station'],
+    ['are reported in', 'are in'],
+  ];
+  const saved = (dir: string) => fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+  /** An agent's suggestions, decided together with `group`; the words of the second one changed. */
+  function outOfDate(dir: string, group?: string): string[] {
+    const text = saved(dir);
+    const { revisions } = proposeRevisions(dir, AGENT, {
+      batchName: 'One idea',
+      revisions: EDITS.map(([find, replacement]) => {
+        const at = text.indexOf(find);
+        return {
+          ...(group ? { groupId: group } : {}),
+          explanation: 'The same word everywhere',
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+        };
+      }),
+    });
+    fs.writeFileSync(path.join(dir, FINDINGS), text.replace(EDITS[1]![0], 'one station'));
+    return revisions.map(({ revisionId }) => revisionId);
+  }
+  const WHY = `The text it changes in ${FINDINGS} was changed after it was suggested.`;
+
+  it('original: it says which one, that they go together, and that Reject turns down all of them', async () => {
+    const dir = project();
+    const ids = outOfDate(dir, 'one-idea');
+    const before = saved(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    for (const resolve of [undefined, true] as const) {
+      const requestId = `accept-${resolve}`;
+      await sidebar.send({
+        type: 'revision.accept',
+        revisionIds: ids,
+        resolve,
+        requestId,
+      } as never);
+      expect(lastPosted(sidebar.posted, 'sidebar.error')).toEqual({
+        type: 'sidebar.error',
+        requestId,
+        message: `${asShown(dir, ids[1]!)} does not fit the paper any more. ${WHY} It goes together with 2 other suggestions, so none was accepted and nothing was changed. Reject turns down all 3 of them; what should still be changed can be suggested again.`,
+      });
+    }
+    expect(saved(dir)).toBe(before);
+    expect(asShown(dir, ids[1]!)).not.toMatch(/\d{3}/);
+    // As it says: the card's Reject is for all of them.
+    const { pendingBatches } = buildSidebarSnapshot(dir, { includeVerify: false });
+    const cards = pendingBatches.flatMap((batch) => batch.revisions);
+    expect(cards.find((card) => card.revisionId === ids[0])?.group).toEqual(ids);
+  });
+
+  it('v1: one on its own is rejected alone, and nothing else is said', async () => {
+    const dir = project();
+    const ids = outOfDate(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'revision.accept', revisionIds: [ids[1]!] } as never);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
+      message: `${asShown(dir, ids[1]!)} does not fit the paper any more. ${WHY} Nothing was changed. Reject it, or suggest the change again.`,
+    });
+  });
+
+  it('v3: the same when a batch is accepted whole', async () => {
+    const dir = project();
+    const ids = outOfDate(dir, 'one-idea');
+    const { batchId } = readCurrentState(dir).revisions.get(ids[0]!)!;
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'batch.accept', batchId } as never);
+    const { message } = lastPosted(sidebar.posted, 'sidebar.error') as unknown as {
+      message: string;
+    };
+    expect(message).toContain(`${asShown(dir, ids[1]!)} does not fit the paper any more.`);
+    expect(message).toContain('Reject turns down all 3 of them');
+  });
+
+  it('v2: the same from a mark in PDF View', async () => {
+    const dir = project();
+    const m = manager(dir, () => Promise.reject(new Error('nothing to build')));
+    const ids = outOfDate(dir, 'one-idea');
+    const original = publish(dir, 'canonical');
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: ids[0]!, action: 'accept' });
+    const said = vscodeState.errors.at(-1);
+    expect(said).toContain(`${asShown(dir, ids[1]!)} does not fit the paper any more.`);
+    expect(said).toContain('Reject turns down all 3 of them');
+    expect(said).not.toMatch(/REV-|conflicting/);
+  });
+});
+
 describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page in the activated extension)', () => {
   it('KF-D124 v11: once the person asked, a PDF built elsewhere is counted on the open page too; before, nothing is', async () => {
     const dir = project();
@@ -6783,5 +7457,283 @@ describe('KF-D124 "Settings sometimes takes over ten seconds to open" (the page 
     // Time enough for the event log's watcher (v11).
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(finished()).toHaveLength(before + 1);
+  });
+});
+
+describe('KF-D154 one damaged line in the history no longer empties the views', () => {
+  const BEN = { kind: 'human' as const, name: 'Ben' };
+  type Panel = (typeof vscodeState.panels)[number];
+  const snapshotOf = (sidebar: Panel) =>
+    (
+      (sidebar.posted as unknown as Array<{ type: string }>)
+        .filter(({ type }) => type === 'sidebar.snapshot')
+        .at(-1) as unknown as { snapshot: SidebarSnapshot }
+    ).snapshot;
+
+  /** The extension activated on the project, with a file of it open and the sidebar. */
+  async function opened(dir: string): Promise<Panel> {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    const file = path.join(dir, MAIN);
+    create('palimtex.documentView', 'article.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() =>
+      expect(sidebar.posted.map(({ type }) => type)).toContain('sidebar.snapshot'),
+    );
+    return sidebar;
+  }
+
+  it('v18: the cards are there, what was said on the lost comment too, and the person is told once', async () => {
+    const dir = project();
+    const mine = comment(dir, MAIN, 'Harbor');
+    const his = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-ben-'));
+    tempDirs.push(his);
+    const anchor = { relPath: MAIN, from: 0, to: 9 };
+    const lost = atComputer(his, () => {
+      const { commentId } = createComment(dir, BEN, { body: 'Which harbor?', anchor });
+      createComment(dir, BEN, { body: 'And which boats?', anchor });
+      return commentId;
+    });
+    replyComment(dir, HUMAN, lost, 'The northern one.');
+    const file = filesOfComputers(dir).find((name) =>
+      fs.readFileSync(name, 'utf8').includes('Which harbor?'),
+    )!;
+    const number =
+      fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .findIndex((line) => line.includes('Which harbor?')) + 1;
+    damageLine(file, number);
+
+    const sidebar = await opened(dir);
+    const cards = () => snapshotOf(sidebar).openComments;
+    expect(cards().map(({ body }) => body)).toEqual(
+      expect.arrayContaining(['About: Harbor', 'And which boats?']),
+    );
+    const card = cards().find(({ commentId }) => commentId === lost)!;
+    expect(card.body).toMatch(/^This comment cannot be read/);
+    expect(card.thread!.map(({ text }) => text)).toContain('The northern one.');
+    expect(card).not.toHaveProperty('anchorLabel');
+    const told = () => vscodeState.warnings.filter((text) => text.includes('cannot be read'));
+    expect(told()).toEqual([`PalimTeX: ${describeDamagedLines(readEvents(dir).files)}`]);
+    expect(told()[0]).toContain(`Line ${number} of palimtex/history/users/${path.basename(file)}`);
+
+    // The person writes on, and is not told again.
+    await sidebar.send({ type: 'comment.reply', commentId: mine, body: 'Agreed.' } as never);
+    await vi.waitFor(() =>
+      expect(
+        cards()
+          .find(({ commentId }) => commentId === mine)!
+          .thread!.map(({ text }) => text),
+      ).toContain('Agreed.'),
+    );
+    expect(told()).toHaveLength(1);
+    expect(vscodeState.errors).toEqual([]);
+  });
+});
+
+describe('KF-D186 words that only look like a checked quote, on the cards and marks', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const WORDS = 'Moss grows slower in shade';
+  const QUOTE = { reference: 'rivers2019moss', pages: [1], words: WORDS };
+  const LINE = `rivers2019moss, page 1 of the PDF: “${WORDS}”`;
+  const AGENT = { kind: 'agent' as const, name: 'Test agent' };
+
+  async function moss() {
+    const dir = project();
+    fs.appendFileSync(
+      path.join(dir, 'src', 'refs.bib'),
+      '\n@article{rivers2019moss, title = {Moss in the Shade}, author = {Rivers, Bo}, year = 2019}\n',
+    );
+    await putPdf(path.join(dir, 'bib_pdfs'), 'rivers2019moss.pdf', {
+      pages: [['Moss in the Shade', `${WORDS}.`]],
+    });
+    const anchor = { relPath: FINDINGS, from: 0, to: 9 };
+    const checked = await createCommentQuoting(
+      dir,
+      AGENT,
+      () => ({ body: 'It says the opposite.', anchor }),
+      { key: 'rivers2019moss', page: 1, words: WORDS },
+    );
+    // The same text to the letter, which nobody checked.
+    const typed = createComment(dir, AGENT, { body: checked.body, anchor });
+    return { dir, checked: checked.commentId, typed: typed.commentId, body: checked.body };
+  }
+  const cardIn = (dir: string, id: string, query?: string) => {
+    const { openComments, searchHits } = buildSidebarSnapshot(dir, {
+      ...(query ? { searchQuery: query } : {}),
+    });
+    return (query ? searchHits : openComments).find((each) =>
+      'commentId' in each ? each.commentId === id : each.id === id,
+    );
+  };
+
+  it('v18: the card, a search of the history and the mark on the PDF are told what was checked, and nothing of one that was typed', async () => {
+    const { dir, checked, typed, body } = await moss();
+    expect(cardIn(dir, checked)).toMatchObject({ body, checkedQuote: QUOTE });
+    expect(cardIn(dir, typed)).toMatchObject({ body });
+    expect(cardIn(dir, typed)).not.toHaveProperty('checkedQuote');
+    expect(cardIn(dir, checked, 'opposite')).toMatchObject({
+      snippet: 'It says the opposite.',
+      checkedQuote: QUOTE,
+    });
+    expect(cardIn(dir, typed, 'opposite')).toMatchObject({
+      snippet: `It says the opposite. ${LINE}`,
+    });
+    expect(cardIn(dir, typed, 'opposite')).not.toHaveProperty('checkedQuote');
+    const pdf = { page: 1, rects: [{ x: 72, y: 72, w: 40, h: 12 }] };
+    const state = readCurrentState(dir);
+    for (const id of [checked, typed]) state.comments.get(id)!.anchor.historical.pdf = pdf;
+    const pins = await resolvePdfOverlaysForState({ projectRoot: dir, state });
+    const pin = (id: string) => pins.find((each) => each.id === id)!;
+    expect(pin(checked)).toMatchObject({ label: 'It says the opposite.', checkedQuote: QUOTE });
+    expect(pin(typed).label).toBe(body);
+    expect(pin(typed)).not.toHaveProperty('checkedQuote');
+  });
+
+  it('v19: one written anew in its place from the sidebar keeps the check with the words', async () => {
+    const { dir, checked } = await moss();
+    const anew = async (body: string) => {
+      const before = new Set(readCurrentState(dir).comments.keys());
+      await openSidebar(dir, HUMAN).send({ type: 'comment.supersede', commentId: checked, body });
+      return [...readCurrentState(dir).comments.values()].find((c) => !before.has(c.commentId))!;
+    };
+    expect((await anew(`Softer.\n\n${LINE}`)).checkedQuote).toEqual(QUOTE);
+    expect(await anew(`Softer.\n\n${LINE.replace('slower', 'faster')}`)).not.toHaveProperty(
+      'checkedQuote',
+    );
+  });
+
+  it('v20: the app has the words of comments without a record looked for once, VS Code never', async () => {
+    const { dir, checked } = await moss();
+    const looks: unknown[] = [];
+    vscodeState.extensions.set('palimtex.app', {
+      isActive: true,
+      activations: 0,
+      commands: {
+        'palimtex.app.references': (...asked: unknown[]) => {
+          looks.push(asked);
+          return { references: [], finished: true };
+        },
+      },
+    });
+    const shownAgain = async ({ provider, posted }: ReturnType<typeof openSidebar>) => {
+      const lists = () => posted.filter(({ type }) => type === 'sidebar.snapshot').length;
+      const before = lists();
+      provider.refresh(dir);
+      await vi.waitFor(() => expect(lists()).toBeGreaterThan(before));
+      await settle(20);
+    };
+    await shownAgain(openSidebar(dir, HUMAN));
+    expect(looks).toEqual([]);
+
+    vscodeState.settings['agentLaunch'] = 'app';
+    const sidebar = openSidebar(dir, HUMAN);
+    for (let time = 0; time < 3; time++) await shownAgain(sidebar);
+    await vi.waitFor(() => expect(looks).toEqual([[dir, { look: true, again: false }]]));
+    // One typed since is looked for too; one that is recorded as checked needs nothing.
+    replyComment(dir, HUMAN, checked, 'Thanks.');
+    await shownAgain(sidebar);
+    expect(looks).toHaveLength(1);
+    createComment(dir, AGENT, { body: LINE, anchor: { relPath: FINDINGS, from: 0, to: 9 } });
+    await shownAgain(sidebar);
+    await vi.waitFor(() => expect(looks).toHaveLength(2));
+  });
+
+  it('v21: concurrent quote checks share one ReferencesSection per paper and stop on dispose', async () => {
+    const { dir } = await moss();
+    vscodeState.settings['agentLaunch'] = 'app';
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let totalCalls = 0;
+    let releaseFirst: (() => void) | undefined;
+    vscodeState.extensions.set('palimtex.app', {
+      isActive: true,
+      activations: 0,
+      commands: {
+        'palimtex.app.references': async () => {
+          totalCalls += 1;
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          try {
+            if (totalCalls === 1) {
+              await new Promise<void>((resolve) => {
+                releaseFirst = resolve;
+              });
+            }
+            return { references: [], finished: totalCalls >= 5 };
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      },
+    });
+    const sidebar = openSidebar(dir, HUMAN);
+    const waitSnapshot = async (after: number) =>
+      vi.waitFor(() =>
+        expect(
+          sidebar.posted.filter(({ type }) => type === 'sidebar.snapshot').length,
+        ).toBeGreaterThan(after),
+      );
+    const snapCount = () => sidebar.posted.filter(({ type }) => type === 'sidebar.snapshot').length;
+
+    try {
+      createComment(dir, AGENT, { body: LINE, anchor: { relPath: FINDINGS, from: 0, to: 9 } });
+      const firstCount = snapCount();
+      sidebar.provider.refresh(dir);
+      await waitSnapshot(firstCount);
+      await vi.waitFor(() => expect(totalCalls).toBe(1));
+
+      // A second comment arrives while the first references call is still running: coalesced, not concurrent.
+      createComment(dir, AGENT, { body: LINE, anchor: { relPath: FINDINGS, from: 0, to: 9 } });
+      const secondCount = snapCount();
+      sidebar.provider.refresh(dir);
+      await waitSnapshot(secondCount);
+      await settle(20);
+      expect(maxConcurrent).toBe(1);
+      expect(totalCalls).toBe(1);
+
+      // Disposing the sidebar closes its ReferencesSection so an unfinished loop stops cleanly.
+      sidebar.provider.dispose();
+      releaseFirst?.();
+      await settle(30);
+      expect(totalCalls).toBe(1);
+    } finally {
+      releaseFirst?.();
+    }
   });
 });

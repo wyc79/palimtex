@@ -1,5 +1,5 @@
 import { blankCommentsInText } from '../project/strip-comments.js';
-import { arxivNumberOf } from './identifiers.js';
+import { arxivNumberOf, doiOfAddress } from './identifiers.js';
 
 export interface BibEntry {
   key: string;
@@ -10,6 +10,8 @@ export interface BibEntry {
   year: string;
   venue: string;
   doi?: string;
+  /** The DOI its `url` leads to, when it has no `doi` field. */
+  urlDoi?: string;
   /** Its arXiv number, without a version. */
   arxiv?: string;
   /** Its `file` field as written: where a reference manager says the PDF is. */
@@ -181,13 +183,14 @@ function cleanBibFieldValue(raw: string): string {
 }
 
 /** The people an `author` field names, each as written. */
-const peopleIn = (authorField: string): string[] =>
+export const peopleIn = (authorField: string): string[] =>
   authorField
     .split(/\s+and\s+/i)
     .map((p) => p.trim())
     .filter(Boolean);
 
-function surname(person: string): string {
+/** A person's surname, as written in an `author` field. */
+export function surname(person: string): string {
   const commaIdx = person.indexOf(',');
   if (commaIdx !== -1) {
     return person.slice(0, commaIdx).trim();
@@ -368,6 +371,7 @@ export function parseBibtexEntries(
     // biblatex has a date (`2031-05-12`) in its place.
     const year = fields.year ?? /\d{4}/.exec(fields.date ?? '')?.[0] ?? '';
     const doi = fields.doi || undefined;
+    const urlDoi = doi ? undefined : doiOfAddress(fields.url);
     const arxiv = arxivNumberOf(fields);
 
     entries.push({
@@ -379,6 +383,7 @@ export function parseBibtexEntries(
       year,
       venue,
       ...(doi ? { doi } : {}),
+      ...(urlDoi ? { urlDoi } : {}),
       ...(arxiv ? { arxiv } : {}),
       ...(fields.file ? { file: fields.file } : {}),
       bibFile: bibRelPath,

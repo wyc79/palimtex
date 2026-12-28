@@ -15,9 +15,12 @@ import type {
   AgentPassage,
   AgentShown,
   AgentStateDto,
+  AgentUnsent,
   AgentWaiting,
 } from '../shared/agent.js';
 import { listed, messageLine, NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
+import { putSaid, sayAloud, showOnButton } from '../shared/dictation-box.js';
+import { DICTATE_TITLES } from '../shared/dictation.js';
 import { PageFind } from '../shared/find-in-page.js';
 import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
@@ -42,6 +45,7 @@ import { MemoryPage } from './agent-memory.js';
 import { passageBlock, passageQuestions } from './agent-passage.js';
 import { SessionsPage } from './agent-sessions.js';
 import { SkillsPage } from './agent-skills.js';
+import type { DictationBox } from './dictation.js';
 import { h, icon } from './dom.js';
 import { count } from './labels.js';
 import { withShownNames } from '@palimtex/core/browser';
@@ -67,6 +71,8 @@ export interface AgentViewDeps {
   /** What the person has in front of them. */
   shown(): AgentShown | undefined;
   showTerminal(): void;
+  /** Dictate was pressed beside the message box, which is spoken into. */
+  dictate(): void;
   /** Open Settings at its Agent section. */
   openSettings(): void;
   /** Working or not, or something to look at. */
@@ -109,6 +115,7 @@ export class AgentView implements SidePage {
   private readonly allowed: HTMLButtonElement;
   private readonly stop: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
+  private readonly dictate: HTMLButtonElement;
   /** The words the next message asks about, in the message box. */
   private passage: AgentPassage | undefined;
   private readonly attached = h('div', { class: 'agent-attached hidden' });
@@ -137,14 +144,17 @@ export class AgentView implements SidePage {
       rows: 1,
       placeholder: 'Ask, or say what to change',
       'aria-label': 'Message to the agent',
-      oninput: () => this.fitInput(),
+      oninput: () => {
+        this.fitInput();
+        this.keepUnsent();
+      },
       onkeydown: (event: KeyboardEvent) => {
         if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
         event.preventDefault();
         this.submit();
       },
     });
-    this.pictures = new AgentPictures(deps.call, this.input);
+    this.pictures = new AgentPictures(deps.call, this.input, () => this.keepUnsent());
     this.models = h('button', {
       class: 'button quiet small agent-models',
       type: 'button',
@@ -163,6 +173,20 @@ export class AgentView implements SidePage {
       'Stop',
     );
     this.send = h('button', { class: 'button primary small', type: 'submit' }, 'Send');
+    this.dictate = h(
+      'button',
+      {
+        class: 'button quiet small agent-dictate',
+        type: 'button',
+        title: 'Say what you would write here',
+        dataset: { action: 'dictate' },
+        onclick: () => {
+          this.input.focus();
+          deps.dictate();
+        },
+      },
+      'Dictate',
+    );
     this.composer = h(
       'form',
       {
@@ -180,6 +204,7 @@ export class AgentView implements SidePage {
         { class: 'agent-composer-row' },
         this.models,
         this.pictures.tray.button,
+        this.dictate,
         h('span', { class: 'agent-head-space' }),
         this.stop,
         this.send,
@@ -258,6 +283,19 @@ export class AgentView implements SidePage {
     if (this.page === 'chat' && !this.composer.classList.contains('hidden')) this.input.focus();
   }
 
+  /** The message box as one speaks into it. */
+  readonly box: DictationBox = {
+    isInSight: () => this.input.getClientRects().length > 0,
+    show: (shown) => {
+      showOnButton(this.dictate, shown);
+      sayAloud(document, shown === 'off' ? '' : DICTATE_TITLES[shown]);
+    },
+    put: (said, heard) => {
+      this.box.show('off');
+      return Promise.resolve(putSaid(this.input, said, heard));
+    },
+  };
+
   /** ⌘F: the conversation, or the page shown in its place. */
   find(): ToFind {
     // Nor in the message being written: its words, its pictures and the passage it asks about.
@@ -280,7 +318,9 @@ export class AgentView implements SidePage {
     const news = endedSince(this.state, state) || askingSince(this.state, state);
     this.asked = true;
     if (state.conversation.id !== this.state?.conversation.id) this.following = true;
+    const isFirst = this.state === undefined;
     this.state = state;
+    if (isFirst) this.takeUp(state.unsent);
     if (this.page === 'sessions') this.sessions.show(state);
     if (news && !this.shown) this.unseen = true;
     this.deps.changed();
@@ -322,11 +362,43 @@ export class AgentView implements SidePage {
     });
   }
 
+  /** What is in the message box now, when anything is. */
+  private get unsent(): AgentUnsent | undefined {
+    const text = this.input.value;
+    const { added: pictures } = this.pictures;
+    if (!text.trim() && !this.passage && pictures.length === 0) return undefined;
+    return {
+      text,
+      ...(this.passage ? { passage: this.passage } : {}),
+      ...(pictures.length > 0 ? { pictures } : {}),
+    };
+  }
+
+  /**
+   * What is written and not sent outlives the window (KF D184). Not before what was kept last is
+   * known: it would be written over.
+   */
+  private keepUnsent(): void {
+    if (this.state) this.run('keepUnsent', this.unsent);
+  }
+
+  /** What was in the box when the window was closed, before what Ask has put there since. */
+  private takeUp(kept: AgentUnsent | undefined): void {
+    if (kept) {
+      this.input.value = [kept.text, this.input.value].filter(Boolean).join('\n');
+      this.pictures.addAll(kept.pictures ?? []);
+      if (!this.passage) this.setPassage(kept.passage);
+      this.fitInput();
+    }
+    if (this.unsent) this.keepUnsent();
+  }
+
   private ask(text: string): void {
     const { passage } = this;
     const pictures = this.pictures.take();
     this.following = true;
     this.setPassage(undefined);
+    this.keepUnsent();
     const shown = this.deps.shown();
     if (pictures.length > 0) this.run('send', text, shown, passage, pictures);
     else this.run('send', text, shown, ...(passage ? [passage] : []));
@@ -340,6 +412,7 @@ export class AgentView implements SidePage {
     this.setPassage(passage);
     this.pictures.addAll(pictures);
     if (question) this.input.value = [this.input.value, question].filter(Boolean).join('\n');
+    this.keepUnsent();
     this.toWrite = true;
     this.open('chat');
   }
@@ -352,6 +425,7 @@ export class AgentView implements SidePage {
         ? [
             passageBlock(passage, () => {
               this.setPassage(undefined);
+              this.keepUnsent();
               this.focus();
             }),
             passageQuestions((question) => this.pictures.tray.whenReady(() => this.ask(question))),
@@ -477,7 +551,7 @@ export class AgentView implements SidePage {
     const { state } = this;
     const signedOut = state?.missing?.why === 'signedOut';
     // Nobody signed in and nothing to read: signing in is all there is to do here.
-    const first = signedOut && state.items.length === 0 && this.page === 'chat' && !this.passage;
+    const first = signedOut && state.items.length === 0 && this.page === 'chat' && !this.unsent;
     const page = first ? 'accounts' : this.page;
     this.drawHead(page, first);
     this.drawNote(page);
@@ -732,6 +806,7 @@ export class AgentView implements SidePage {
               onclick: () => {
                 this.input.value = text;
                 this.fitInput();
+                this.keepUnsent();
                 this.input.focus();
               },
             },
@@ -897,6 +972,7 @@ export class AgentView implements SidePage {
       );
     this.missing.replaceChildren(
       this.attached,
+      ...this.drawKept(why),
       h('p', {}, text),
       ...(how ? [h('p', { class: 'muted' }, how)] : []),
       h(
@@ -914,6 +990,51 @@ export class AgentView implements SidePage {
           : [accounts(why === 'signedOut' ? 'Set up an agent' : 'Accounts', true)]),
       ),
     );
+  }
+
+  /** What was written before anybody could take it: where it is, and what to do (KF D184). */
+  private drawKept(why: AgentMissing['why']): HTMLElement[] {
+    const text = this.input.value.trim();
+    const { added } = this.pictures;
+    if (!text && added.length === 0) return [];
+    const next =
+      why === 'signedOut'
+        ? 'Set up an agent: then it is in the message box here, ready to send.'
+        : 'Once the agent can take it, it is in the message box here, ready to send.';
+    const remove = () => {
+      this.input.value = '';
+      this.pictures.take();
+      this.keepUnsent();
+      this.draw();
+    };
+    return [
+      h(
+        'div',
+        { class: 'agent-passage agent-kept' },
+        h(
+          'div',
+          { class: 'agent-passage-head' },
+          h('span', { class: 'agent-passage-section' }, 'Your message, not sent yet'),
+          h(
+            'button',
+            {
+              class: 'button quiet small',
+              type: 'button',
+              title: 'Throw this message away',
+              onclick: remove,
+            },
+            'Remove',
+          ),
+        ),
+        text ? h('div', { class: 'agent-kept-words' }, text) : null,
+        added.length > 0 ? this.pictures.row(added) : null,
+        h(
+          'div',
+          { class: 'agent-passage-line' },
+          `It is kept here, also when you quit PalimTeX. ${next}`,
+        ),
+      ),
+    ];
   }
 
   private drawWaiting(entry: AgentWaiting, canSend: boolean): HTMLElement {

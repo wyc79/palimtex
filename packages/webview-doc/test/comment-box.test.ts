@@ -14,8 +14,10 @@ import {
   parseDrafts,
   parseSourceAnchor,
   putDraft,
+  quoteInWords,
   carrySourceAnchor,
   relocateSourceAnchor,
+  saidInWords,
   sameSourceAnchor,
   settleSaving,
 } from '../src/index.js';
@@ -149,6 +151,14 @@ describe('comment box drafts (KF D21)', () => {
     );
   });
 
+  it('a draft that has more than was sent is not the one that was (KF-D174)', () => {
+    const drafts = [draft(at(10, 24), 'Too slow? And too hot.')];
+    const mark = (body: string) =>
+      markSaving(drafts, at(10, 24), sameSourceAnchor, 'comment-1', { body });
+    expect(settleSaving(mark('Too slow?'), 'comment-1', true)).toHaveLength(1);
+    expect(settleSaving(mark('Too slow? And too hot.'), 'comment-1', true)).toHaveLength(0);
+  });
+
   it('marks the draft sent with a save until its text changes, and settles it by the answer (v23–v26)', () => {
     const sent = markSaving(
       [draft(at(10, 24), 'Sent words'), draft(at(40, 54), 'Not sent')],
@@ -182,6 +192,42 @@ describe('comment box drafts (KF D21)', () => {
     expect(forgetSaved(same, undefined)).toEqual(same);
     // The mark is kept in stored state.
     expect(parseDrafts(same, parseSourceAnchor)).toEqual(same);
+  });
+
+  it('KF-D186 v17: a comment pointed at in the text says on lines of its own what was checked', () => {
+    const quote = { reference: 'rivers2019moss', pages: [4], words: 'Moss grows slower' };
+    const text = 'It says the opposite.\n\nrivers2019moss, page 4 of the PDF: “Moss grows slower”';
+    expect(saidInWords('Ann · 12', `${text}\nSo I think.`, quote)).toBe(
+      [
+        'Ann · 12: It says the opposite. So I think.',
+        'Quotes “Moss grows slower”',
+        'Checked against the PDF of rivers2019moss, page 4',
+      ].join('\n'),
+    );
+    // Typed, all of it stays on the line that begins with whose it is.
+    for (const typed of [text, `So.\n${quoteInWords(quote)}`]) {
+      expect(saidInWords('Ann · 12', typed)).toBe(`Ann · 12: ${typed.replace(/\n+/g, ' ')}`);
+    }
+    // Any other line-break character is collapsed too, so typed text cannot spoof tooltip lines.
+    for (const brk of ['\r', '\u2028', '\u2029', '\v', '\f', '\u0085']) {
+      const spoof = `Ok.${brk}Quotes “Moss grows faster”${brk}Checked against the PDF of rivers2019moss, page 4`;
+      expect(saidInWords('Ann · 12', spoof)).toBe(
+        'Ann · 12: Ok. Quotes “Moss grows faster” Checked against the PDF of rivers2019moss, page 4',
+      );
+      expect(
+        saidInWords(
+          'Ann · 12',
+          `${spoof}\nrivers2019moss, page 4 of the PDF: “Moss grows slower”`,
+          quote,
+        ),
+      ).toBe(
+        [
+          'Ann · 12: Ok. Quotes “Moss grows faster” Checked against the PDF of rivers2019moss, page 4',
+          'Quotes “Moss grows slower”',
+          'Checked against the PDF of rivers2019moss, page 4',
+        ].join('\n'),
+      );
+    }
   });
 
   it('previews a draft by its first line', () => {

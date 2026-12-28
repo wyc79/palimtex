@@ -17,10 +17,13 @@ import {
   tryLooks,
 } from '../util/file-steps.js';
 import { errorMessage, localDateKey } from '../util/format.js';
+import { sha256 } from '../util/hash.js';
 import { decodePaperText, isUtf8Text } from '../util/paper-text.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
+import { wasSeenToKeepMore } from '../events/keep-rules.js';
 import { type SeenDay, rememberForCleanup } from '../events/memory.js';
+import { keepRulesInForce } from '../pdf/cleanup-checks.js';
 import {
   DEFAULT_COPY_STALL_MS,
   isCloudPlaceholderError,
@@ -329,7 +332,13 @@ function takeDailyTextVersion(
   readFile?: ProjectFileReader,
 ): DailyTextVersionResult {
   const date = localDateKey(now);
-  if (ensureProjectIdentity(absRoot).retention!.dailyTextVersionDays <= 0) {
+  const config = ensureProjectIdentity(absRoot);
+  if (
+    config.retention!.dailyTextVersionDays <= 0 &&
+    // Older settings that take none do not count where they were turned on since.
+    (!wasSeenToKeepMore(absRoot, config, 'dailyTextVersionDays') ||
+      keepRulesInForce(absRoot, config).dailyTextVersionDays <= 0)
+  ) {
     return { rootTex: relRootTex, date, outcome: 'off' };
   }
   const absTex = path.resolve(absRoot, relRootTex);
@@ -527,6 +536,22 @@ export class AsyncProjectFileReader {
       if (error instanceof ProjectFileUnavailableError) return true;
       throw error;
     }
+  };
+
+  private readonly hashes = new WeakMap<Buffer, string>();
+
+  /** What tells a file from any other (a picture, say); undefined where there is none to be read. */
+  readonly hashOf = (file: string): string | undefined => {
+    let data: Buffer;
+    try {
+      ({ data } = this.read(file));
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
+      return undefined;
+    }
+    let hash = this.hashes.get(data);
+    if (hash === undefined) this.hashes.set(data, (hash = sha256(data)));
+    return hash;
   };
 
   private async load(file: string): Promise<void> {

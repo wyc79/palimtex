@@ -8,6 +8,7 @@ import {
   lastChoice,
   recordChoice,
 } from '../events/decision-choices.js';
+import { keepRulesOf } from '../events/keep-rules.js';
 import { recallCleanup, startMemory } from '../events/memory.js';
 import { nameHere } from '../events/names.js';
 import { assertNameIsFree } from '../events/naming.js';
@@ -380,14 +381,15 @@ export function readDecisionRule(root: string, { isToShow = false } = {}): Decis
     };
   }
   // The settings can be an older copy, or changed outside PalimTeX: the stricter of the two holds.
-  const { last, isUnsure } = lastChoice(absRoot, projectIdOf(config), readLog);
+  const { last, isUnsure, isDamaged } = lastChoice(absRoot, projectIdOf(config), readLog);
   const isNotedOff = fs.existsSync(decisionsOffNote(absRoot));
   if (last?.rule === 'off') {
     if (rule === 'allowed') return { rule: 'last-off', stated: rule, last };
     return { rule: isNotedOff ? 'older' : 'last-off', last };
   }
-  // A paper in which nobody ever chose has nothing that could be missing.
-  if (isUnsure && (last || rule === 'allowed')) {
+  // A paper in which nobody ever chose has nothing that could be missing; a damaged line can have
+  // been the only choice there was.
+  if (isUnsure && (last || rule === 'allowed' || isDamaged)) {
     return { rule: 'history-away', ...(last ? { last } : {}) };
   }
   if (rule === 'allowed') {
@@ -1320,8 +1322,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   if (config.review) noteDecisionRule(absDir, 'off', 'made-again');
   // With every rule from the start: one missing later was lost.
   const complete = ensureProjectIdentity(absDir);
-  const { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup } = complete.retention!;
-  startMemory(absDir, { recentBuilds, dailyCanonicalDays, dailyTextVersionDays, cleanup });
+  startMemory(absDir, keepRulesOf(complete));
   return { rootDir: absDir, config: complete, createdConfig: true };
 }
 

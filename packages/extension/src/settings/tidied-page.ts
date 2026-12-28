@@ -6,7 +6,7 @@ import { settingsPageHtml } from './panel.js';
 import type { TidiedHostToWebviewMessage, TidiedWebviewToHostMessage } from './protocol.js';
 
 /** What the system calls showing a file in its folder. */
-const SHOW_IN_OS =
+export const SHOW_IN_OS =
   process.platform === 'darwin'
     ? 'Show in Finder'
     : process.platform === 'win32'

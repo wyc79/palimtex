@@ -289,7 +289,7 @@ describe('event log, locking, and state projector', () => {
     expect(projectState(events).pdfBuildReservations.get(buildId)?.status).toBe('published');
   });
 
-  it('tolerates a truncated final line without newline and rejects mid-file corruption', () => {
+  it('reads what is whole of a file whose last line is cut short, or that has a damaged one', () => {
     const root = makeTempProject();
     const actor = { kind: 'system' as const, name: 'test' };
     const setUp = { type: 'project.initialized', payload: { rootTex: 'main.tex' } };
@@ -302,9 +302,14 @@ describe('event log, locking, and state projector', () => {
     expect(res.truncatedTail).toBe(true);
     expect(res.events).toHaveLength(1);
 
-    // Mid-file corrupt line (terminated with newline) must throw.
+    // With its line end it is a damaged line, which nothing will finish (KF-D154).
     fs.appendFileSync(eventsPath, 'cated\n');
-    expect(() => readEvents(root)).toThrow();
+    const damaged = readEvents(root);
+    expect(damaged.events).toEqual(res.events);
+    expect(damaged).toMatchObject({
+      truncatedTail: false,
+      files: [{ name: 'events.jsonl', damaged: [{ line: 2, after: 1 }] }],
+    });
   });
 
   it('recovers stale lock left by dead pid and fails with LockError when held by live pid', () => {

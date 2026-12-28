@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type AcceptRevisionsResult,
   type AsyncProjectFileReader,
   type Comment,
   type EventActor,
@@ -9,6 +10,7 @@ import {
   amendPendingRevision,
   anchorSpan,
   chooseCommentAnchorCandidate,
+  commentsWithTypedQuote,
   closeAppliedRevision,
   completeRound,
   createComment,
@@ -23,6 +25,7 @@ import {
   placeComments,
   promoteHighlightToComment,
   readCurrentState,
+  ReplacedFileChangedError,
   ShownNames,
   readCommentThreads,
   readingOnce,
@@ -40,6 +43,7 @@ import {
 } from '@palimtex/core';
 import {
   canSendToAgent,
+  inApp,
   launchAgentForRequest,
   sendDestinations,
   tellTakenBack,
@@ -47,6 +51,7 @@ import {
 import { type OriginalViews, acceptBeforeSending } from './send-accept.js';
 import { runBulkReview } from './bulk-review.js';
 import {
+  type DictatedAt,
   acceptBatchFromView,
   acceptRevisionsFromView,
   confirmBulkReview,
@@ -55,18 +60,22 @@ import {
   unsavedTextsOf,
 } from './review-prompts.js';
 import { type ProjectUpdate, projectFiles } from './project-updates.js';
+import { showReplacedFiles, tellKeptFiles } from './replaced-files.js';
 import { HandledRequests } from './request-ids.js';
 import { colorsAttribute, keepColors } from './change-colors.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { DraftPictures, PictureArrivals, PictureLooks } from './comment-pictures.js';
 import { timeHandler, timeStep } from './slow-steps.js';
+import { ReferencesSection } from './settings/references.js';
 import { agentAnswered } from './sidebar/calm-list.js';
 import { buildSidebarSnapshot, picturesShown } from './sidebar/model.js';
 import { changesToSend } from './sidebar/send-panel.js';
+import { SIDE_TABS_SETTING, sideTabsInApp } from './settings/panel.js';
 import { agentSaidOn, approvalWords, sidebarThread } from './sidebar/threads.js';
 import type { LitPlace } from '@palimtex/webview-doc';
 import type {
   SidebarCardRef,
+  SidebarCommentItem,
   SidebarDraftsToWebviewMessage as SidebarDraftsMessage,
   SidebarFilter,
   SidebarHostToWebviewMessage,
@@ -180,7 +189,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   /** The last verify report of each project (verify runs when asked, not on every update). */
   private readonly verifyReports = new Map<string, VerifyReport>();
   /** The snapshot waiting to be built (requests meanwhile join it) and the one being built. */
-  private queued: { root?: string; update?: ProjectUpdate; done: Promise<void> } | undefined;
+  private queued:
+    { root?: string; update?: ProjectUpdate; skipQuotes: boolean; done: Promise<void> } | undefined;
   private building: Promise<void> = Promise.resolve();
   /** The project whose list the sidebar shows. */
   private shownRoot: string | undefined;
@@ -188,6 +198,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private wantedRoot: string | undefined;
   /** Each project's files that are not UTF-8, as last looked at. */
   private readonly notUtf8Files = new Map<string, readonly string[]>();
+  /** Comments whose quote this window had looked for in the cited paper's PDF. */
+  private readonly quotesLookedFor = new Set<string>();
+  /** One ReferencesSection per paper, so looks coalesce and close when the sidebar disposes. */
+  private readonly referenceSections = new Map<string, ReferencesSection>();
+  private disposed = false;
   /** Unsent reply and edit text per project (KF D21), and the project last given to each view. */
   private readonly commentDrafts: CommentDraftStore;
   /** The pictures in them. */
@@ -214,7 +229,14 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   ) {
     this.commentDrafts = new CommentDraftStore(context.workspaceState);
     this.draftPictures = new DraftPictures(context);
-    context.subscriptions?.push(this.arrivals);
+    context.subscriptions?.push(this.arrivals, this);
+  }
+
+  /** Close every reference look started by this sidebar when the extension stops. */
+  dispose(): void {
+    this.disposed = true;
+    for (const section of this.referenceSections.values()) section.close();
+    this.referenceSections.clear();
   }
 
   /** What its pages may load: their own code, the open folder's pictures (KF D81), drafts'. */
@@ -468,22 +490,33 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     return this.render(update.projectRoot, update);
   }
 
-  private render(projectRoot?: string, update?: ProjectUpdate): Promise<void> {
+  private render(
+    projectRoot?: string,
+    update?: ProjectUpdate,
+    { skipQuotes = Boolean(update?.look) }: { skipQuotes?: boolean } = {},
+  ): Promise<void> {
     this.wantedRoot =
       projectRoot ?? this.queued?.root ?? this.callbacks.resolveProjectRoot() ?? undefined;
     if (this.queued) {
       this.queued.root = projectRoot ?? this.queued.root;
       if (update) this.queued.update = update;
+      this.queued.skipQuotes = this.queued.skipQuotes && skipQuotes;
       return this.queued.done;
     }
-    const job: { root?: string; update?: ProjectUpdate; done: Promise<void> } = {
+    const job: {
+      root?: string;
+      update?: ProjectUpdate;
+      skipQuotes: boolean;
+      done: Promise<void>;
+    } = {
       root: projectRoot,
       update,
+      skipQuotes,
       done: Promise.resolve(),
     };
     job.done = this.building.then(() => {
       if (this.queued === job) this.queued = undefined;
-      return this.renderNow(job.root, job.update);
+      return this.renderNow(job.root, job.update, job.skipQuotes);
     });
     this.queued = job;
     this.building = job.done.catch(() => undefined);
@@ -494,7 +527,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
    * Look for the paper's files that cannot be changed, once the list is shown: a file slow to
    * download never holds it back. Found others than before, the list is shown again with them.
    */
-  private async lookForNotUtf8(root: string, files: AsyncProjectFileReader): Promise<void> {
+  private async lookForNotUtf8(
+    root: string,
+    files: AsyncProjectFileReader,
+    skipQuotes = false,
+  ): Promise<void> {
     let found: readonly string[];
     try {
       found = await files.runText((readText) =>
@@ -506,10 +543,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     if (found.join('\n') === (this.notUtf8Files.get(root) ?? []).join('\n')) return;
     this.notUtf8Files.set(root, found);
     // Not when the person has gone on to another project meanwhile.
-    if (this.shownRoot === root && this.wantedRoot === root) await this.render(root);
+    if (this.shownRoot === root && this.wantedRoot === root) {
+      await this.render(root, undefined, { skipQuotes });
+    }
   }
 
-  private async renderNow(projectRoot?: string, update?: ProjectUpdate): Promise<void> {
+  private async renderNow(
+    projectRoot?: string,
+    update?: ProjectUpdate,
+    skipQuotes = Boolean(update?.look),
+  ): Promise<void> {
     if (!this.view && this.pages.size === 0) return;
     const root = projectRoot ?? this.callbacks.resolveProjectRoot();
     if (!root) return;
@@ -529,6 +572,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             ...(now ? { state: now.state } : {}),
             ...(now?.log ? { log: now.log } : {}),
             readText,
+            hashOf: files.hashOf,
             unsavedTexts: unsavedTextsOf(root),
             notUtf8Files: this.notUtf8Files.get(root) ?? [],
             // Only the Review Threads page orders files as their document reads them.
@@ -542,6 +586,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         ),
       ),
     );
+    const tabs = this.listsSections ? await sideTabsInApp() : undefined;
+    if (tabs?.some(({ id, on }) => id === 'todos' && !on)) snapshot.todosTabOff = true;
     const pictures = picturesShown(snapshot);
     const looking = this.looks.look(root, pictures);
     if (looking) await looking;
@@ -585,7 +631,32 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       };
       void webview.postMessage(msg);
     }
-    void this.lookForNotUtf8(root, files);
+    void this.lookForNotUtf8(root, files, skipQuotes || Boolean(fromUpdate?.look));
+    if (!skipQuotes && !fromUpdate?.look) {
+      this.lookForQuotes(root, [...snapshot.openComments, ...snapshot.historicalComments]);
+    }
+  }
+
+  /**
+   * In the app: comments quote a cited paper with no record that it was checked, as those of
+   * earlier versions do. Looking for the references checks their words too, once for each comment
+   * in a window; what is found is in the history, and so in the list (KF D186).
+   */
+  private lookForQuotes(root: string, comments: readonly SidebarCommentItem[]): void {
+    if (!inApp() || this.disposed) return;
+    const before = this.quotesLookedFor.size;
+    for (const { commentId } of commentsWithTypedQuote(comments)) {
+      this.quotesLookedFor.add(`${root} ${commentId}`);
+    }
+    if (this.quotesLookedFor.size > before) {
+      const key = path.resolve(root);
+      let section = this.referenceSections.get(key);
+      if (!section) {
+        section = new ReferencesSection(root, () => {});
+        this.referenceSections.set(key, section);
+      }
+      void section.look();
+    }
   }
 
   /** Tell the webview a request is done (its buttons wait for this). */
@@ -603,6 +674,19 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     void webview.postMessage(msg);
   }
 
+  /** Where a comment is, for the words around it; only the desktop app asks for them. */
+  private placeOf(commentId: string | undefined): DictatedAt | undefined {
+    const root = this.shownRoot ?? this.callbacks.resolveProjectRoot();
+    if (!commentId || !root || !inApp()) return undefined;
+    try {
+      const comment = readCurrentState(root).comments.get(commentId);
+      const at = comment && anchorSpan(comment.anchor);
+      return at?.relPath ? { file: path.join(root, at.relPath), offset: at.from } : undefined;
+    } catch {
+      return undefined; // a history that cannot be read keeps nobody from speaking
+    }
+  }
+
   /** One message from the sidebar or the Review Threads page, run through core. */
   private async handleMessage(
     webview: vscode.Webview,
@@ -611,7 +695,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   ): Promise<void> {
     // Dictation and a reader-mode PDF's notes (they live in that PDF) need no project setup.
     if (msg.type === 'dictate') {
-      await startDictation();
+      await startDictation(this.placeOf(msg.commentId));
       return;
     }
     if (msg.type === 'sidebar.draftsChanged') {
@@ -773,7 +857,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         case 'bulk':
           if (msg.action === 'acceptSuggestions') await saveFilesOfSuggestions(root, msg.ids);
-          await runBulkReview(root, actor, msg, confirmBulkReview);
+          await runBulkReview(root, actor, msg, confirmBulkReview, (accepted) =>
+            this.tellKept(root, actor, accepted),
+          );
           await this.callbacks.onStateMutated(root, {
             resyncDocs: msg.action === 'acceptSuggestions',
           });
@@ -872,12 +958,19 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.locateComment(root, msg.commentId);
           break;
         case 'revision.accept':
-          await acceptRevisionsFromView(root, actor, msg.revisionIds, {
-            ...msg,
-            pictures: this.draftPictures.read(msg.pictures),
-          });
+          this.tellKept(
+            root,
+            actor,
+            await acceptRevisionsFromView(root, actor, msg.revisionIds, {
+              ...msg,
+              pictures: this.draftPictures.read(msg.pictures),
+            }),
+          );
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
+          break;
+        case 'revision.showFiles':
+          await showReplacedFiles(root, msg.revisionId);
           break;
         case 'revision.reject':
           rejectRevision(root, actor, msg.revisionId, msg.reason);
@@ -932,7 +1025,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         }
         case 'batch.accept':
-          await acceptBatchFromView(root, actor, msg.batchId, msg);
+          this.tellKept(root, actor, await acceptBatchFromView(root, actor, msg.batchId, msg));
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
           break;
         case 'reveal.doc':
@@ -983,6 +1076,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           restoreChange(root, actor, msg.revisionId);
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
+          break;
+        case 'todos.open':
+          await this.openTodosPage(root);
           break;
         case 'agent.openSend': {
           await this.render(root);
@@ -1053,8 +1149,17 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
       }
     } catch (err) {
+      // Its card says so too from now on, with Accept anyway (KF D158); so do those Accept all names.
+      if (err instanceof ReplacedFileChangedError || msg.type === 'bulk') this.refresh(root);
       fail(whyRefused(err), root);
     }
+  }
+
+  /** The files an accept kept before it replaced them; one put back again is shown in every view. */
+  private tellKept(root: string, actor: EventActor, accepted?: AcceptRevisionsResult): void {
+    void tellKeptFiles(root, actor, accepted?.keptFiles).then(async (isBack) => {
+      if (isBack) await this.callbacks.onStateMutated(root, { resyncDocs: true });
+    });
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -1069,11 +1174,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         this.handleMessage(webviewView.webview, msg, 'sidebar'),
       ),
     );
+    // Review says that there are to-dos while their tab is off (KF D181).
+    const configDisp = vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration(SIDE_TABS_SETTING)) this.refresh(this.shownRoot);
+    });
 
     this.callbacks.onShown?.(webviewView.visible);
     webviewView.onDidChangeVisibility(() => this.callbacks.onShown?.(webviewView.visible));
     webviewView.onDidDispose(() => {
       msgDisp.dispose();
+      configDisp.dispose();
       if (this.view === webviewView) {
         this.view = undefined;
         this.callbacks.onShown?.(false);

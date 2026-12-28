@@ -12,33 +12,43 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
+import { nameHere } from '../events/names.js';
 import { assertNameIsFree } from '../events/naming.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
+import { changeKeepRules, keepRulesInForce } from '../pdf/cleanup-checks.js';
 import {
   type CheckpointSettings,
   checkpointSettings,
   ensureProjectIdentity,
   hasProjectConfig,
   readProjectConfig,
+  retentionSettings,
 } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
-import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { errorMessage, plural } from '../util/format.js';
 import type { RenderPdfOptions, RenderPdfResult } from '../verify/index.js';
+import { DEFAULT_COPY_STALL_MS, readFileWatched } from '../verify/shadow-tree.js';
+import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 import { localDateKey } from '../util/format.js';
+import { findBlob, isWholeBlob, mendBlob } from './blobs.js';
 import {
   AsyncProjectFileReader,
   type DailyTextVersion,
   listDailyTextVersions,
   rememberDays,
+  stalledFileError,
 } from './daily.js';
+import { hasOpenHole } from './held.js';
 import {
+  type CaptureSourceSnapshotOptions,
   type ProjectFileReader,
+  assertCanBeStored,
   captureSourceSnapshot,
   computeSourceSnapshotIdentity,
   getSourceSnapshot,
   isInVersionsOf,
+  readSnapshotFile,
 } from './index.js';
 
 /**
@@ -504,6 +514,16 @@ export async function keepFileText(
     throw new CheckpointError('CHECKPOINT_TOO_SLOW', 'It took too long to keep the text.');
   };
   const reader = new AsyncProjectFileReader(absRoot, limitMs);
+  const stored = findBlob(absRoot, sha256(input.data));
+  if (stored) {
+    // One that does not download soon is stored again too: its content is here.
+    const stallMs = (limitMs ?? DEFAULT_COPY_STALL_MS) / 4;
+    const raw = await readFileWatched(stored, stallMs, () =>
+      stalledFileError(absRoot, stored, stallMs),
+    ).catch(() => Buffer.alloc(0));
+    timeLeft();
+    if (!isWholeBlob(stored, raw)) mendBlob(stored, input.data);
+  }
   const documents: Array<{ rootTex: string; snapshotId: string }> = [];
   for (const rootTex of await documentsOfFile(absRoot, file, reader)) {
     const real = fs.realpathSync(file);
@@ -521,7 +541,7 @@ export async function keepFileText(
     documents.push({ rootTex, snapshotId });
   }
   if (documents.length === 0) return undefined;
-  const create = (name: string) =>
+  return createUnderFreeName(input.name, (name) =>
     createCheckpoint(absRoot, actor, {
       name,
       ...(input.note ? { note: input.note } : {}),
@@ -529,15 +549,102 @@ export async function keepFileText(
       keptFile: toPosix(path.relative(absRoot, file)),
       lockTimeoutMs: timeLeft(),
       ...(input.now ? { now: input.now } : {}),
-    });
+    }),
+  );
+}
+
+/** Two can be kept of one file in one minute: the second gets a number behind its name. */
+function createUnderFreeName(
+  wanted: string,
+  create: (name: string) => CheckpointSummary,
+): CheckpointSummary {
   for (let nth = 2; ; nth++) {
     try {
-      return create(nth === 2 ? input.name : `${input.name} (${nth - 1})`);
+      return create(nth === 2 ? wanted : `${wanted} (${nth - 1})`);
     } catch (error) {
       const isTaken = error instanceof CheckpointError && error.code === 'CHECKPOINT_NAME_TAKEN';
       if (!isTaken || nth > 100) throw error;
     }
   }
+}
+
+/**
+ * The versions that keep a whole file: of the documents that show it, of the main one when none
+ * does, each with the file beside its texts, as `name`, and no other figure.
+ */
+function versionsWith(
+  absRoot: string,
+  file: string,
+): Array<{ rootTex: string; name: string; options: CaptureSourceSnapshotOptions }> {
+  const all = checkpointDocuments(absRoot);
+  const readFile: ProjectFileReader = (absPath) => ({ data: fs.readFileSync(absPath) });
+  const showing = all.filter((rootTex) => {
+    try {
+      return isInVersionsOf(file, { ...compiledAt(absRoot, rootTex), readFile, figures: true });
+    } catch {
+      return false; // One of its .tex files is not on this computer, say.
+    }
+  });
+  return (showing.length > 0 ? showing : all.slice(0, 1)).map((rootTex) => {
+    const inItsFolder = compiledAt(absRoot, rootTex);
+    const isInItsFolder = isContained(
+      fs.realpathSync(inItsFolder.compileRoot),
+      fs.realpathSync(file),
+    );
+    const at = isInItsFolder ? inItsFolder : { compileRoot: absRoot, rootTex };
+    return {
+      rootTex,
+      name: toPosix(path.relative(at.compileRoot, file)),
+      options: { ...at, reuseHashes: true, withoutFigures: true, synctexInputPaths: [file] },
+    };
+  });
+}
+
+const inNoVersion = (file: string) =>
+  new CheckpointError(
+    'FILE_IN_NO_DOCUMENT',
+    `No document of the paper could take ${path.basename(file)} into its versions`,
+  );
+
+/** Fail as {@link keepWholeFile} would, as far as that shows beforehand. Stores nothing. */
+export function assertCanKeepWholeFile(root: string, file: string): void {
+  const absRoot = path.resolve(root);
+  const taking = versionsWith(absRoot, file).filter(({ name, options }) => {
+    const version = computeSourceSnapshotIdentity(absRoot, options);
+    assertCanBeStored(absRoot, version);
+    return version.inventory.inputs.some(({ logicalPath }) => logicalPath === name);
+  });
+  if (taking.length === 0) throw inNoVersion(file);
+}
+
+/**
+ * Keep a picture, or another file that is no text of the paper, as it is now, before another one
+ * takes its place: a kept text (`keptFile`) in {@link versionsWith} it (KF D158). On the calling
+ * thread, as the accept that asks for it is.
+ */
+export function keepWholeFile(
+  root: string,
+  actor: EventActor,
+  input: { file: string; name: string; now?: Date },
+): CheckpointSummary {
+  const absRoot = path.resolve(root);
+  const { file } = input;
+  const data = fs.readFileSync(file);
+  const stored = findBlob(absRoot, sha256(data));
+  if (stored && !isWholeBlob(stored)) mendBlob(stored, data);
+  const documents = versionsWith(absRoot, file).flatMap(({ rootTex, name, options }) => {
+    const { snapshotId } = captureSourceSnapshot(absRoot, options).manifest;
+    return readSnapshotFile(absRoot, snapshotId, name) ? [{ rootTex, snapshotId }] : [];
+  });
+  if (documents.length === 0) throw inNoVersion(file);
+  return createUnderFreeName(input.name, (name) =>
+    createCheckpoint(absRoot, actor, {
+      name,
+      documents,
+      keptFile: toPosix(path.relative(absRoot, file)),
+      ...(input.now ? { now: input.now } : {}),
+    }),
+  );
 }
 
 /**
@@ -911,6 +1018,9 @@ export function takeAutomaticCheckpoint(
   if (daysAway < settings.automaticAfterDays) return null;
 
   const at = now.toISOString();
+  // Older settings that keep fewer push none out.
+  const retention = retentionSettings(absRoot, config);
+  const { automaticKept } = keepRulesInForce(absRoot, { ...config, retention });
   let checkpointId = '';
   let pruned: string[] = [];
   transact(absRoot, SYSTEM_ACTOR, (state) => {
@@ -940,7 +1050,10 @@ export function takeAutomaticCheckpoint(
       checkpoint,
       ...liveCheckpoints(state).filter((item) => item.kind === 'automatic' && !item.mergedFrom),
     ].sort(newestFirst);
-    const going = automatic.slice(Math.max(1, settings.automaticKept));
+    // One can have been kept by the person on a line of the history that cannot be read.
+    const going = hasOpenHole(absRoot, readEvents(absRoot).files)
+      ? []
+      : automatic.slice(Math.max(1, automaticKept));
     pruned = going.map((item) => item.checkpointId);
     if (going.length > 0) rememberDays(absRoot);
     return [
@@ -1001,8 +1114,12 @@ export function describeAutomaticCheckpoint(
 export function updateCheckpointSettings(
   root: string,
   settings: Partial<CheckpointSettings>,
+  { by }: { by?: EventActor } = {},
 ): CheckpointSettings {
   const absRoot = path.resolve(root);
+  const person: EventActor = by ?? { kind: 'human', name: nameHere(absRoot) };
+  // How many stay is a rule for what to keep, whose changes the history has too (KF D151).
+  const settles = settings.automaticKept === undefined ? [] : (['automaticKept'] as const);
   return withEventLock(
     absRoot,
     () => {
@@ -1020,9 +1137,11 @@ export function updateCheckpointSettings(
           'automaticKept must be a whole number, 1 or more',
         );
       }
-      writeFileAtomicSync(
-        path.join(absRoot, 'palimtex', 'config.json'),
-        `${JSON.stringify({ ...config, checkpoints: next }, null, 2)}\n`,
+      changeKeepRules(
+        absRoot,
+        person,
+        { from: config, to: { ...config, checkpoints: next } },
+        settles,
       );
       return next;
     },

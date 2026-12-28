@@ -1,4 +1,5 @@
 import type { BatchConflict } from '@palimtex/core';
+import { typedWords } from '@palimtex/core/browser';
 import type {
   SidebarCommentItem,
   SidebarCommentSurface,
@@ -115,6 +116,33 @@ export function reviewList<
   };
 }
 
+/**
+ * What Review says of the to-dos it leaves to their tab (KF D181): how many there are while that
+ * tab is turned off, and on how many the agent finished without an answer, which nothing else tells.
+ */
+export function todosWords(
+  s: Pick<SidebarSnapshot, 'openComments' | 'todosTabOff'>,
+): string | undefined {
+  const left = s.openComments.filter((c) => c.isTodo && !agentAnswered(c));
+  const silent = left.filter((c) => c.agentSaid?.kind === 'nothing').length;
+  const todos = (count: number) =>
+    `${count} ${s.todosTabOff ? 'open ' : ''}to-do${count === 1 ? '' : 's'}`;
+  const finished = 'The agent finished without an answer on';
+  if (!s.todosTabOff) return silent > 0 ? `${finished} ${todos(silent)}.` : undefined;
+  if (left.length === 0) return undefined;
+  const which = silent < left.length ? `${silent} of them` : silent === 1 ? 'it' : 'all of them';
+  return `You have ${todos(left.length)}.${silent > 0 ? ` ${finished} ${which}.` : ''}`;
+}
+
+/** Whether the agent has a to-do, said on its card on the To-dos page (KF D181). */
+export function sendingWords(c: SidebarCommentItem): string | undefined {
+  const turn = turnOf(c);
+  if (turn === 'agent') return 'With the agent';
+  if (turn !== 'send') return undefined;
+  const wasSent = c.thread?.some((entry) => entry.kind === 'sent');
+  return wasSent ? 'Last reply not sent to the agent' : 'Not sent to the agent';
+}
+
 /** What a to-do's card on the To-dos page says of other comments on its words. */
 export function clashWords(
   c: SidebarCommentItem,
@@ -134,7 +162,7 @@ export function clashWords(
   );
   const what = other?.isTodo ? 'Another to-do' : 'Another comment';
   if (clash.kind === 'duplicate_comments') return `${what} on these words says the same`;
-  const words = other?.body.replace(/\s+/g, ' ').trim();
+  const words = other && typedWords(other.body, other.checkedQuote).replace(/\s+/g, ' ').trim();
   return `${what} is on these words too${words ? `: “${excerpt(words, 60)}”` : ''}`;
 }
 

@@ -92,7 +92,7 @@ export {
 } from './util/paper-text.js';
 export { comparableLetters } from './util/encoding.js';
 export { fromProjectRel, isContained, resolveInsideRoot, toPosix } from './util/paths.js';
-export { renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
+export { copyWhole, renameWithWindowsRetrySync, whyNotWritten } from './util/atomic-file.js';
 export {
   oneLook,
   readTextLook,
@@ -132,6 +132,12 @@ export {
   type RoundRecord,
   type StateOf,
 } from './events/index.js';
+export {
+  damagedLinesJustRead,
+  describeDamagedLines,
+  hasLostLines,
+  type DamagedLine,
+} from './events/damaged-lines.js';
 export { historyPresence, putAsideFromHistory, putAsideJustNow } from './events/history-files.js';
 export {
   DriveNotAnsweringError,
@@ -363,6 +369,7 @@ export {
   getCheckpoint,
   keepCheckpoint,
   keepFileText,
+  keepWholeFile,
   listCheckpoints,
   pendingCheckpointPdfs,
   recordCheckpointPdf,
@@ -410,6 +417,12 @@ export {
   groupByContents,
 } from './latex/outline.js';
 export type { ContentsEntry, OutlineFile, OutlineHeading } from './latex/outline.js';
+export {
+  paperWords,
+  writtenWords,
+  type PaperWord,
+  type PaperWordsAsked,
+} from './latex/paper-words.js';
 export {
   PdfNotesError,
   addNativePdfNote,
@@ -650,6 +663,15 @@ export type {
 } from './revisions/types.js';
 export { describeMayBeOn, describeUnplaced } from './revisions/unplaced.js';
 export {
+  checkedAgainst,
+  partsSaid,
+  toldQuotes,
+  typedWords,
+  withToldQuotes,
+  type CheckedQuote,
+  type ToldQuotes,
+} from './revisions/checked-quote.js';
+export {
   MAX_PICTURES,
   MAX_PICTURE_BYTES,
   MAX_PICTURE_PIXELS,
@@ -682,11 +704,15 @@ export {
   type NewPicture,
   type PictureForAgent,
 } from './revisions/pictures.js';
+export { FilesNow } from './transactions/files-now.js';
+export { type KeptFile, filesChangedSince } from './transactions/replaced-files.js';
 export {
+  ReplacedFileChangedError,
   SimulatedCrashError,
   TransactionError,
   acceptBatch,
   acceptRevisions,
+  assertCanBeAccepted,
   batchPendingRevisions,
   checkUnsavedBuffers,
   referenceExistingAsset,
@@ -947,6 +973,8 @@ export {
   type PutBackResult,
   nameNotChecked,
   rememberTold,
+  describeLowerRules,
+  lowerKeepRules,
   rulesInDoubt,
   detectColumnBands,
   expandLigatures,
@@ -1090,7 +1118,10 @@ export {
 } from './latex/index.js';
 export {
   ReferencePdfError,
+  bibPdfsFolders,
   checkCitedQuote,
+  checkEarlierQuotes,
+  commentsWithTypedQuote,
   confirmReference,
   createCommentQuoting,
   lookForReferences,
@@ -1100,16 +1131,20 @@ export {
   searchReference,
   setSharedReferenceFolders,
   sharedReferenceFolders,
+  timeToRead,
+  type CheckEarlierQuotesOptions,
   type CitedQuote,
   type LookForReferencesOptions,
   type ReferenceMatches,
   type ReferencePages,
   type ReferencePdfErrorCode,
 } from './references/index.js';
+export { wholeFolder } from './references/folder-place.js';
 export { programFoldersToOffer, type ReferenceProgram } from './references/program-folders.js';
 export {
   FOUND_BY,
   REFERENCE_STATES,
+  canBeRefused,
   type ReferenceFolder,
   type ReferenceList,
   type ReferencePdfName,

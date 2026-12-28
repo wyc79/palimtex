@@ -198,6 +198,11 @@ export const accept = async (rev, meanwhile = async () => {}) => {
   await meanwhile();
   await reload();
 };
+/** Every open suggestion on a file accepted, one by one: the text of the file then. */
+export const acceptAll = async (relPath) => {
+  for (const rev of activeOn(relPath)) await accept(rev);
+  return saved;
+};
 /** An agent's suggestion comes in: each `words` of the file to be the other. */
 export const suggestedByAgent = async (...changes) => {
   const sourceOps = changes.map(([words, replacement], i) => {

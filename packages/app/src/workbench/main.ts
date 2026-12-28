@@ -4,6 +4,7 @@
  * pick) with the pieces in this folder. Without a folder it shows the papers opened before.
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
+import { speechModel, type DictationPlace } from '../shared/dictation.js';
 import { takeEditKey, type EditStep } from '../shared/edit-keys.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
 import { isMarkdown, isPicture } from '../shared/open-with.js';
@@ -57,6 +58,8 @@ import { newFiles, whereNoteIs } from './new-files.js';
 import { Notifications } from './notifications.js';
 import { OutputView } from './output.js';
 import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
+import { Dictation, type DictationBox } from './dictation.js';
+import { record } from './microphone.js';
 import { PictureCache } from './pictures.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
@@ -179,7 +182,10 @@ async function start(): Promise<void> {
   // Parts
 
   const frames = new WebviewFrames(layout.webviewLayer, {
-    keydown: (_frame, press) => keybindings.dispatchFromView(press),
+    keydown: (_frame, press) => {
+      if (press.key === 'Escape' && dictation.isListening) void dictation.stop();
+      else keybindings.dispatchFromView(press);
+    },
     contextmenu: (frame, where) => void webviewMenu(frame, where),
     focus: (frame) => frameFocused(frame),
     blur: () => {
@@ -313,10 +319,52 @@ async function start(): Promise<void> {
       return view && file ? { file, view: view.label } : undefined;
     },
     showTerminal: () => side.select('terminal', true),
+    dictate: () => {
+      boxAsked = agent.box;
+      // The host has said so by the time this is over, if it is not the system's to do.
+      void Promise.resolve(commands.run('palimtex.dictate')).finally(() => (boxAsked = undefined));
+    },
     openSettings: () => void commands.run('palimtex.openSettings', 'agent'),
     changed: () => side.mark('agent', agent.unseen),
     error: (message) => notifications.error(message),
   });
+  // Every Dictate button comes here by way of the extension, which starts the system's dictation
+  // instead while the person has that chosen.
+  let boxAsked: DictationBox | undefined;
+  const dictation = new Dictation({
+    begin: (at) => host!.request(HostMethods.dictationBegin, { at }),
+    record,
+    prepare: ({ model }) => void native.speechPrepare(model),
+    wordsFor: async ({ model }) =>
+      speechModel(model)?.takesWords ? host!.request(HostMethods.dictationWords) : [],
+    write: native.speechWrite,
+    spelledRight: (text) => native.spelledRight([...new Set(text.match(/[\p{L}\p{M}]+/gu) ?? [])]),
+    putRight: (said) => host!.request(HostMethods.dictationSaid, said),
+    tell: (message) =>
+      void notifications.show({ severity: 'warning', message, items: [], modal: false }),
+    unplaced: (said) => void keepSaid(said),
+  });
+  /** The box is gone: what was said can still be taken along. */
+  async function keepSaid(said: string): Promise<void> {
+    const pressed = await notifications.show({
+      severity: 'info',
+      message: 'The box you spoke into is closed',
+      detail: said,
+      items: ['Copy What You Said'],
+      modal: false,
+    });
+    if (pressed === 0) await navigator.clipboard.writeText(said);
+  }
+  function dictate(at?: DictationPlace): void {
+    const asked = boxAsked;
+    boxAsked = undefined;
+    const file = place && relPathOf(place);
+    void dictation.press(
+      () =>
+        asked ?? (keysFrame ? frames.dictateIn(keysFrame, () => void dictation.stop()) : undefined),
+      at ?? (file ? { file } : undefined),
+    );
+  }
   const terminals = new Terminals(() => host);
   const output = new OutputView();
   side.add('review', review);
@@ -630,6 +678,18 @@ async function start(): Promise<void> {
       event.stopPropagation();
     }
   });
+
+  // Escape ends the listening, wherever the cursor is; a view's page does the same in itself.
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || !dictation.isListening) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void dictation.stop();
+    },
+    true,
+  );
 
   native.onMenuCommand((id) => void commands.run(id));
 
@@ -1231,6 +1291,8 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.sideTabs, (tabs: SideTabChoice[]) => side.setTabs(tabs));
     rpc.on(WorkbenchMethods.saving, (choice: Saving) => (saving = choice));
     rpc.on(WorkbenchMethods.refreshSays, (says: RefreshSaysDto) => header.refreshSays(says));
+    rpc.on(WorkbenchMethods.dictate, (p: { at?: DictationPlace }) => dictate(p.at));
+    rpc.on(WorkbenchMethods.dictationStop, (p: { why: string }) => dictation.drop(p.why));
     rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
     rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
       agent.setItem(p.conversation, p.item),

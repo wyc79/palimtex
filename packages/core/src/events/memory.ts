@@ -10,7 +10,7 @@ import {
   readTextLook,
   runFileSteps,
 } from '../util/file-steps.js';
-import type { ArchiveRetentionSettings } from '../project/index.js';
+import type { ArchiveRetentionSettings, CheckpointSettings } from '../project/index.js';
 import { historyPresence } from './history-files.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
 
@@ -33,11 +33,19 @@ interface SeenHistory {
   keeps: string[];
 }
 
-/** The rules for what to keep that decide what a cleanup removes. */
-export type SeenRules = Pick<
+/** The rules for what to keep that decide what goes. */
+export type KeepRules = Pick<
   ArchiveRetentionSettings,
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup'
->;
+> &
+  Pick<CheckpointSettings, 'automaticKept'>;
+
+/** The rules as last set or found in this folder (`keep-rules.ts`). */
+export interface SeenRules {
+  rules?: Partial<KeepRules>;
+  /** The hash of the entry that had set each last by then; none where only the settings said it. */
+  rulesSetBy?: Partial<Record<keyof KeepRules, string>>;
+}
 
 /** A day's version as its record named it, and the merged folder it came from. */
 export interface SeenDay {
@@ -46,7 +54,7 @@ export interface SeenDay {
   mergedFrom?: string;
 }
 
-export interface CleanupMemory {
+export interface CleanupMemory extends SeenRules {
   schemaVersion: number;
   /** When an earlier memory was found to be gone. */
   lostAt?: string;
@@ -67,8 +75,6 @@ export interface CleanupMemory {
   days: Record<string, Record<string, SeenDay>>;
   /** Days a cleanup removed (their window was over), and when. */
   removedDays?: Record<string, Record<string, string>>;
-  /** The rules as last set or found here. */
-  rules?: SeenRules;
   /** What people were last told a cleanup could not check. */
   said?: string;
 }
@@ -136,7 +142,7 @@ const holdsCleanupMemory = (value: Record<string, unknown>): boolean =>
   Array.isArray(value.histories) &&
   isRecord(value.days) &&
   ['versions', 'loose'].every((key) => value[key] === undefined || Array.isArray(value[key])) &&
-  ['waiting', 'leaving', 'removedDays', 'rules'].every(
+  ['waiting', 'leaving', 'removedDays', 'rules', 'rulesSetBy'].every(
     (key) => value[key] === undefined || isRecord(value[key]),
   );
 const holdsOpenPdfs = (value: Record<string, unknown>): boolean => isRecord(value.open);
@@ -246,7 +252,7 @@ const noOpenPdfs = (lost: boolean): OpenPdfMemory => ({ ...fresh(lost), open: {}
  * A new project: all there will be is noted from the start. One that holds something already (made
  * by an earlier version, or its settings lost) has its first cleanup note what there is instead.
  */
-export function startMemory(root: string, rules: SeenRules): void {
+export function startMemory(root: string, rules: KeepRules): void {
   const absRoot = path.resolve(root);
   const kept = ['snapshots', 'build/archive', `state/${FILES.cleanup}`];
   if (kept.some((name) => fs.existsSync(path.join(absRoot, 'palimtex', name)))) return;

@@ -22,9 +22,11 @@ export interface PlacePdf {
 /** What a place has for one reference. */
 export interface PlaceAnswer {
   /** Its PDF, found by a way that leaves no doubt. */
-  sure?: PlacePdf & { foundBy: FoundBy };
+  sure?: PlacePdf & { foundBy: FoundBy; onlyNamed?: true };
   /** Those that agree in title, first author and year: one alone, in all places, is sure as well. */
   agreeing: Array<PlacePdf & { signs: ReferenceSigns }>;
+  /** Those the DOI in the entry's `url` finds: one alone is sure when no other agrees. */
+  byAddress: PlacePdf[];
   /** PDFs that may be it. */
   possible: Array<PlacePdf & { signs: ReferenceSigns }>;
 }
@@ -34,6 +36,8 @@ export interface LookOptions {
   again?: boolean;
   /** Asked between PDFs: when true, the look ends unfinished and what was read is kept. */
   timeIsUp?: () => boolean;
+  /** What the person said is not an entry's paper, by the entry's key ({@link PlacePdf.words}). */
+  refused?: (key: string) => readonly string[];
 }
 
 export interface PlaceLook {
@@ -43,10 +47,22 @@ export interface PlaceLook {
   of: number;
 }
 
+/** A line of a page; how far down it stands and how large its letters are, where the PDF says it. */
+export interface PageLine {
+  text: string;
+  /** In points from the page's top. */
+  at?: number;
+  /** How far its middle is from the page's, in points: to the right, or less than 0. */
+  fromMiddle?: number;
+  size?: number;
+}
+
 /** A PDF's text by page. */
 export interface ReferenceText {
   pageCount: number;
   page(number: number): Promise<string>;
+  /** The same text by its lines. */
+  lines(number: number): Promise<PageLine[]>;
   close(): Promise<void>;
 }
 

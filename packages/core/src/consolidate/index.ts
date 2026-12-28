@@ -13,7 +13,7 @@ import { memoryFiles } from '../events/memory.js';
 import { assertNameIsFree } from '../events/naming.js';
 import { readPdfBuildPointer, writePointer } from '../pdf/archive.js';
 import { newestStreamBuild } from '../pdf/builds.js';
-import { noteForCleanup, seenRules } from '../pdf/cleanup-checks.js';
+import { noteRulesNow } from '../pdf/cleanup-checks.js';
 import { CleanupRunningError, isCleanupRunning } from '../pdf/cleanup-parts.js';
 import {
   readPaperNotes,
@@ -284,7 +284,7 @@ function planOne(
 /** Both folders' records, or why they cannot be merged as they stand. */
 function readBoth(outerRoot: string, innerRoot: string, copies: Copies) {
   const inner = readInner(outerRoot, innerRoot);
-  const outerEvents = readHistory(outerRoot, 'this project');
+  const outerEvents = readHistory(outerRoot, outerRoot, 'this project');
   refuseCopy(outerEvents, inner);
   const copy = copies.get(inner.folder);
   if (copy) throw new IsCopy(inner.folder, copy);
@@ -431,12 +431,8 @@ function mergeOne(
   const ctx = drafted.ctx!;
   carrier.keep();
   // As set here: found lower later, they are an older copy, and the folder's versions still stay.
-  const rules = readProjectConfig(outerRoot)?.retention;
-  if (rules && !rules.madeAnew) {
-    noteForCleanup(outerRoot, (memory) => {
-      memory.rules = seenRules(rules);
-    });
-  }
+  const settingsNow = readProjectConfig(outerRoot);
+  if (settingsNow?.retention) noteRulesNow(outerRoot, settingsNow);
 
   const merged: MergedInnerFolder = {
     folder: inner.folder,
@@ -548,7 +544,7 @@ function pointAtNewest(root: string, state: ProjectedState, merged: ReadonlySet<
 
 /** Everything of the inner folder looked for in the outer one, from disk. */
 function readBack(ctx: RemapContext, inner: Inner, carrier: FileCarrier): void {
-  const history = readHistory(ctx.outerRoot, 'this project');
+  const history = readHistory(ctx.outerRoot, ctx.outerRoot, 'this project');
   checkHistory(ctx, inner, history);
   const missing = versionsNotCarried(carrier).length;
   if (missing > 0) throw new NotMerged(`${plural(missing, 'stored version')} did not come over`);
@@ -644,7 +640,11 @@ export function consolidateNestedPalimtex(
   const copies = copiesAmong(outerRoot, innerRoots);
   const hadFolder = fs.existsSync(path.join(outerRoot, 'palimtex'));
   const hadNotes = memoryFiles(outerRoot);
-  initProjectFor(outerRoot, innerRoots);
+  const isCopy = (root: string) => copies.has(toPosix(path.relative(outerRoot, root)));
+  initProjectFor(
+    outerRoot,
+    [...innerRoots].sort((a, b) => Number(isCopy(a)) - Number(isCopy(b))),
+  );
 
   for (const innerRoot of innerRoots) {
     const folder = toPosix(path.relative(outerRoot, innerRoot));

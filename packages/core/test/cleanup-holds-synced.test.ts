@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as fc from 'fast-check';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   addCheckpoint,
   applyProjectLayout,
@@ -34,6 +34,7 @@ import {
 import { readBlob } from '../src/snapshots/blobs.js';
 import { noteSaid, readHeld, saidSteps } from '../src/snapshots/held.js';
 import { runFileSteps } from '../src/util/file-steps.js';
+import { startClock, stopClock } from './support/clock.js';
 import { HOUR, daysAgo, removeTempDirs, tempDir } from './support/stored-paper.js';
 
 /**
@@ -46,7 +47,9 @@ const BEN: EventActor = { kind: 'human', name: 'ben' };
 const MAIN = 'main.tex';
 const OWN = process.env.PALIMTEX_MACHINE_DIR;
 
+beforeEach(() => startClock());
 afterEach(() => {
+  stopClock();
   process.env.PALIMTEX_MACHINE_DIR = OWN;
   removeTempDirs();
 });

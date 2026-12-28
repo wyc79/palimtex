@@ -336,6 +336,8 @@ export interface PaperVersionDto {
   savedAt: string;
   /** It keeps a text the person did not choose for a file (`palimtex` made it, not they). */
   isKeptText?: boolean;
+  /** It keeps a picture, or another whole file, from before another one took its place. */
+  isKeptFile?: boolean;
   /** Whose computer it was kept on, when that was another one. */
   keptBy?: string;
 }
@@ -408,6 +410,13 @@ export const HostMethods = {
   keptTextMakeRoom: 'keptText.makeRoom',
   /** One of `AgentCalls`, by name with its arguments. */
   agentCall: 'agent.call',
+  // Dictation of PalimTeX's own (./dictation.ts), from a press on Dictate to the words.
+  /** Whether to listen now (`{ at }`, a `DictationPlace`); else the person was told why not. */
+  dictationBegin: 'dictation.begin',
+  /** The words a model is given before the sound. */
+  dictationWords: 'dictation.words',
+  /** What a model wrote (`DictationSaid`), answered with it put right. */
+  dictationSaid: 'dictation.said',
   // workbench → host notifications
   tabsChanged: 'tabs.changed',
   editorSelection: 'editor.selection',
@@ -468,6 +477,10 @@ export const WorkbenchMethods = {
   saving: 'doc.savingChoice',
   /** What the Refresh button shows (`RefreshSaysDto`, KF D130). */
   refreshSays: 'refresh.says',
+  /** Dictate was pressed, in the box the person is in (`{ at }`). */
+  dictate: 'dictation.press',
+  /** Stop listening without writing it down, and say why (`{ why }`). */
+  dictationStop: 'dictation.stop',
   filesChanged: 'files.changed',
   agentState: 'agent.state',
   agentItem: 'agent.item',
@@ -488,6 +501,8 @@ export const HostControlMethods = {
   finish: 'host.finish',
   /** Told whenever the window comes to the front, or something else does (`{ inFront }`). */
   inFront: 'host.inFront',
+  /** Told what speech models are on this computer, as it changes (`SpeechModelsDto`). */
+  speechModels: 'host.speechModels',
 } as const;
 
 /** Host → main requests (native things only the main process can do). */
@@ -499,6 +514,18 @@ export const MainMethods = {
   revealInOs: 'native.reveal',
   /** A picture inside the window's folder, for the agent to look at (`ToolPicture`). */
   picture: 'native.picture',
+  // Speech (../main/speech.ts); a model is named by its `{ id }`.
+  speechModels: 'speech.models',
+  /** Answered with `SpeechModelsDto` once it is here, was stopped or failed. */
+  speechDownload: 'speech.download',
+  speechCancel: 'speech.cancel',
+  speechDelete: 'speech.delete',
+  /** Show the folder the models are in, in the system's file manager. */
+  speechFolder: 'speech.folder',
+  /** Whether the app may use the microphone; the first time, the system asks the person. */
+  microphone: 'speech.microphone',
+  /** Open the page of the system's settings where the microphone is allowed. */
+  microphoneSettings: 'speech.microphoneSettings',
   clipboardRead: 'native.clipboardRead',
   clipboardWrite: 'native.clipboardWrite',
   // The agent's sign-ins (../main/secrets.ts): changed between `begin` and `end`.
@@ -532,6 +559,10 @@ export const IpcChannels = {
   setDocumentEdited: 'window:edited',
   messageBox: 'window:messageBox',
   closeNotSaved: 'window:closeNotSaved',
+  /** Make a speech model ready (its id), while the person speaks. */
+  speechPrepare: 'speech:prepare',
+  /** Write down a recording (its sound, `SpeechAsked`), answered with a `SpeechWritten`. */
+  speechWrite: 'speech:write',
   // workbench → main (send, answered at once)
   closeWaits: 'window:closeWaits',
   // workbench → main (send)

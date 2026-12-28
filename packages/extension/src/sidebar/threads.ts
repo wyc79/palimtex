@@ -233,12 +233,13 @@ export function agentSaidOn(
 ): SidebarAgentSaid | undefined {
   if (isClosedComment(comment)) return undefined;
   // A task it suggests for the author is the author's to do, not to approve.
-  if (isTodoComment(comment) || suggestedTodoTypeOf(comment)) return undefined;
+  if (suggestedTodoTypeOf(comment)) return undefined;
   const pending = entries.some(
     (entry) =>
       entry.kind === 'proposed' && isProposedRevision(state.revisions.get(entry.revisionId)),
   );
   if (pending) return undefined;
+  if (isTodoComment(comment)) return isLeftSilent(entries) ? { kind: 'nothing' } : undefined;
   const newestFirst = [...entries].reverse();
   const addressed = comment.status === 'addressed';
   if (addressed) {
@@ -269,6 +270,19 @@ export function agentSaidOn(
     sent?.kind === 'sent' &&
     entries.some((entry) => entry.kind === 'answered' && entry.requestId === sent.requestId);
   return finished ? { kind: 'nothing' } : undefined;
+}
+
+/** Whether the agent finished the last request without a word or a suggestion here. */
+function isLeftSilent(entries: readonly ThreadEntry[]): boolean {
+  const sent = [...entries].reverse().find((entry) => entry.kind === 'sent');
+  if (sent?.kind !== 'sent') return false;
+  const since = entries.slice(entries.indexOf(sent) + 1);
+  return (
+    since.some((entry) => entry.kind === 'answered' && entry.requestId === sent.requestId) &&
+    !since.some(
+      ({ kind, actor }) => (kind === 'reply' || kind === 'proposed') && actor.kind !== 'human',
+    )
+  );
 }
 
 /** What the person's approval says to the agent, and to whoever reads the thread later. */

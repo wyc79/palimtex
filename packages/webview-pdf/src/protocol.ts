@@ -1,4 +1,4 @@
-import type { AnchorStatus, CommentPicture, PdfRect } from '@palimtex/core';
+import type { AnchorStatus, CheckedQuote, CommentPicture, PdfRect } from '@palimtex/core';
 import type {
   ChangeWriters,
   LitPlace,
@@ -22,7 +22,10 @@ export interface PdfOverlayPin {
   anchorStatus?: AnchorStatus;
   confidence?: number;
   candidateCount?: number;
+  /** What was written; a comment's without its checked quote. */
   label: string;
+  /** The cited paper's words it gives, which PalimTeX found in the PDF (KF D186). */
+  checkedQuote?: CheckedQuote;
   author?: string;
   /** The person looking wrote it (KF D98). */
   mine?: true;

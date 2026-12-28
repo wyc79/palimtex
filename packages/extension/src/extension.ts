@@ -42,8 +42,8 @@ import {
   isProposedRevision,
   NotUtf8Error,
   type OtherEncoding,
-  getCheckpoint,
   joinInsertions,
+  listKeptTexts,
   notUtf8Notice,
   offsetToLineCol,
   otherEncodingOf,
@@ -105,6 +105,7 @@ import {
 import type { SettingsSection } from './settings/protocol.js';
 import { openTidiedPage } from './settings/tidied-page.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
+import { openKeptFile } from './replaced-files.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { DraftPictures } from './comment-pictures.js';
@@ -135,7 +136,7 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { inApp, launchAgentForRequest } from './agent-launch.js';
-import { Refresher } from './refresh.js';
+import { Refresher, tellOfDamagedLines } from './refresh.js';
 import {
   type ShownWords,
   ViewTexts,
@@ -1127,7 +1128,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             await this.requestUpdate(projectRoot);
             break;
           case 'comment.dictate':
-            await startDictation();
+            await startDictation({ file: document.uri.fsPath, offset: msg.at });
             break;
           case 'sidebar.revealCard':
             await this.revealInSidebar(projectRoot, {
@@ -1609,6 +1610,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!hasProjectConfig(root)) return;
     setUpRoots.add(root);
     void tellOfSameName(root);
+    tellOfDamagedLines(root);
   };
   /** Projects known to be set up, without asking a slow drive again. */
   const setUpRoots = new Set<string>();
@@ -1668,6 +1670,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const putAside = putAsideJustNow();
       if (putAside) void vscode.window.showWarningMessage(`PalimTeX: ${putAside}`);
       void tellOfSameName(update.projectRoot);
+      tellOfDamagedLines(update.projectRoot);
     },
   });
   const provider = new PalimtexDocumentEditorProvider(
@@ -2151,6 +2154,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await sidebarProvider.openHistoryPage(targetRoot);
     }),
+    // Dictate beside a box that is no page's of the extension: the Agent tab's (the app's).
+    vscode.commands.registerCommand('palimtex.dictate', () => startDictation()),
     // The desktop app's To-dos tab: registered, not contributed, as History is.
     vscode.commands.registerCommand('palimtex.openTodos', async () => {
       const targetRoot = resolveActiveProjectRoot();
@@ -2345,8 +2350,17 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         if (!chosen) return;
+        const kept = listKeptTexts(targetRoot).find(({ id }) => id === chosen.against);
+        // Not a text but a picture, say, from before another one took its place (KF D158).
+        if (kept?.from === 'replaced-file') {
+          const me = () => askForName(targetRoot).then(() => authorIn(targetRoot));
+          if (await openKeptFile(targetRoot, me, kept.id)) {
+            await updates.request(targetRoot, { resyncDocs: true });
+          }
+          return;
+        }
         // Chosen from the list in the app, a text kept of one file opens as text.
-        if (inApp() && !against && getCheckpoint(targetRoot, chosen.against)?.keptFile) {
+        if (inApp() && !against && kept) {
           const document = vscode.Uri.file(path.join(chosen.compileRoot, chosen.rootTex));
           await vscode.commands.executeCommand(APP_KEPT_TEXT, document, chosen.against);
           return;

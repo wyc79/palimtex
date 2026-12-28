@@ -11,6 +11,8 @@ import {
   createDiscardPrompt,
   createDocSnippetEditor,
   drawChange,
+  drawCheckedQuote,
+  drawSaid,
   followColors,
   hasCalmLook,
   hasDraftContent,
@@ -20,7 +22,7 @@ import {
   parseDrafts,
   pictureRow,
 } from '@palimtex/webview-doc';
-import { withShownNames } from '@palimtex/core/browser';
+import { checkedAgainst, partsSaid, withShownNames } from '@palimtex/core/browser';
 import type { CommentPicture } from '@palimtex/core';
 import { drawAlsoChanges } from './also-changes.js';
 import {
@@ -38,12 +40,16 @@ import {
   placeWords,
   quoteWords,
   reviewList,
+  sendingWords,
+  todosWords,
   turnOf,
 } from './calm-list.js';
 import {
   type CardAction,
   type CardNumber,
   WHOLE_FILE,
+  WHOLE_FILE_KEPT,
+  changedWords,
   actionButton,
   copiesNumber,
   drawCalmComment,
@@ -79,6 +85,7 @@ import {
   roundName,
   threadFilterChoices,
 } from './threads-page.js';
+import { dictateButton } from './dictate-button.js';
 import { NO_TODOS, createTodoField } from './todos-page.js';
 
 interface VsCodeApiLike {
@@ -362,17 +369,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   top.className = 'ptx-sb-top';
   /** The To-dos page has the field a to-do is typed in there instead. */
   const todoField = todosPage
-    ? createTodoField(pictureDesk, (text, pictures, button) =>
-        requestOnce(
-          'todo.add',
-          (requestId) => ({
-            type: 'todo.add',
-            body: text,
-            ...(pictures.length > 0 ? { pictures } : {}),
-            requestId,
-          }),
-          button,
-        ),
+    ? createTodoField(
+        pictureDesk,
+        (text, pictures, button) =>
+          requestOnce(
+            'todo.add',
+            (requestId) => ({
+              type: 'todo.add',
+              body: text,
+              ...(pictures.length > 0 ? { pictures } : {}),
+              requestId,
+            }),
+            button,
+          ),
+        () => post({ type: 'dictate' }),
       )
     : undefined;
   if (calm) {
@@ -850,13 +860,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     submitBtn.className = 'primary';
     submitBtn.textContent = labels.submit;
     submitBtn.addEventListener('click', send);
-    const dictateBtn = document.createElement('button');
-    dictateBtn.textContent = calm ? 'Dictate' : '🎙 Dictate';
-    dictateBtn.title = 'Start OS dictation';
-    dictateBtn.addEventListener('click', () => {
-      textarea.focus();
-      post({ type: 'dictate' });
-    });
+    const { commentId } = editor;
+    const dictateBtn = dictateButton(
+      textarea,
+      () => post({ type: 'dictate', ...(commentId ? { commentId } : {}) }),
+      calm,
+    );
     const cancelBtn = document.createElement('button');
     cancelBtn.textContent = 'Cancel';
     cancelBtn.addEventListener('click', () => cancel());
@@ -1245,7 +1254,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const isFoundInThread = (c: SidebarCommentItem) =>
     (c.thread ?? []).some((e) => isFound(e.text, e.ifApproved, ...wordsOfChanges(e.changes)));
   const isFoundOn = (c: SidebarCommentItem) =>
-    isFound(quoteWords(c), wordsOf(c)) || isFoundInThread(c);
+    isFound(quoteWords(c), ...wordsOf(c)) || isFoundInThread(c);
   /** By what a card is called too (`Ann · 12`), which it shows however much is folded on it. */
   const isFoundByName = (id: string) => hasLookedFor !== undefined && isFound(nameOf(id));
   const isFoundComment = (c: SidebarCommentItem) => isFoundByName(c.commentId) || isFoundOn(c);
@@ -1352,53 +1361,51 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const { entries, more, sentAt } = calmThread(c, answering, open || isFoundInThread(c));
     const mine = !c.byAgent && c.author === snapshot?.me && !c.isHighlight;
     const clash = todosPage && snapshot ? clashWords(c, snapshot) : undefined;
+    // Under no heading that says it, as Review's are.
+    const sending = todosPage ? sendingWords(c) : undefined;
     const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
-    drawCalmComment(
-      card,
-      { ...c, body: wordsOf(c) },
-      {
-        number: numberOf(c.commentId),
-        open,
-        toggle,
-        ...(mine
-          ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
-          : {}),
-        ...(snapshot?.me ? { me: snapshot.me } : {}),
-        actions,
-        ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
-        ...(editing?.mode === 'edit' && !replyEdited
-          ? { edit: renderEditor(editing, c.body) }
-          : {}),
-        ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
-        ...(clash ? { clash } : {}),
-        ...(!pdfNote && !isHistory && c.anchorCandidates?.length
-          ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
-          : {}),
-        ...(todo ? { todo } : {}),
-        thread: renderThread(c.commentId, entries, {
-          open: true,
-          foldable: false,
-          onToggle: render,
-          actions: threadActions(c, pdfNote),
-          calm: {
-            me: snapshot?.me,
-            own: (entry, message) => {
-              if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
-            },
-            edit: (entry) =>
-              editing && replyEdited && entry.replyId === replyEdited
-                ? renderEditor(editing, entry.text ?? '')
-                : undefined,
+    drawCalmComment(card, c, {
+      number: numberOf(c.commentId),
+      open,
+      toggle,
+      said: drawWords(c, 'ptx-sb-words'),
+      ...(mine
+        ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
+        : {}),
+      ...(snapshot?.me ? { me: snapshot.me } : {}),
+      actions,
+      ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
+      ...(editing?.mode === 'edit' && !replyEdited ? { edit: renderEditor(editing, c.body) } : {}),
+      ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
+      ...(clash ? { clash } : {}),
+      ...(sending ? { sending } : {}),
+      ...(!pdfNote && !isHistory && c.anchorCandidates?.length
+        ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
+        : {}),
+      ...(todo ? { todo } : {}),
+      thread: renderThread(c.commentId, entries, {
+        open: true,
+        foldable: false,
+        onToggle: render,
+        actions: threadActions(c, pdfNote),
+        calm: {
+          me: snapshot?.me,
+          own: (entry, message) => {
+            if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
           },
-        }),
-        more,
-        answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
-        answering,
-        place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
-        ...(sentAt ? { sentAt } : {}),
-        ...(c.attached ? { attached: drawAttached(c.attached) } : {}),
-      },
-    );
+          edit: (entry) =>
+            editing && replyEdited && entry.replyId === replyEdited
+              ? renderEditor(editing, entry.text ?? '')
+              : undefined,
+        },
+      }),
+      more,
+      answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
+      answering,
+      place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
+      ...(sentAt ? { sentAt } : {}),
+      ...(c.attached ? { attached: drawAttached(c.attached) } : {}),
+    });
     return card;
   }
 
@@ -1448,6 +1455,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         : {}),
       ...(projectUri ? { projectUri } : {}),
       whole: isFoundInChange(rev),
+      ...(batch ? { changed: changedWith(rev.revisionId) } : {}),
     });
     return card;
   }
@@ -1458,9 +1466,22 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     name: nameOf(id),
     copy: () => post({ type: 'number.copy', id }),
   });
-  /** A comment's words; an agent's with what it names as people read it. */
-  const wordsOf = (c: SidebarCommentItem): string =>
-    c.byAgent && snapshot ? withShownNames(c.body, snapshot.shown) : c.body;
+  /** Words of a comment; an agent's with what it names as people read it. */
+  const named = (c: SidebarCommentItem, words: string): string =>
+    c.byAgent && snapshot ? withShownNames(words, snapshot.shown) : words;
+  /** All a comment's card has of its text. */
+  const wordsOf = (c: SidebarCommentItem): string[] =>
+    partsSaid(c.body, c.checkedQuote).flatMap((part) =>
+      typeof part === 'string' ? [named(c, part)] : [part.words, checkedAgainst(part)],
+    );
+  /** The same drawn: what was typed, and what it quotes where that was checked (KF D186). */
+  const drawWords = (c: SidebarCommentItem, className = ''): HTMLElement[] =>
+    drawSaid(c.body, c.checkedQuote, (words) => {
+      const typed = document.createElement('div');
+      typed.className = className;
+      typed.textContent = named(c, words);
+      return typed;
+    });
 
   /**
    * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
@@ -1541,10 +1562,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const editing = openEditor?.card === key ? openEditor : null;
     if (editing?.mode === 'edit') {
       card.appendChild(renderEditor(editing, c.body));
-    } else if (c.body) {
-      const bodyEl = document.createElement('div');
-      bodyEl.textContent = wordsOf(c);
-      card.appendChild(bodyEl);
+    } else {
+      card.append(...drawWords(c));
     }
     if (c.attached) card.appendChild(drawAttached(c.attached));
 
@@ -1752,7 +1771,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   /** Those places on its card, each going there when clicked (KF D126). */
   function alsoChanges(revisionId: string, brief = false): HTMLElement | undefined {
-    const goTo = (place: SidebarGroupPlace) =>
+    const goTo = (place: SidebarGroupPlace) => {
+      // Its card is the one chosen from now on, so that all of them are lit (KF D180).
+      const key: CardKey = `revision:${revisionId}`;
+      if (!isOpen(key) && body.querySelector(cardSelector(key))) markActive(key);
       post({
         type: 'reveal.doc',
         relPath: place.relPath!,
@@ -1761,6 +1783,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         revisionId: place.revisionId,
         ...(calm ? { inFront: true } : {}),
       });
+    };
     return drawAlsoChanges(otherPlaces(revisionId), goTo, brief, snapshot?.me);
   }
 
@@ -1778,10 +1801,28 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const revisionIds = groupOf(revisionId);
     requestOnce(
       `accept:${revisionId}`,
-      (requestId) => ({ type: 'revision.accept', revisionIds, ...also, requestId }),
+      (requestId) => ({
+        type: 'revision.accept',
+        revisionIds,
+        ...also,
+        ...anyway(revisionId),
+        requestId,
+      }),
       button,
     );
   }
+
+  /** The files a suggestion would replace, with those it goes together with, that are newer. */
+  function changedWith(revisionId: string): string[] {
+    const group = new Set(groupOf(revisionId));
+    const waiting = (snapshot?.pendingBatches ?? []).flatMap((batch) => batch.revisions);
+    const changed = waiting.filter((rev) => group.has(rev.revisionId) && rev.changedFiles);
+    return [...new Set(changed.flatMap((r) => r.changedFiles!.map(({ relPath }) => relPath)))];
+  }
+
+  /** Its card says that a file was changed since: Accept there is Accept anyway (KF D158). */
+  const anyway = (revisionId: string): { replaceChanged?: true } =>
+    changedWith(revisionId).length > 0 ? { replaceChanged: true } : {};
 
   /** Whether accepting these suggestions leaves nothing to decide on a comment they answer. */
   function settlesComment(revisionIds: readonly string[]): boolean {
@@ -1806,9 +1847,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const resolves = settlesComment(groupOf(rev.revisionId));
     const disabled = waiting.has(`accept:${rev.revisionId}`);
     const key: CardKey = `revision:${rev.revisionId}`;
+    const accept = changedWith(rev.revisionId).length > 0 ? 'Accept anyway' : 'Accept';
     return {
       name: 'accept',
-      label: resolves ? 'Accept and resolve' : 'Accept',
+      label: resolves ? `${accept} and resolve` : accept,
       ...(resolves ? { title: 'Puts it in the paper and resolves the comment it answers' } : {}),
       className: 'primary',
       disabled,
@@ -1865,10 +1907,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
               ? acceptActions(rev, commentId)
               : {
                   name: 'accept',
-                  label: 'Accept',
+                  label: changedWith(rev.revisionId).length > 0 ? 'Accept anyway' : 'Accept',
                   className: 'primary',
                   run: () =>
-                    post({ type: 'revision.accept', revisionIds: groupOf(rev.revisionId) }),
+                    post({
+                      type: 'revision.accept',
+                      revisionIds: groupOf(rev.revisionId),
+                      ...anyway(rev.revisionId),
+                    }),
                 },
             { name: 'reject', label: 'Reject', run: () => rejectSuggestion(rev.revisionId) },
           ];
@@ -1887,9 +1933,25 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     };
     return [
       ...decide,
+      ...showFilesAction(rev),
       ...noteActions(rev),
       ...(rev.editableText !== undefined ? [edit] : []),
       ...placeActions(rev),
+    ];
+  }
+
+  /** To look at both files where its card does not draw them: a PDF, a table, any in VS Code. */
+  function showFilesAction(rev: SidebarRevisionItem): CardAction[] {
+    const { revisionId, changedFiles = [], newPictures = [] } = rev;
+    const isDrawn = (file: string) => calm && newPictures.some(({ relPath }) => relPath === file);
+    if (changedFiles.every(({ relPath }) => isDrawn(relPath))) return [];
+    return [
+      {
+        name: 'show-files',
+        label: 'Show both files',
+        title: 'Opens the file as it is in the paper now, and the suggested one',
+        run: () => post({ type: 'revision.showFiles', revisionId }),
+      },
     ];
   }
 
@@ -1989,6 +2051,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       cited.textContent = `Cited history: ${rev.cited.join(', ')}`;
       rBox.appendChild(cited);
     }
+    const changed = changedWith(rev.revisionId);
     if (rev.assetFiles?.length) {
       const files = document.createElement('div');
       files.className = 'ptx-sb-meta';
@@ -1996,12 +2059,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         .map((file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`)
         .join(', ')}`;
       rBox.appendChild(files);
-      if (rev.assetFiles.some((file) => file.whole)) {
+      const whole = changed.length === 0 && rev.assetFiles.find((file) => file.whole);
+      if (whole) {
         const note = document.createElement('div');
         note.className = 'ptx-sb-meta';
-        note.textContent = WHOLE_FILE;
+        note.textContent = whole.keptFirst ? WHOLE_FILE_KEPT : WHOLE_FILE;
         rBox.appendChild(note);
       }
+    }
+    if (changed.length > 0) {
+      const warn = document.createElement('div');
+      warn.className = 'ptx-sb-conflict';
+      warn.textContent = changedWords(changed);
+      rBox.appendChild(warn);
     }
     const edited = editedWords(rev.editedBy, snapshot?.me);
     if (edited) {
@@ -2673,6 +2743,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             if (sendPanel) sendPanel.pictures = pictures;
           },
         }),
+      // The desktop app's: VS Code has the system's own key for it.
+      ...(calm ? { dictate: () => post({ type: 'dictate' }) } : {}),
       send: (items, checks, button) => {
         sendFailed = false;
         const note = panel.note.trim();
@@ -2743,6 +2815,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       waiting: (revisionId) => waiting.has(`restore:${revisionId}`),
       whole: hasLookedFor !== undefined,
     });
+  }
+
+  /** What Review says of the to-dos it leaves to their tab, with the way there (KF D181). */
+  function renderTodosLine(words: string): HTMLElement {
+    const line = document.createElement('div');
+    line.className = 'ptx-sb-todos-line';
+    const said = document.createElement('span');
+    said.textContent = words;
+    const show = document.createElement('button');
+    show.textContent = 'Show To-dos';
+    show.dataset.action = 'show-todos';
+    show.addEventListener('click', () => post({ type: 'todos.open' }));
+    line.append(said, show);
+    return line;
   }
 
   /** The To-dos page: the open to-dos as the calm list draws them, then those done, folded. */
@@ -3013,6 +3099,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         const snip = document.createElement('div');
         snip.textContent = hit.snippet;
         card.append(head, snip);
+        if (hit.checkedQuote) card.append(drawCheckedQuote(hit.checkedQuote));
         body.appendChild(card);
       }
     }
@@ -3217,6 +3304,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (summaries) body.appendChild(summaries);
     const notesGroup = renderPdfNotes(s);
     if (notesGroup) body.appendChild(notesGroup);
+    const todos = surfaceFilter === 'all' && !documentFilter ? todosWords(all) : undefined;
+    if (todos) body.appendChild(renderTodosLine(todos));
 
     const parts = calmParts(s.sections ?? [], listed, revisions);
     // Named only when there is something to tell apart.

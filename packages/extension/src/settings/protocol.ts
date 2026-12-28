@@ -81,6 +81,49 @@ export interface SettingsSaving {
   minutes: number;
 }
 
+/** A speech model of the desktop app's own dictation, and what there is of it here. */
+export interface SettingsSpeechModel {
+  id: string;
+  name: string;
+  /** In one line. */
+  goodFor: string;
+  licence: string;
+  state: 'none' | 'part' | 'downloading' | 'here';
+  /** Of the whole model, and of what is on the disk now, in words. */
+  size: string;
+  onDisk: string;
+  percent: number;
+  /** Why the last download did not work. */
+  problem?: string;
+}
+
+/** The Dictation section (experimental): how the person dictates in the desktop app. */
+export interface SettingsDictation {
+  use: 'system' | 'own';
+  models: SettingsSpeechModel[];
+  /** The one Dictate uses. */
+  model: string;
+  /** `auto`, or one of `languages`. */
+  language: string;
+  languages: Array<{ id: string; name: string }>;
+  putsRight: boolean;
+  /** The person's own. */
+  words: string[];
+  /** Where the models are, the room they take together, and Show in Finder as it is called here. */
+  folder: string;
+  room: string;
+  showLabel: string;
+}
+
+/** What the page asks of that section. */
+export type SettingsDictationMessage =
+  | {
+      type: 'settings.dictation';
+      change: Partial<Pick<SettingsDictation, 'use' | 'language' | 'putsRight' | 'words'>>;
+    }
+  | { type: 'settings.speechModel'; do: 'choose' | 'download' | 'cancel' | 'delete'; id: string }
+  | { type: 'settings.speechFolder' };
+
 /** The Reference PDFs section: for the person on this computer, but for the paper's own folder. */
 export interface SettingsReferences {
   sharedFolders: string[];
@@ -125,6 +168,8 @@ export interface SettingsAgentDecisions {
 
 export interface SettingsState {
   projectName: string;
+  /** This is the desktop app, not VS Code. */
+  inApp?: true;
   documents: SettingsDocumentRow[];
   /** Project-relative render folder. */
   renderDir: string;
@@ -144,6 +189,8 @@ export interface SettingsState {
      * here: nothing is removed until a person says.
      */
     rulesInDoubt?: 'lost' | 'lower';
+    /** For lower ones: what they keep now, and what was last set, when and by whom, in sentences. */
+    rulesFound?: string;
   } & SettingsArchiveCounts;
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {
@@ -176,6 +223,10 @@ export interface SettingsState {
     launch: AgentLaunchMode;
     /** Where it can go here, by name. */
     choices: Array<{ id: AgentLaunchMode; name: string }>;
+    /** Where else a single send can go, as Send to Agent's list names them. */
+    forOneSend: string[];
+    /** It is to go to Claude Code, which this window does not have: the Terminal takes it. */
+    claudeCodeMissing?: true;
     /** What starts the agent in the Terminal. */
     command: string;
     /** Each send starts a new session; asked only in the desktop app, which has one to go on with. */
@@ -192,6 +243,8 @@ export interface SettingsState {
   sideTabs?: SettingsSideTab[];
   /** Only in the desktop app: VS Code has its own setting for this. */
   saving?: SettingsSaving;
+  /** Only in the desktop app. */
+  dictation?: SettingsDictation;
   references?: SettingsReferences;
   /** Why the last change was not saved. */
   error?: string;
@@ -207,6 +260,8 @@ export type SettingsHostToWebviewMessage =
   | { type: 'settings.archiveCounts'; counts: SettingsArchiveCounts }
   /** That section alone, as looking goes on. */
   | { type: 'settings.references'; references: SettingsReferences }
+  /** That section alone, as a download goes on. */
+  | { type: 'settings.dictation'; dictation: SettingsDictation }
   /** Bring a section into view: the Agent tab points to its own. */
   | { type: 'settings.goTo'; section: SettingsSection };
 
@@ -225,6 +280,7 @@ export type PersonalSettingKey =
 
 export type SettingsWebviewToHostMessage =
   | SettingsReferenceMessage
+  | SettingsDictationMessage
   | { type: 'settings.ready' }
   | { type: 'settings.documentRole'; path: string; role: DocumentRoleChoice }
   | { type: 'settings.documentHistory'; path: string; history: PdfHistoryChoice }

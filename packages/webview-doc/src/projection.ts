@@ -515,14 +515,24 @@ function makeRawNode(block: Block, blockId: string): PMNode {
   });
 }
 
+/**
+ * What keeps words after a command apart from its name, which a letter would go on: `\LaTeX{}x`
+ * (KF D170). `last`: what stands before them; `before`: the LaTeX up to there, when it is known.
+ */
+export function afterCommand(last: PMNode | undefined, words: string, before?: string): string {
+  const command = last?.isText === false ? String(last.attrs.raw) : '';
+  if (!/^\\[A-Za-z]+$/.test(command) || !/^[A-Za-z]/.test(words)) return '';
+  return before === undefined || before.endsWith(command) ? '{}' : '';
+}
+
+type Piece = 'word' | 'open' | 'close' | 'apart';
+
 /** The LaTeX of a run of words; `each` hears every piece: a word's, or a command's. */
-function serializeInlineNodes(
-  node: PMNode,
-  each?: (chunk: string, kind: 'word' | 'open' | 'close') => void,
-): string {
+function serializeInlineNodes(node: PMNode, each?: (chunk: string, kind: Piece) => void): string {
   let out = '';
+  let last: PMNode | undefined;
   let openFormatMarks: Mark[] = [];
-  const write = (chunk: string, kind: 'word' | 'open' | 'close') => {
+  const write = (chunk: string, kind: Piece) => {
     out += chunk;
     each?.(chunk, kind);
   };
@@ -566,7 +576,11 @@ function serializeInlineNodes(
       }
     }
 
-    write(child.isText ? (child.text ?? '') : String(child.attrs.raw ?? ''), 'word');
+    const words = child.isText ? (child.text ?? '') : String(child.attrs.raw ?? '');
+    const apart = afterCommand(last, words, out);
+    if (apart) write(apart, 'apart');
+    write(words, 'word');
+    last = child;
   });
 
   closeMarksTo(0);
@@ -1312,6 +1326,16 @@ export function diffProjectedBlocksToSourceOps(
         !prevNext.blockId.endsWith('-cap') &&
         (!afterMerged || String(afterMerged.attrs.blockId ?? '') !== prevNext.blockId)
       ) {
+        // Paragraphs joined to it one after another are one change: each alone would lose words.
+        const following = prevResult.entries.slice(prevIdx + 2);
+        const stays = following.findIndex(
+          ({ block, blockId }) =>
+            block.kind !== 'paragraph' ||
+            blockId.endsWith('-cap') ||
+            nextNodes.some((node) => node.attrs.blockId === blockId),
+        );
+        const joined = stays < 0 ? following.length : stays;
+        const last = following[joined - 1] ?? prevNext;
         const words = serializeBlockNode(nextNode);
         // A blank one the file has no line for leaves its neighbours apart as they were.
         const breaksAt = (entry: ProjectedBlockEntry, at: number) =>
@@ -1319,18 +1343,18 @@ export function diffProjectedBlocksToSourceOps(
             ? missingBreaks(originalSource, prevResult.blocks, at)
             : undefined;
         const before = breaksAt(prevEntry, prevEntry.contentFrom)?.before ?? '';
-        const after = breaksAt(prevNext, prevNext.contentTo)?.after ?? '';
+        const after = breaksAt(last, last.contentTo)?.after ?? '';
         ops.push(
           makeOp(
             originalSource,
             relPath,
             prevEntry.contentFrom,
-            prevNext.contentTo,
+            last.contentTo,
             before + words + after,
             'paragraph_merge',
           ),
         );
-        prevIdx += 2;
+        prevIdx += 2 + joined;
         nextIdx += 1;
         continue;
       }

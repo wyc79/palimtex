@@ -171,7 +171,8 @@ export class PaperReader {
   }
 }
 
-async function stateOf(projectRoot: string): Promise<ProjectedState> {
+/** The project's comments and suggestions; none while its history cannot be read. */
+export async function stateOf(projectRoot: string): Promise<ProjectedState> {
   try {
     return readCurrentState(projectRoot, await historyReader(projectRoot).later());
   } catch {
@@ -318,21 +319,23 @@ function versionsOf(projectRoot: string, rootTex: string): PaperVersionDto[] {
   try {
     const today = localDateKey(new Date());
     const checkpoints = listCheckpoints(projectRoot, { rootTex });
+    const kept = checkpoints.some(({ keptFile }) => keptFile) ? listKeptTexts(projectRoot) : [];
     // Whose, where it was kept on another computer: “typed here” in its name is there.
     const others = new Map(
-      checkpoints.some(({ keptFile }) => keptFile)
-        ? listKeptTexts(projectRoot).flatMap(({ id, by, isElsewhere }) =>
-            isElsewhere ? [[id, by ?? 'another computer'] as const] : [],
-          )
-        : [],
+      kept.flatMap(({ id, by, isElsewhere }) =>
+        isElsewhere ? [[id, by ?? 'another computer'] as const] : [],
+      ),
     );
+    const files = new Set(kept.flatMap(({ id, from }) => (from === 'replaced-file' ? [id] : [])));
     return [
       ...checkpoints.map((checkpoint): PaperVersionDto => ({
         kind: 'checkpoint',
         against: checkpoint.checkpointId,
         name: checkpoint.name,
         savedAt: checkpoint.createdAt,
-        ...(checkpoint.keptFile ? { isKeptText: true } : {}),
+        ...(checkpoint.keptFile
+          ? { [files.has(checkpoint.checkpointId) ? 'isKeptFile' : 'isKeptText']: true }
+          : {}),
         ...(others.has(checkpoint.checkpointId)
           ? { keptBy: others.get(checkpoint.checkpointId)! }
           : {}),

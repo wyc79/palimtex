@@ -3,6 +3,7 @@ import type {
   AnchorStatus,
   BatchConflict,
   BatchOrigin,
+  CheckedQuote,
   CommentPicture,
   CommentReply,
   HistorySearchHit,
@@ -128,6 +129,8 @@ export interface SidebarCommentItem {
    */
   anchorCandidates?: AnchorCandidate[];
   body: string;
+  /** The cited paper's words in `body` that PalimTeX found in the PDF (KF D186): nothing else is. */
+  checkedQuote?: CheckedQuote;
   author: string;
   /** An agent wrote it. */
   byAgent?: true;
@@ -239,9 +242,12 @@ export interface SidebarRevisionItem {
   editedBy?: Array<{ name: string; agent: boolean }>;
   /**
    * Figure/binary files this revision adds or replaces (shown on the card, P3). `whole`: a table or
-   * a text that waits as a file, so that accepting writes over what was changed in it since (T28).
+   * a text that waits as a file, so that accepting replaces all of it (T28); `keptFirst`: which one
+   * it was made to replace is not known, so the one there now is kept whatever it is (KF D158).
    */
-  assetFiles?: Array<{ relPath: string; kind: string; whole?: true }>;
+  assetFiles?: Array<{ relPath: string; kind: string; whole?: true; keptFirst?: true }>;
+  /** The files it would replace that were changed since it was suggested, as they are now (D158). */
+  changedFiles?: Array<{ relPath: string; sha256: string }>;
   /**
    * The pictures a waiting one puts in, to draw on its card: where each would go, the stored copy
    * of it (both from the project's folder), and whether a picture is there now (KF D81).
@@ -352,6 +358,8 @@ export interface SidebarSnapshot {
   historicalComments: SidebarCommentItem[];
   /** Accepted, rejected and superseded suggestions: the Resolved group too. */
   historicalRevisions: SidebarRevisionItem[];
+  /** The desktop app's To-dos tab is turned off: Review says that there are to-dos (KF D181). */
+  todosTabOff?: true;
   searchQuery: string;
   searchHits: HistorySearchHit[];
   todoCounts: { open: number; done: number };
@@ -523,11 +531,12 @@ export type SidebarWebviewToHostMessage =
    * `resolve`: and resolve the comments the suggestions answer (KF D93).
    */
   | ({ type: 'bulk'; action: BulkReviewAction; ids: string[]; resolve?: true } & NoteScope)
-  /** OS dictation into the focused reply or edit box. */
-  | { type: 'dictate' }
+  /** Dictation into the focused box; `commentId`: the comment it is about. */
+  | { type: 'dictate'; commentId?: string }
   /**
    * Accept suggestions. `resolve`: and resolve the comments they answer; with `instruct`, what
-   * the person wants next, as a new comment on the changed words (KF D86).
+   * the person wants next, as a new comment on the changed words (KF D86). `replaceChanged`: also
+   * where a file was changed after its replacement was suggested (Accept anyway, KF D158).
    */
   | ({
       type: 'revision.accept';
@@ -535,6 +544,7 @@ export type SidebarWebviewToHostMessage =
       reason?: string;
       resolve?: true;
       instruct?: string;
+      replaceChanged?: true;
     } & RequestScope &
       PictureScope)
   | { type: 'revision.reject'; revisionId: string; reason?: string }
@@ -549,6 +559,8 @@ export type SidebarWebviewToHostMessage =
       commentId?: string;
     } & RequestScope &
       PictureScope)
+  /** Open the files a suggestion would replace, and what it puts in their place (KF D158). */
+  | { type: 'revision.showFiles'; revisionId: string }
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
@@ -594,6 +606,8 @@ export type SidebarWebviewToHostMessage =
   | ({ type: 'history.restore'; revisionId: string } & RequestScope)
   /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
   | { type: 'agent.openSend' }
+  /** Show To-dos, on what Review says of those it does not list (KF D181). */
+  | { type: 'todos.open' }
   /** Take back comments sent and not answered (KF D106), or all of them: next to send again. */
   | ({ type: 'agent.takeBack'; commentIds: string[]; revisionIds?: string[] } & RequestScope)
   /**

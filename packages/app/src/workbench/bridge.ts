@@ -3,6 +3,7 @@
  * and the RPC endpoint to this window's extension host, over the MessagePort the main process
  * hands over.
  */
+import type { SpeechAsked, SpeechModelId, SpeechWritten } from '../shared/dictation.js';
 import type { InstalledApp } from '../shared/open-with.js';
 import {
   IpcChannels,
@@ -18,6 +19,7 @@ interface PreloadBridge {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
   on(channel: string, listener: (...args: unknown[]) => void): () => void;
   connectHost(): void;
+  spelledRight(words: string[]): string[];
 }
 
 declare global {
@@ -73,6 +75,12 @@ export const native = {
     window.palimtex.invoke(IpcChannels.messageBox, params) as Promise<number>,
   /** Save All as the window closes left a file unsaved: the window stays, and so does the app. */
   closeNotSaved: () => window.palimtex.invoke(IpcChannels.closeNotSaved) as Promise<void>,
+  /** Make a speech model ready while the person speaks. */
+  speechPrepare: (model: SpeechModelId) =>
+    window.palimtex.invoke(IpcChannels.speechPrepare, model) as Promise<void>,
+  speechWrite: (sound: Float32Array, asked: SpeechAsked) =>
+    window.palimtex.invoke(IpcChannels.speechWrite, sound, asked) as Promise<SpeechWritten>,
+  spelledRight: (words: string[]) => window.palimtex.spelledRight(words),
   onMenuCommand: (listener: (command: string) => void) =>
     window.palimtex.on(IpcChannels.menuCommand, (command) => listener(command as string)),
   onHostExited: (listener: (info: { code: number }) => void) =>

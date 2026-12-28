@@ -20,6 +20,7 @@ import {
   consolidateNestedPalimtex,
   createComment,
   delegatedDecisionRule,
+  deleteCheckpoint,
   ensureProjectIdentity,
   describeInnerFolder,
   describeMergedFolder,
@@ -30,6 +31,8 @@ import {
   initProject,
   keepFileText,
   listDailyTextVersions,
+  listHeld,
+  listKeptTexts,
   listPdfBuilds,
   listProjectRoots,
   listTextVersions,
@@ -39,11 +42,13 @@ import {
   planPdfArchiveCleanup,
   planProjectLayout,
   proposeRevisions,
+  putBackHeld,
   readCurrentState,
   readEvents,
   readTidyReport,
   readPdfBuildPointer,
   readDecisionRule,
+  readKeptText,
   readProjectConfig,
   readSnapshotFile,
   recordDailyTextVersion,
@@ -56,6 +61,7 @@ import {
   restoreSnapshotFiles,
   sha256,
   startRound,
+  stageAsset,
   startSession,
   takeAutomaticCheckpoint,
   transact,
@@ -81,7 +87,7 @@ import {
   tree,
   writePdf,
 } from './support/inner-folder.js';
-import { type HistoryMode, asMadeBy01, writeAs01 } from './support/history.js';
+import { type HistoryMode, asMadeBy01, damageLine, writeAs01 } from './support/history.js';
 import { plain, plainIds } from './support/numbers.js';
 import { keepUnrecordedBuildOutput } from '../src/pdf/archive.js';
 import { tempStagingDir } from '../src/sessions/index.js';
@@ -435,6 +441,88 @@ describe('the numbers after merging an inner PalimTeX folder', () => {
 
     merged(consolidateNestedPalimtex(outer.root));
     expect(takenOut().join('')).toBe('C001 main.tex');
+  });
+
+  it('a suggested picture still knows which one it replaces, and one kept is still found (KF-D158 v12)', () => {
+    const { outer, inner } = twoFolders();
+    const folder = path.posix.dirname(inner.doc);
+    const plot = path.posix.join(folder, 'figures/plot.png');
+    const other = path.posix.join(folder, 'figures/other.png');
+    const inInner = (rel: string) => path.join(inner.root, rel);
+    fs.mkdirSync(inInner(path.posix.join(folder, 'figures')), { recursive: true });
+    for (const rel of [plot, other]) fs.writeFileSync(inInner(rel), `${rel} at first`);
+    const drawn = path.join(tempDir(), 'drawn.png');
+    fs.writeFileSync(drawn, 'by the agent');
+    const suggest = (rel: string) =>
+      proposeRevisions(inner.root, agent('reviewer'), {
+        revisions: [
+          {
+            explanation: 'Larger labels',
+            assetOps: [stageAsset(inner.root, drawn, rel, 'replace_asset')],
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    const [first] = [plot, other, plot].map(suggest);
+    fs.writeFileSync(inInner(plot), 'by the person');
+    acceptRevisions(inner.root, person('mira'), [first!], { replaceChanged: true });
+    fs.writeFileSync(inInner(plot), 'by the person again');
+
+    merged(consolidateNestedPalimtex(outer.root));
+    const [kept] = listKeptTexts(outer.root);
+    expect(kept!.file).toBe(path.posix.join(INNER, plot));
+    expect(readKeptText(outer.root, kept!.id).bytes.toString()).toBe('by the person');
+    const waiting = [...readCurrentState(outer.root).revisions.values()].filter(
+      ({ status }) => status === 'pending',
+    );
+    const waitsFor = (rel: string) =>
+      waiting.find(({ assetOps }) => assetOps[0]!.targetRelPath.endsWith(rel))!.revisionId;
+    expect(() => acceptRevisions(outer.root, person('mira'), [waitsFor(plot)])).toThrowError(
+      /plot\.png was changed after its replacement was suggested/,
+    );
+    expect(acceptRevisions(outer.root, person('mira'), [waitsFor(other)])).not.toHaveProperty(
+      'keptFiles',
+    );
+    expect(fs.readFileSync(inInner(other), 'utf8')).toBe('by the agent');
+  });
+
+  it('a picture kept from beside its document’s folder is still found, also once deleted and put back (KF-D158 v29)', () => {
+    const { outer } = twoFolders();
+    const root = path.join(outer.root, 'papers/annex');
+    copyFixture('basic-paper', path.join(root, 'text'));
+    const section = 'text/sections/introduction.tex';
+    const inner = setUpProject(root, { label: 'Annex', doc: 'text/main.tex', section });
+    const plot = 'plots/plot.png';
+    const inInner = path.join(root, plot);
+    fs.mkdirSync(path.dirname(inInner), { recursive: true });
+    fs.writeFileSync(inInner, 'at first');
+    const drawn = path.join(tempDir(), 'drawn.png');
+    fs.writeFileSync(drawn, 'by the agent');
+    const { revisions } = proposeRevisions(inner.root, agent('reviewer'), {
+      revisions: [
+        {
+          explanation: 'Larger labels',
+          assetOps: [stageAsset(inner.root, drawn, plot, 'replace_asset')],
+        },
+      ],
+    });
+    fs.writeFileSync(inInner, 'by the person');
+    const ids = [revisions[0]!.revisionId];
+    acceptRevisions(inner.root, person('mira'), ids, { replaceChanged: true });
+
+    merged(consolidateNestedPalimtex(outer.root));
+    const [kept] = listKeptTexts(outer.root);
+    expect(kept!.file).toBe(`papers/annex/${plot}`);
+    expect(readKeptText(outer.root, kept!.id).bytes.toString()).toBe('by the person');
+
+    deleteCheckpoint(outer.root, person('mira'), kept!.id);
+    // What came with a folder waits a month from the first cleanup that finds it unused.
+    for (const days of [1, 40]) {
+      const now = new Date(Date.now() + days * 86_400_000).toISOString();
+      cleanupPdfArchive(outer.root, person('mira'), { now });
+    }
+    const item = listHeld(outer.root).find(({ keptText }) => keptText?.name === kept!.name)!;
+    putBackHeld(outer.root, person('mira'), { ids: [item.snapshotId] });
+    expect(readKeptText(outer.root, kept!.name).bytes.toString()).toBe('by the person');
   });
 
   it('what a number can mean is said with whose it is, and how to write it so that it means one thing', () => {
@@ -1681,7 +1769,8 @@ describe('what the merge does that shows only later', () => {
       'random projects with wrong clocks, used after the merge (seed %i)',
       (seed) => {
         const random = randomNumbers(seed * 131);
-        const [from, minute, day] = [Date.now() - 5 * 86_400_000, 60_000, 86_400_000];
+        const from = new Date(2026, 10, 15, 12).getTime();
+        const [minute, day] = [60_000, 86_400_000];
         vi.useFakeTimers({ toFake: ['Date'] });
         let now = 0;
         const clock = (off = 0) => vi.setSystemTime(from + now + off);
@@ -1862,6 +1951,100 @@ describe('folders as people have them', () => {
       });
     });
   }
+
+  /** Exact copies of the inner folder at these places. */
+  const copiedTo = ({ outer, inner }: Pair, ...folders: string[]) =>
+    folders.map((folder) => {
+      const copy = path.join(outer.root, ...folder.split('/'));
+      fs.cpSync(inner.root, copy, { recursive: true });
+      return copy;
+    });
+  const COPY_OF = (folder: string) =>
+    `it is a copy of ${folder}/, and has nothing that ${folder}/ does not have`;
+
+  it.each([
+    ['Consolidate Now', (root: string) => consolidateNestedPalimtex(root).refused],
+    ['tidying', (root: string) => applyProjectLayout(root, person('mira')).innerFoldersLeft],
+  ] as const)(
+    'KF-D155 v1: exact backup copies beside the paper: %s merges the paper, whose files its comments are on',
+    (_how, merge) => {
+      const pair = twoFolders();
+      const { outer, inner } = pair;
+      fill(outer, ['comment']);
+      fill(inner, ['comment', 'suggestion', 'day']);
+      const names = ['a backup', 'papers/harbour backup', 'copy of harbour', 'archive/harbour'];
+      const copies = copiedTo(pair, ...names);
+      const before = expected(pair);
+      const theirs = copies.map(tree);
+      const plans = planInnerFolders(outer.root);
+      expect(plans.filter(({ copy }) => !copy).map(({ folder }) => folder)).toEqual([INNER]);
+      for (const plan of plans.filter(({ folder }) => folder !== INNER)) {
+        expect(plan).toMatchObject({ staysThere: true, refused: COPY_OF(INNER) });
+      }
+      merge(outer.root);
+      expectAll(before, outer.root);
+      const files = [...readCurrentState(outer.root).comments.values()].map(
+        ({ anchor }) => anchor.current.relPath,
+      );
+      expect(new Set(files)).toEqual(new Set([outer.section, `${INNER}/${inner.section}`]));
+      expect(copies.map(tree)).toEqual(theirs);
+      expect(planInnerFolders(outer.root).every(({ staysThere }) => staysThere)).toBe(true);
+    },
+  );
+
+  it('KF-D155 v2: neither name says copy: the one with the project’s document; else the first', () => {
+    const pair = twoFolders({ samePaper: true });
+    fill(pair.outer, ['comment']);
+    fill(pair.inner, ['comment']);
+    copiedTo(pair, 'another harbour');
+    expect(consolidateNestedPalimtex(pair.outer.root).consolidatedDirs).toEqual([INNER]);
+    const other = twoFolders();
+    fill(other.outer, ['comment']);
+    fill(other.inner, ['comment']);
+    copiedTo(other, 'another harbour', 'harbour');
+    const result = consolidateNestedPalimtex(other.outer.root);
+    expect(result.consolidatedDirs).toEqual(['another harbour']);
+    expect(result.refused).toEqual(
+      ['harbour', INNER].map((folder) => ({ folder, reason: COPY_OF('another harbour') })),
+    );
+  });
+
+  it('KF-D155 v3: a backup that somebody went on in has more, and is the paper as before', () => {
+    const pair = twoFolders();
+    fill(pair.outer, ['comment']);
+    fill(pair.inner, ['comment']);
+    const [copy] = copiedTo(pair, 'a backup');
+    fill({ ...pair.inner, root: copy!, label: 'Copy' }, ['comment']);
+    expect(consolidateNestedPalimtex(pair.outer.root).consolidatedDirs).toEqual(['a backup']);
+  });
+
+  it('KF-D155 v4: a project set up around a paper and its backup has the paper as its document', () => {
+    const root = tempDir();
+    const inner = setUpProject(copyFixture('basic-paper', path.join(root, 'paper')), {
+      ...{ label: 'Inner', doc: 'main.tex', section: 'sections/introduction.tex' },
+    });
+    fill(inner, ['comment']);
+    fs.cpSync(inner.root, path.join(root, 'a backup'), { recursive: true });
+    expect(consolidateNestedPalimtex(root).consolidatedDirs).toEqual(['paper']);
+    expect(listProjectRoots(root).map((each) => each.path)).toEqual(['paper/main.tex']);
+  });
+
+  it('KF-D155 v5: a line of the paper’s history is damaged: its backup is not merged for it', () => {
+    const pair = twoFolders();
+    fill(pair.outer, ['comment']);
+    fill(pair.inner, ['comment', 'comment']);
+    copiedTo(pair, 'a backup');
+    const history = path.join(pair.inner.root, 'palimtex', 'history', 'events.jsonl');
+    const whole = fs.readFileSync(history);
+    damageLine(history, -1);
+    const { consolidatedDirs, refused } = consolidateNestedPalimtex(pair.outer.root);
+    expect(consolidatedDirs).toEqual([]);
+    expect(refused.find(({ folder }) => folder === INNER)!.reason).toMatch(
+      /^the history of papers\/harbour\/palimtex\/ cannot be read whole/,
+    );
+    fs.writeFileSync(history, whole);
+    expect(consolidateNestedPalimtex(pair.outer.root).consolidatedDirs).toEqual([INNER]);
+  });
 
   it('a copy of an inner folder does not stop a project from being set up around both', () => {
     const root = tempDir();

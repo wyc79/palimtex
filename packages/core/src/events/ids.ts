@@ -77,7 +77,7 @@ export const WORDS: ReadonlySet<string> = new Set([
   ...['ifApproved', 'sectionId', 'todoType', 'suggestedTodoType', 'author', 'agentName', 'label'],
   ...['warnings', 'verificationFindings', 'externalAuthor', 'externalAnnotationId', 'command'],
   ...['sourcePdfFileName', 'message', 'abortReason', 'answerNote', 'engineSource', 'astPath'],
-  'words',
+  ...['words', 'reference'],
 ]);
 /** Values that name nothing of the project: hashes, times, kinds, and numbers of their own. */
 export const PLAIN: ReadonlySet<string> = new Set([
@@ -86,11 +86,13 @@ export const PLAIN: ReadonlySet<string> = new Set([
   ...['at', 'createdAt', 'updatedAt', 'startedAt', 'compiledAt', 'publishedAt', 'reservedAt'],
   ...['abortedAt', 'buildPublishedAt', 'externalTimestamp', 'leftAt', 'leftOn', 'date'],
   ...['deletedAt', 'deletedReason', 'sha256', 'baseSha256', 'pdfSha256', 'synctexSha256'],
+  'replacesSha256',
   ...['pdfBuildHash', 'fingerprint', 'proposalFingerprint', 'sourceStateHash', 'snapshotId'],
   ...['canonicalParentSourceStateHash', 'proposedParentSourceStateHash', 'sourceSnapshotId'],
   ...['proposedParentSnapshotId', 'canonicalParentSnapshotId', 'buildAssociation', 'fileId'],
   ...['opId', 'assetOpId', 'replyId', 'txId', 'moveId', 'reviewSessionId', 'taskId'],
-  ...['logicalPath', 'sourceInventoryRootTex', 'delegatedDecisions', 'inPlaceOf'],
+  ...['logicalPath', 'sourceInventoryRootTex', 'delegatedDecisions', 'inPlaceOf', 'without'],
+  'cleanup',
 ]);
 /** Paths as the project sees them. */
 export const PATHS: ReadonlySet<string> = new Set([

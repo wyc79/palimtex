@@ -40,6 +40,7 @@ import {
   MINUTE,
   START,
   asMadeBy01,
+  damageLine,
   entryAfter,
   mergeAs01,
   nextIdAs01,
@@ -943,29 +944,87 @@ describe('any history 0.1 can have written', () => {
     it(`from two git branches joined, everything is there and on what it was on (${mode})`, () => {
       const steps = fc.array(step, { minLength: 1, maxLength: 12 });
       fc.assert(
-        fc.property(steps, steps, steps, fc.nat(20), (base, one, two, later) => {
-          const root = paper();
-          const said = nothingSaid();
-          play(root, mode, base, (index) => index, 'base', said);
-          const other = branchOf(root);
-          play(root, mode, one, (index) => 100 + index, 'one', said);
-          play(other, mode, two, (index) => 100.5 + index + later, 'two', said);
-          const before = (each: string) =>
-            fs.existsSync(historyFile(each, 'users'))
-              ? fs.readdirSync(historyFile(each, 'users')).map((name) => `users/${name}`)
-              : ['events.jsonl'];
-          for (const name of before(other)) {
-            if (fs.existsSync(historyFile(root, name))) join(root, other, name);
-            else fs.copyFileSync(historyFile(other, name), historyFile(root, name));
-          }
-          expectSaid(root, said, mode === 'single' || later >= 12);
-          for (let n = 0; n < 2; n += 1) {
-            fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-          }
-        }),
+        fc.property(
+          steps,
+          steps,
+          steps,
+          fc.nat(20),
+          fc.nat(1000),
+          (base, one, two, later, pick) => {
+            const root = paper();
+            const said = nothingSaid();
+            play(root, mode, base, (index) => index, 'base', said);
+            const other = branchOf(root);
+            play(root, mode, one, (index) => 100 + index, 'one', said);
+            play(other, mode, two, (index) => 100.5 + index + later, 'two', said);
+            const before = (each: string) =>
+              fs.existsSync(historyFile(each, 'users'))
+                ? fs.readdirSync(historyFile(each, 'users')).map((name) => `users/${name}`)
+                : ['events.jsonl'];
+            for (const name of before(other)) {
+              if (fs.existsSync(historyFile(root, name))) join(root, other, name);
+              else fs.copyFileSync(historyFile(other, name), historyFile(root, name));
+            }
+            expectSaid(root, said, mode === 'single' || later >= 12);
+            expect(silentWithout(root, said, pick)).toEqual([]);
+            for (let n = 0; n < 2; n += 1) {
+              fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+            }
+          },
+        ),
         { numRuns: 60, seed: 37 },
       );
     });
+  }
+
+  /**
+   * With one line of its files damaged (KF-D154): every reply is there, on what it was meant for, or
+   * on a card in the place of that, or it says where else it may be. Returned: those that stand on
+   * another thing for certain.
+   */
+  function silentWithout(root: string, said: Said, pick: number): string[] {
+    const files = fs
+      .readdirSync(historyFile(root, ''), { recursive: true })
+      .map((name) => historyFile(root, String(name).split(path.sep).join('/')))
+      .filter((name) => name.endsWith('.jsonl'))
+      .sort();
+    const all = files.flatMap((file) => {
+      const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+      return lines.map((_line, index) => [file, index + 1] as const);
+    });
+    const [file, number] = all[pick % all.length]!;
+    const whole = fs.readFileSync(file);
+    const lost = damageLine(file, number);
+    const { events, files: read } = readEvents(root);
+    expect(read.flatMap(({ damaged = [] }) => damaged)).toHaveLength(1);
+    const { comments, revisions } = projectState(events);
+    const isLost = (text: string) => lost.includes(`"${text}"`);
+    /** Whether it may be on what it was meant for, or on what is lost, among `ids`. */
+    const isFair = (ids: readonly string[], meant: string) =>
+      ids.some((id) => {
+        const body = comments.get(id)?.body;
+        return isLost(meant) ? body === undefined || !bodiesSaid.has(body) : body === meant;
+      });
+    const bodiesSaid = new Set(said.comments);
+    const on = new Map(said.replies);
+    const shownReplies: string[] = [];
+    const silent: string[] = [];
+    for (const { commentId, replies } of comments.values()) {
+      for (const { body, mayBeOn = [] } of replies) {
+        shownReplies.push(body);
+        if (!isFair([commentId, ...mayBeOn], on.get(body)!)) silent.push(`${body} in ${commentId}`);
+      }
+    }
+    const written = said.replies.map(([text]) => text).filter((text) => !isLost(text));
+    expect(shownReplies.sort()).toEqual(written.sort());
+    for (const { explanation, status, unplaced = [] } of revisions.values()) {
+      if (status === 'accepted') expect(said.accepted).toContain(explanation);
+      else if (said.accepted.has(explanation) && !lost.includes('"revision.accepted"')) {
+        expect(unplaced.map(({ what }) => what)).toContain('revision.accepted');
+      }
+    }
+    fs.writeFileSync(file, whole);
+    return silent;
   }
 
   /** What was shown before this version: one entry of each number, in the same order. */
@@ -985,35 +1044,152 @@ describe('any history 0.1 can have written', () => {
     which: fc.nat(100),
   }) as typeof step;
 
+  /**
+   * 150 double papers for each, a few in a test: how long a test takes hangs on the computer, and
+   * all of them in one came near the limit on a busy one.
+   */
+  const PARTS = Array.from({ length: 10 }, (_part, index) => index + 1);
   for (const [name, outerAt, innerAt] of [
     ['the older of the two', (index: number) => 50 + index, (index: number) => index],
     ['used in turns with it', (index: number) => 3 * index + 1, (index: number) => 3 * index],
   ] as const) {
-    it(`after 0.1 took in an inner folder, ${name}: every reply is under a comment`, () => {
-      const steps = fc.array(talk, { minLength: 6, maxLength: 10 });
-      let before = 0;
-      fc.assert(
-        fc.property(steps, steps, (outside, inside) => {
-          const [outer, inner] = [paper(), paper()];
-          const said = nothingSaid();
-          play(outer, 'per-user', outside, outerAt, 'outer', said);
-          play(inner, 'per-user', inside, innerAt, 'inner', said);
-          mergeAs01(outer, inner);
-          expectSaid(outer, said, false);
-          const { comments } = projectState(readEvents(outer).events);
-          const after = [...comments.values()].flatMap(({ replies }) => replies.map((r) => r.body));
-          const known = repliesBefore(outer);
-          before += known.length;
-          expect(after).toEqual(expect.arrayContaining(known));
-          for (let n = 0; n < 2; n += 1) {
-            fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-          }
-        }),
-        { numRuns: 150, seed: 38 },
-      );
-      expect(before).toBeGreaterThan(100);
-    });
+    it.each(PARTS)(
+      `after 0.1 took in an inner folder, ${name}: every reply is under a comment (%i of ${PARTS.length})`,
+      (part) => {
+        const steps = fc.array(talk, { minLength: 6, maxLength: 10 });
+        let before = 0;
+        const silent: string[] = [];
+        fc.assert(
+          fc.property(steps, steps, fc.nat(1000), (outside, inside, pick) => {
+            const [outer, inner] = [paper(), paper()];
+            const said = nothingSaid();
+            play(outer, 'per-user', outside, outerAt, 'outer', said);
+            play(inner, 'per-user', inside, innerAt, 'inner', said);
+            mergeAs01(outer, inner);
+            expectSaid(outer, said, false);
+            const { comments } = projectState(readEvents(outer).events);
+            const after = [...comments.values()].flatMap(({ replies }) =>
+              replies.map((r) => r.body),
+            );
+            const known = repliesBefore(outer);
+            before += known.length;
+            expect(after).toEqual(expect.arrayContaining(known));
+            silent.push(...silentWithout(outer, said, pick));
+            for (let n = 0; n < 2; n += 1) {
+              fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+            }
+          }),
+          { numRuns: 15, seed: 38 + part },
+        );
+        expect(before).toBeGreaterThan(10);
+        // Used in turns with every time after the one before, nothing would tell that 0.1 had taken in
+        // a second thing with that number.
+        expect(silent).toEqual([]);
+      },
+    );
   }
+
+  it('KF-D154 v25: an accept of one of two suggestions with one number, any line damaged: never on the other for certain', () => {
+    const [outer, inner] = [paper(), paper()];
+    const said = nothingSaid();
+    const c: Step = { who: ann, what: 'comment', which: 0 };
+    const s: Step = { who: ben, what: 'suggestion', which: 0 };
+    const accept: Step = { who: ben, what: 'accept', which: 0 };
+    play(outer, 'per-user', [c, c, c, c, c, s], (index) => 3 * index + 1, 'outer', said);
+    play(inner, 'per-user', [c, c, c, c, c, c, s, accept], (index) => 3 * index, 'inner', said);
+    mergeAs01(outer, inner);
+    expect([...said.accepted]).toEqual(['inner6']);
+    const file = historyFile(outer, 'users/human-ben.jsonl');
+    const whole = fs.readFileSync(file);
+    const count = whole.toString('utf8').trimEnd().split('\n').length;
+    for (let number = 1; number <= count; number += 1) {
+      const lost = damageLine(file, number);
+      const { revisions } = projectState(readEvents(outer).events);
+      const other = [...revisions.values()].find(({ explanation }) => explanation === 'outer5');
+      const isTheirs = lost.includes('"explanation":"inner6"');
+      expect([number, other?.status]).toEqual([
+        number,
+        lost.includes('"explanation":"outer5"') ? undefined : 'pending',
+      ]);
+      // What happened to it is said where it may have.
+      if (isTheirs) {
+        expect(other!.unplaced).toMatchObject([{ what: 'revision.accepted', actor: ben }]);
+      }
+      fs.writeFileSync(file, whole);
+    }
+  });
+
+  const steps = (who: Step['who'], ...whats: Array<Step['what'] | number>): Step[] =>
+    whats.map((what) =>
+      typeof what === 'number' ? { who, what: 'reply', which: what } : { who, what, which: 0 },
+    );
+  it.each([
+    [
+      'the only comment of one git branch',
+      (said: Said) => {
+        const root = paper();
+        play(
+          root,
+          'per-user',
+          [...steps(ben, 'comment'), ...steps(ann, 0)],
+          (n) => n,
+          'base',
+          said,
+        );
+        const other = branchOf(root);
+        const one = [...steps(ann, 'comment'), ...steps(ben, 1)];
+        play(root, 'per-user', one, (n) => 10 + n, 'one', said);
+        play(other, 'per-user', steps(ann, 'comment'), () => 10.5, 'two', said);
+        join(root, other, 'users/human-ann.jsonl');
+        return { root, lost: 'one0', reply: 'one1', shownOn: 'two0' };
+      },
+    ],
+    [
+      'one that 0.1 added from an inner folder used in turns with the paper',
+      (said: Said) => {
+        const [root, inner] = [paper(), paper()];
+        const three = steps(ben, 'comment', 'comment', 'comment');
+        play(root, 'per-user', three, (n) => 6 * n + 1, 'outer', said);
+        play(inner, 'per-user', [...three, ...steps(ben, 2)], (n) => 6 * n, 'inner', said);
+        mergeAs01(root, inner);
+        return { root, lost: 'inner2', reply: 'inner3', shownOn: 'outer2' };
+      },
+    ],
+    [
+      'the only comment that 0.1 added to that file, where the other person had written nothing outside',
+      (said: Said) => {
+        const [root, inner] = [paper(), paper()];
+        const three = steps(ann, 'comment', 'comment', 'comment');
+        play(root, 'per-user', three, (n) => [1, 2, 13][n]!, 'outer', said);
+        const inside = [
+          ...[...steps(ben, 'comment'), ...steps(ann, 'comment')],
+          ...[...steps(ben, 1), ...steps(ann, 0)],
+        ];
+        play(inner, 'per-user', inside, (n) => 4 * n, 'inner', said);
+        mergeAs01(root, inner);
+        return { root, lost: 'inner1', reply: 'inner2', shownOn: 'outer1' };
+      },
+    ],
+  ])(
+    'KF-D154 v25: %s is on the damaged line: what was said about it is on no other for certain',
+    (_name, make) => {
+      const said = nothingSaid();
+      const { root, lost, reply, shownOn } = make(said);
+      expect(said.replies).toContainEqual([reply, lost]);
+      expectNothingSilent(readCurrentState(root), said);
+      const files = fs.readdirSync(historyFile(root, 'users'));
+      for (const name of files) {
+        const file = historyFile(root, `users/${name}`);
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        const number = lines.findIndex((line) => line.includes(`"body":"${lost}"`)) + 1;
+        if (number > 0) damageLine(file, number);
+      }
+      const comments = [...readCurrentState(root).comments.values()];
+      const on = comments.find(({ replies }) => replies.some(({ body }) => body === reply))!;
+      expect(on.body).toBe(shownOn);
+      expect(on.replies.find(({ body }) => body === reply)!.mayBeOn).toHaveLength(1);
+    },
+  );
 
   it('with one person’s clock behind for a while: nothing they wrote is hidden', () => {
     fc.assert(

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   captureSourceSnapshot,
   cleanUpArchiveAfterRenderAsync,
@@ -19,6 +19,7 @@ import {
 import { rememberTold } from '../src/pdf/cleanup-checks.js';
 import { readHeld } from '../src/snapshots/held.js';
 import { cleanUpArchiveAfterRender } from '../src/verify/index.js';
+import { startClock, stopClock } from './support/clock.js';
 import { nth } from './support/numbers.js';
 import {
   DAY,
@@ -74,11 +75,14 @@ vi.mock('node:fs', async (importOriginal) => {
     }
     return (actual.readdirSync as Call)(...args);
   };
-  const fsNow = { ...actual, ...watched, readdirSync };
+  const { timesByClock } = await import('./support/clock.js');
+  const fsNow = { ...actual, ...timesByClock(), ...watched, readdirSync };
   return { ...fsNow, default: fsNow };
 });
 
+beforeEach(() => startClock());
 afterEach(() => {
+  stopClock();
   files.stopAt = Infinity;
   files.isDiskFull = false;
   files.unlisted = [];

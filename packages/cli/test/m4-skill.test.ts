@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createComment, makeOp, proposeRevisions } from '@palimtex/core';
+import { createComment, makeOp, proposeRevisions, readEvents } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -932,6 +932,16 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     const recK = grader.gradeEvalRun(dev14, told);
     expect(recK.checks.filter((c) => !c.passed)).toEqual([]);
     expect(check(recK, 'decided_on_the_persons_words')).toBe(true);
+
+    // The person typed above them before the run, so they only moved (KF-D176).
+    const moved = setUp('palimtex-m4-q-');
+    const methods = path.join(moved.dir, methodsRel);
+    fs.writeFileSync(methods, `% Read again.\n${fs.readFileSync(methods, 'utf8')}`);
+    const hashesBefore = grader.computeCanonicalHashes(moved.dir);
+    accept(moved.dir, moved.batchId, ...asAgent, '--instruction', 'Accept the rest directly.');
+    expect(readEvents(moved.dir).events.map(({ type }) => type)).toContain('revision.moved');
+    const recQ = grader.gradeEvalRun(dev14, { ...moved, hashesBefore });
+    expect(recQ.checks.filter((c) => !c.passed)).toEqual([]);
 
     // Words the person did not say: the accept is the agent's own.
     const own = setUp('palimtex-m4-l-');

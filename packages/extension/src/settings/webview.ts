@@ -8,6 +8,7 @@ import {
   plural,
   putColors,
 } from '@palimtex/core/browser';
+import { dictationSection, redrawDictation } from './dictation-view.js';
 import { el } from './dom.js';
 import { referencesSection } from './references-view.js';
 import type {
@@ -91,6 +92,24 @@ function toggle(label: string, box: HTMLInputElement, hint?: string): HTMLElemen
     el('label', { className: 'ptx-toggle' }, box, label),
     ...(hint ? [el('div', { className: 'ptx-hint', textContent: hint })] : []),
   );
+}
+
+/** What is so of where a send goes, beside the choice itself: nothing where there is one place. */
+function whereItGoes({
+  forOneSend,
+  claudeCodeMissing,
+}: SettingsState['agent']): string | undefined {
+  const said = [
+    ...(claudeCodeMissing
+      ? ['Claude Code is not installed here, so what you send goes to an agent in the Terminal.']
+      : []),
+    ...(forOneSend.length > 0
+      ? [
+          `In Send to Agent’s list you can choose another place for a single send: ${forOneSend.map((name) => `“${name}”`).join(' or ')}.`,
+        ]
+      : []),
+  ];
+  return said.join(' ') || undefined;
 }
 
 /** PalimTeX Settings page: renders the host's state; every control saves on change. */
@@ -233,10 +252,11 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return input;
   };
 
-  const RULES_IN_DOUBT = {
-    lost: 'The rules for what to keep were lost, and these are the usual ones.',
-    lower: 'These rules keep less than the ones last set here.',
-  };
+  /** Why nothing is removed just now, and how to choose; `rulesFound` says it for this paper. */
+  const rulesInDoubtText = ({ rulesInDoubt, rulesFound }: SettingsState['archive']): string =>
+    rulesInDoubt === 'lost'
+      ? 'The rules for what to keep were lost, and these are the usual ones. Nothing is removed until you change one of them or press Clean Up Now.'
+      : `${rulesFound ?? 'These rules keep less than the ones last set here.'} Nothing is removed until you set what you want to keep, or press Clean Up Now.`;
 
   const countsText = (counts: SettingsArchiveCounts): string => {
     const { counting, countError, keptBuilds, keptBytes = 0 } = counts;
@@ -299,7 +319,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         ? [
             el('p', {
               className: 'ptx-hint',
-              textContent: `${RULES_IN_DOUBT[archive.rulesInDoubt]} Nothing is removed until you change one of them or press Clean Up Now.`,
+              textContent: rulesInDoubtText(archive),
             }),
           ]
         : []),
@@ -719,7 +739,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         checkbox('allowShellEscape', personal.allowShellEscape),
         'LaTeX Workshop recipes in trusted workspaces only. Lets LaTeX run external programs.',
       ),
-      el('div', { className: 'ptx-row' }, openAll),
+      // The app has no other page of settings to open.
+      ...(state.inApp ? [] : [el('div', { className: 'ptx-row' }, openAll)]),
     );
   };
 
@@ -755,7 +776,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
           'Send to Agent goes to',
           (value) => send({ type: 'settings.personal', key: 'agentLaunch', value }),
         ),
-        'You can choose the other one for a single send in Send to Agent’s list.',
+        whereItGoes(agent),
       ),
       field(
         'Command that starts an agent in the Terminal',
@@ -959,6 +980,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       ...(state.references ? [referencesSection(state.references, send)] : []),
       userSection(state),
       colorsSection(state.colors),
+      ...(state.dictation ? [dictationSection(state.dictation, send)] : []),
       ...(state.saving ? [savingSection(state.saving)] : []),
       ...(state.sideTabs ? [layoutSection(state.sideTabs)] : []),
     );
@@ -977,6 +999,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       document
         .getElementById('ptx-references')
         ?.replaceWith(referencesSection(msg.references, send));
+    } else if (msg?.type === 'settings.dictation') {
+      redrawDictation(msg.dictation, send);
     } else if (msg?.type === 'settings.goTo') {
       document.getElementById(`ptx-${msg.section}`)?.scrollIntoView();
     }

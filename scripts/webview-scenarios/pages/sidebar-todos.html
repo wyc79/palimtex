@@ -157,6 +157,48 @@
         },
       );
 
+      const sent = (id, at) => ({
+        entryId: id,
+        kind: 'sent',
+        ...{ at, who: 'reviewer', name: 'reviewer', byAgent: false },
+        ...{ summary: 'sent it to the agent', happened: 'sent it to the agent', sends: [] },
+        requestId: 'SEND-001',
+      });
+      scenario(
+        'KF-D181 v3: a to-do says whether the agent has it, at rest and open, and when it finished without an answer',
+        async () => {
+          const at = '2026-12-02T00:00:00Z';
+          await show({
+            openComments: [
+              whole('C004', { unsentCount: 1, sendState: 'unsent' }),
+              item('C002', { sendState: 'waiting', thread: [sent('1', at)] }),
+              item('C003', {
+                ...{ todoLabel: 'Verify', unsentCount: 1, sendState: 'unsent' },
+                thread: [sent('1', at)],
+              }),
+              item('C005', {
+                ...{ sendState: 'answered', agentSaid: { kind: 'nothing' } },
+                thread: [sent('1', at), { ...sent('2', at), kind: 'answered', byAgent: true }],
+              }),
+              item('C006'),
+            ],
+          });
+          const line = (id) => cardOf(id).querySelector('.ptx-sb-sending')?.textContent ?? '';
+          const said = () => ['C004', 'C002', 'C003', 'C005', 'C006'].map(line).join(' | ');
+          const wanted =
+            'Not sent to the agent | With the agent | Last reply not sent to the agent |  | ';
+          check(said() === wanted, said());
+          const notice = cardOf('C005').querySelector('.ptx-sb-notice')?.textContent;
+          check(notice === 'The agent finished without an answer here', `C005: ${notice}`);
+          for (const id of ['C004', 'C002']) {
+            await open(cardOf(id));
+            check(said() === wanted, `${id} open: ${said()}`);
+          }
+          key(body, 'Escape');
+          await show();
+        },
+      );
+
       scenario('To-dos v2: one typed and Enter pressed is added once, for the paper', async () => {
         check(field().placeholder === 'Add a to-do', field().placeholder);
         const add = button(app, 'Add');
@@ -342,6 +384,17 @@
         check(posted('revision.accept')[0]?.revisionIds.join() === 'REV-001', 'not accepted');
         await show();
       });
+
+      scenario(
+        'KF-D186 v13: a to-do has a checked quote in a box of its own, and a typed one as text',
+        async () => {
+          await show({
+            openComments: [item('C001', QUOTED.checked), item('C002', { body: QUOTED.typed })],
+          });
+          checkQuotesOn(cardOf('C001'), cardOf('C002'), 'on a to-do');
+          await show();
+        },
+      );
 
       scenario(
         'To-dos v14: a to-do on the words of another comment says so on its card, with what that says',

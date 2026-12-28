@@ -370,6 +370,7 @@ describe('the message box', () => {
       paperTitle: () => 'Kettles',
       shown: () => SHOWN,
       showTerminal: nothing,
+      dictate: () => undefined,
       openSettings: nothing,
       changed: nothing,
       error: (message) => expect.unreachable(message),

@@ -30,6 +30,7 @@
         chooseCard,
         clickBlock,
         compose,
+        editor,
         host,
         isFile,
         load,
@@ -52,6 +53,21 @@
       const clickLast = () => clickBlock(blocks().length - 1);
       const elsewhere = () =>
         [...document.querySelectorAll('button')].find((one) => one.offsetParent).focus();
+
+      /** Wait until `isSo`, ten seconds at most: what is checked next says what is not. */
+      const until = async (isSo) => {
+        for (let i = 0; i < 1000 && !isSo(); i++) await wait(10);
+      };
+      /** Done once the page has had a text that begins with `start`. */
+      const hears = (start) =>
+        new Promise((resolve) => {
+          const listen = ({ data }) => {
+            if (data.type !== 'document.load' || !data.text.startsWith(start)) return;
+            window.removeEventListener('message', listen);
+            resolve();
+          };
+          window.addEventListener('message', listen);
+        });
 
       both(
         'KF-D144 v22: “It costs $5.” typed on a chosen card: a paragraph after it, with a dollar sign once it is left, also when a look came meanwhile',
@@ -89,15 +105,33 @@
             await open(text);
             await select('One pot sang.', { after: true });
             await type(' At $');
-            const composing = compose([['shu', SHU]], 50);
-            await wait(80);
-            await others(bens);
-            load();
-            if (isLeft) window.addEventListener('compositionend', elsewhere, { once: true });
-            await composing;
-            if (!isLeft) await isFile(bens(text.replace('sang.', `sang. At $${SHU}`)), 'composed');
-            if (!isLeft) elsewhere();
+            await composeLetters('shu');
+            // Others' change and a look come while it is composed, however slow the computer is.
+            for (const send of [() => others(bens), load]) {
+              const heard = hears(bens(''));
+              await send();
+              await heard;
+            }
+            const { textContent: page } = editor();
+            check(
+              page.startsWith('One pot sang. At $shu'),
+              `composed, the page has ${visible(page)}`,
+            );
+            if (isLeft) {
+              const left = new Promise((resolve) =>
+                window.addEventListener('compositionend', () => resolve(elsewhere()), {
+                  once: true,
+                }),
+              );
+              await putIn(SHU);
+              await left;
+            } else {
+              await putIn(SHU);
+              await isFile(bens(text.replace('sang.', `sang. At $${SHU}`)), 'composed');
+              elsewhere();
+            }
             const now = bens(text.replace('sang.', `sang. At \\$${SHU}`));
+            await until(() => host.text === now);
             await isFile(now, `the keys elsewhere, ${isLeft ? 'as' : 'after'} the word ended`);
             check(blocks()[2] === `One pot sang. At $${SHU}`, `the page has ${visible(blocks())}`);
           }

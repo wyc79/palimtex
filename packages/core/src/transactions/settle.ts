@@ -127,7 +127,12 @@ export function acceptAndSettle(
   root: string,
   actor: EventActor,
   revisionIds: string[],
-  opts: { reason?: string; instruct?: string; pictures?: readonly NewPicture[] } = {},
+  opts: {
+    reason?: string;
+    instruct?: string;
+    pictures?: readonly NewPicture[];
+    replaceChanged?: boolean;
+  } = {},
 ): SettleRevisionsResult {
   const pictures = checkPictures(opts.pictures);
   const words =
@@ -154,7 +159,8 @@ export function acceptAndSettle(
 
   // With the words they were on: accepting leaves each on what is left of those (KF D120).
   const { comments: before } = readCurrentState(root);
-  const accepted = acceptRevisions(root, actor, revisionIds, { reason: opts.reason });
+  const { reason, replaceChanged } = opts;
+  const accepted = acceptRevisions(root, actor, revisionIds, { reason, replaceChanged });
 
   const state = readCurrentState(root);
   const acceptedIds = new Set(accepted.acceptedRevisionIds);

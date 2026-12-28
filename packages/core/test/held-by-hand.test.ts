@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   addCheckpoint,
   changeDisplayName,
@@ -29,10 +29,12 @@ import { writePointer } from '../src/pdf/archive.js';
 import { readHeld, saidSteps, sizeOnDisk } from '../src/snapshots/held.js';
 import { runFileSteps } from '../src/util/file-steps.js';
 import { rootStorageKey } from '../src/util/paths.js';
+import { startClock, stopClock } from './support/clock.js';
 import { asMadeEarlier } from './support/damage.js';
 import {
   asMadeBy01,
   atComputer,
+  damageLine,
   fileOfTheOther,
   filesOfComputers,
   historyNow,
@@ -60,7 +62,11 @@ import {
 const AGENT: EventActor = { kind: 'agent', name: 'helper' };
 const said = (dir: string) => runFileSteps(saidSteps(dir));
 
-afterEach(removeTempDirs);
+beforeEach(() => startClock());
+afterEach(() => {
+  stopClock();
+  removeTempDirs();
+});
 
 /** An older PDF with its text, a day of its own and a text replaced the same day: all set aside. */
 function withHeld() {
@@ -530,6 +536,43 @@ describe('go by what is here', () => {
     expect(cleanupPdfArchive(dir, SYSTEM, { now: later() }).cameBack).toMatchObject({
       buildIds: [old.buildId],
     });
+  });
+
+  it('KF-D154 v16: a line that cannot be read holds cleanups until a person goes by what is here', () => {
+    const dir = paper();
+    updatePdfArchiveSettings(dir, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    write(dir, 'Older text.');
+    const old = publish(dir);
+    // Ben says that it is kept for good, and that line is damaged on its way here.
+    const his = tempDir();
+    const ben = { kind: 'human', name: 'Ben' } as const;
+    atComputer(his, () => setPdfBuildPinned(dir, ben, old.buildId, true));
+    const file = filesOfComputers(dir).find((name) =>
+      fs.readFileSync(name, 'utf8').includes('"pdf.build_pin_changed"'),
+    )!;
+    write(dir, 'Newest text.');
+    publish(dir);
+    asMadeEarlier(dir);
+    const whole = fs.readFileSync(file);
+    const number = whole.toString('utf8').trimEnd().split('\n').length;
+    damageLine(file, number);
+    const clean = () => cleanupPdfArchive(dir, SYSTEM, { now: later() });
+    expect(clean()).toMatchObject({
+      removedBuildIds: [],
+      note: expect.stringContaining(
+        "Could not check the project's history (a line of it cannot be read",
+      ) as string,
+    });
+    expect(planPdfArchiveCleanup(dir)).toMatchObject({ mayGoAsItIs: true });
+    expect(asItIs(dir)).not.toHaveProperty('notChecked');
+    // His file goes on, whole at his place: the same line is not asked about again. Another one is.
+    fs.writeFileSync(file, whole);
+    const anchor = { relPath: MAIN, from: 0, to: 9 };
+    atComputer(his, () => createComment(dir, ben, { body: 'Shorter?', anchor }));
+    damageLine(file, number);
+    expect(clean()).not.toHaveProperty('notChecked');
+    damageLine(file, -1);
+    expect(clean().notChecked).toMatchObject([{ what: 'history' }]);
   });
 
   it('a gap that appears later holds cleanups again', () => {
