@@ -28,6 +28,7 @@ import {
   savePaperNote,
   shownNamesNow,
   takeBackFromAgent,
+  typedWords,
   unansweredComments,
   updatePaperNote,
   wordsWithPictures,
@@ -429,7 +430,7 @@ export class AgentService implements AgentCalls {
     const comment = first && comments.get(first.commentId);
     const words = first?.replyId
       ? comment?.replies.find(({ replyId }) => replyId === first.replyId)?.body
-      : comment?.body;
+      : comment && typedWords(comment.body, comment.checkedQuote);
     if (words) this.requestWords.set(requestId, words);
     return words;
   }

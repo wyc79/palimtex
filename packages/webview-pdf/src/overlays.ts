@@ -1,4 +1,5 @@
 import { isSameWriter } from '@palimtex/core/browser';
+import { quoteInWords } from '@palimtex/webview-doc';
 import { changePreview, pinName } from './change-marks.js';
 import type { PdfRect, Writer } from '@palimtex/core';
 import type { PdfOverlayPin } from './protocol.js';
@@ -119,7 +120,7 @@ export function pinPreview(pin: PdfOverlayPin): string {
   if (pin.change) return changePreview(pin);
   const first =
     pin.label
-      .split('\n')
+      .split(/[\r\n\u0085\u2028\u2029\v\f]+/)
       .find((line) => line.trim())
       ?.trim() ?? '';
   const line = first.length > PREVIEW_LENGTH ? `${first.slice(0, PREVIEW_LENGTH - 1)}…` : first;
@@ -129,10 +130,12 @@ export function pinPreview(pin: PdfOverlayPin): string {
       : pin.kind === 'revision'
         ? `Suggestion: ${line || pinName(pin)}`
         : `${pin.author ? `${pin.author}: ` : ''}${line || '(no text)'}`;
+  // On lines of its own, where nothing that was typed is.
+  const quote = pin.checkedQuote ? `\n${quoteInWords(pin.checkedQuote)}` : '';
   const todo = pin.todo ? ` · To-do: ${pin.todo.label}${pin.todo.done ? ' (done)' : ''}` : '';
   const action =
     pin.kind === 'comment'
       ? 'click to show it in the review sidebar, double-click to edit'
       : 'click to show it in the review sidebar';
-  return `${head}\n${pinName(pin)}${todo} · ${action}`;
+  return `${head}${quote}\n${pinName(pin)}${todo} · ${action}`;
 }

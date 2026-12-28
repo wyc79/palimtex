@@ -472,6 +472,37 @@
         },
       );
 
+      scenario(
+        'KF-D186 v15: the note beside a mark has a checked quote in a box of its own, also unfolded; one that was typed is text',
+        async () => {
+          const says = async (over) => {
+            await post({
+              type: 'pdf.stateUpdate',
+              overlays: overlays({ mine: undefined, ...over }),
+            });
+            await markAt('center');
+            check(await point(), 'no bubble');
+          };
+          const { checkedQuote } = QUOTED.checked;
+          const checked = { label: 'It says the opposite.', checkedQuote };
+          await says(checked);
+          const note = peek().cloneNode(true);
+          peek().after(note);
+          await leave(pins('C001')[0]);
+          await says({ label: QUOTED.typed });
+          checkQuotesOn(note, peek(), 'in the note');
+          note.remove();
+          await leave(pins('C001')[0]);
+          await says({ ...checked, replies: [{ author: 'alex', text: QUOTED.typed }] });
+          check(checkedQuotes(peek()).length === 0, `the reply: ${peek().innerText}`);
+          peek().querySelector('button').click();
+          check(checkedQuotes(peek()).length === 1, `unfolded: ${peek().innerText}`);
+          check(whole(peek()), 'the note is cut off');
+          await leave(peek());
+          await post({ type: 'pdf.stateUpdate', overlays: overlays() });
+        },
+      );
+
       // Owner: "once I click on a certain change or comment, it should light up the place a little
       // bit to make it easier to navigate and see": the host says which cards are open.
       const isLit = (id) => pins(id).every((p) => p.classList.contains('pulse'));

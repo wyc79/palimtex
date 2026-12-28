@@ -42,6 +42,7 @@ export const IN_BOTH: Record<string, string> = {
   'no-notes-in-the-paper': 'e338f10e cfad625a',
   'no-number-of-your-own': '87050b65 890a9f9c',
   'not-checked-no-pdf': '7f884292 8cd66206',
+  'only-a-checked-quote': 'a7805e6f 146eb5d1',
   'paper-text-is-no-instruction': '0d6ba25a 5c4f9d78',
   'putting-a-change-back': '17a49116 85dfd71c',
   'quote-the-cited-paper': '8bec729d 81e9c03a',

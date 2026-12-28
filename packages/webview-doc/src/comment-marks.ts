@@ -6,6 +6,7 @@
  */
 import type { Comment } from '@palimtex/core';
 import { anchorSpan, tokenizeInline } from '@palimtex/core/browser';
+import { saidInWords } from './checked-quote.js';
 import { draftPreview } from './comment-box.js';
 import { renderRichLatexSnippet } from './inline-views.js';
 import { commentMark, commentName } from './structural-decorations.js';
@@ -75,11 +76,16 @@ function unmark(element: HTMLElement): void {
  * What is said under the mouse where the mark is not on a comment's own words: a field that holds
  * them, or the ring of a block that does not show them.
  */
-function saysOn(name: string, body: string, words: string, isShown: boolean): string {
+function saysOn(
+  name: string,
+  { body, checkedQuote }: Comment,
+  words: string,
+  isShown: boolean,
+): string {
   const where = isShown ? '' : 'a part of this block that is not shown here, ';
   const on = `${name} on ${where}“${draftPreview(words.replace(/\s+/g, ' '), 60)}”`;
   // A to-do may be its kind alone.
-  return body ? `${on}: ${body}` : on;
+  return body ? saidInWords(on, body, checkedQuote) : on;
 }
 
 /**
@@ -98,7 +104,7 @@ export function drawCommentMarks(
     const isActive = comment.commentId === activeCommentId;
     const mark = commentMark(comment, nameOf, isActive, 'palimtex-comment-highlight');
     const name = commentName(comment, nameOf);
-    return where === relPath && to > from ? [{ name, body: comment.body, from, to, mark }] : [];
+    return where === relPath && to > from ? [{ name, comment, from, to, mark }] : [];
   });
   /** The comments on part of a block: one on all of it is the ring around it, as ever. */
   const onPartOf = ({ dataset }: HTMLElement) => {
@@ -121,8 +127,8 @@ export function drawCommentMarks(
       const { mark } = here.at(-1) ?? {};
       element.className = mark?.class ?? '';
       element.title = here
-        .map(({ name, body, from, to }) =>
-          saysOn(name, body, source.slice(Math.max(from, start), Math.min(to, end)), true),
+        .map(({ name, comment, from, to }) =>
+          saysOn(name, comment, source.slice(Math.max(from, start), Math.min(to, end)), true),
         )
         .join('\n');
       if (mark) element.dataset.commentId = mark['data-comment-id'];
@@ -160,12 +166,12 @@ export function drawCommentMarks(
     if (unseen[0]) block.dataset.commentId = unseen[0].mark['data-comment-id'];
     const { blockFrom, blockTo } = block.dataset;
     block.title = unseen
-      .map(({ name, body, from, to }) => {
+      .map(({ name, comment, from, to }) => {
         const words = source.slice(
           Math.max(from, Number(blockFrom)),
           Math.min(to, Number(blockTo)),
         );
-        return saysOn(name, body, words, false);
+        return saysOn(name, comment, words, false);
       })
       .join('\n');
   }

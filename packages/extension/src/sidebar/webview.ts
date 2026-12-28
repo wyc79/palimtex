@@ -11,6 +11,8 @@ import {
   createDiscardPrompt,
   createDocSnippetEditor,
   drawChange,
+  drawCheckedQuote,
+  drawSaid,
   followColors,
   hasCalmLook,
   hasDraftContent,
@@ -20,7 +22,7 @@ import {
   parseDrafts,
   pictureRow,
 } from '@palimtex/webview-doc';
-import { withShownNames } from '@palimtex/core/browser';
+import { checkedAgainst, partsSaid, withShownNames } from '@palimtex/core/browser';
 import type { CommentPicture } from '@palimtex/core';
 import { drawAlsoChanges } from './also-changes.js';
 import {
@@ -1252,7 +1254,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const isFoundInThread = (c: SidebarCommentItem) =>
     (c.thread ?? []).some((e) => isFound(e.text, e.ifApproved, ...wordsOfChanges(e.changes)));
   const isFoundOn = (c: SidebarCommentItem) =>
-    isFound(quoteWords(c), wordsOf(c)) || isFoundInThread(c);
+    isFound(quoteWords(c), ...wordsOf(c)) || isFoundInThread(c);
   /** By what a card is called too (`Ann · 12`), which it shows however much is folded on it. */
   const isFoundByName = (id: string) => hasLookedFor !== undefined && isFound(nameOf(id));
   const isFoundComment = (c: SidebarCommentItem) => isFoundByName(c.commentId) || isFoundOn(c);
@@ -1362,53 +1364,48 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     // Under no heading that says it, as Review's are.
     const sending = todosPage ? sendingWords(c) : undefined;
     const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
-    drawCalmComment(
-      card,
-      { ...c, body: wordsOf(c) },
-      {
-        number: numberOf(c.commentId),
-        open,
-        toggle,
-        ...(mine
-          ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
-          : {}),
-        ...(snapshot?.me ? { me: snapshot.me } : {}),
-        actions,
-        ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
-        ...(editing?.mode === 'edit' && !replyEdited
-          ? { edit: renderEditor(editing, c.body) }
-          : {}),
-        ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
-        ...(clash ? { clash } : {}),
-        ...(sending ? { sending } : {}),
-        ...(!pdfNote && !isHistory && c.anchorCandidates?.length
-          ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
-          : {}),
-        ...(todo ? { todo } : {}),
-        thread: renderThread(c.commentId, entries, {
-          open: true,
-          foldable: false,
-          onToggle: render,
-          actions: threadActions(c, pdfNote),
-          calm: {
-            me: snapshot?.me,
-            own: (entry, message) => {
-              if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
-            },
-            edit: (entry) =>
-              editing && replyEdited && entry.replyId === replyEdited
-                ? renderEditor(editing, entry.text ?? '')
-                : undefined,
+    drawCalmComment(card, c, {
+      number: numberOf(c.commentId),
+      open,
+      toggle,
+      said: drawWords(c, 'ptx-sb-words'),
+      ...(mine
+        ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
+        : {}),
+      ...(snapshot?.me ? { me: snapshot.me } : {}),
+      actions,
+      ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
+      ...(editing?.mode === 'edit' && !replyEdited ? { edit: renderEditor(editing, c.body) } : {}),
+      ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
+      ...(clash ? { clash } : {}),
+      ...(sending ? { sending } : {}),
+      ...(!pdfNote && !isHistory && c.anchorCandidates?.length
+        ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
+        : {}),
+      ...(todo ? { todo } : {}),
+      thread: renderThread(c.commentId, entries, {
+        open: true,
+        foldable: false,
+        onToggle: render,
+        actions: threadActions(c, pdfNote),
+        calm: {
+          me: snapshot?.me,
+          own: (entry, message) => {
+            if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
           },
-        }),
-        more,
-        answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
-        answering,
-        place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
-        ...(sentAt ? { sentAt } : {}),
-        ...(c.attached ? { attached: drawAttached(c.attached) } : {}),
-      },
-    );
+          edit: (entry) =>
+            editing && replyEdited && entry.replyId === replyEdited
+              ? renderEditor(editing, entry.text ?? '')
+              : undefined,
+        },
+      }),
+      more,
+      answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
+      answering,
+      place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
+      ...(sentAt ? { sentAt } : {}),
+      ...(c.attached ? { attached: drawAttached(c.attached) } : {}),
+    });
     return card;
   }
 
@@ -1469,9 +1466,22 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     name: nameOf(id),
     copy: () => post({ type: 'number.copy', id }),
   });
-  /** A comment's words; an agent's with what it names as people read it. */
-  const wordsOf = (c: SidebarCommentItem): string =>
-    c.byAgent && snapshot ? withShownNames(c.body, snapshot.shown) : c.body;
+  /** Words of a comment; an agent's with what it names as people read it. */
+  const named = (c: SidebarCommentItem, words: string): string =>
+    c.byAgent && snapshot ? withShownNames(words, snapshot.shown) : words;
+  /** All a comment's card has of its text. */
+  const wordsOf = (c: SidebarCommentItem): string[] =>
+    partsSaid(c.body, c.checkedQuote).flatMap((part) =>
+      typeof part === 'string' ? [named(c, part)] : [part.words, checkedAgainst(part)],
+    );
+  /** The same drawn: what was typed, and what it quotes where that was checked (KF D186). */
+  const drawWords = (c: SidebarCommentItem, className = ''): HTMLElement[] =>
+    drawSaid(c.body, c.checkedQuote, (words) => {
+      const typed = document.createElement('div');
+      typed.className = className;
+      typed.textContent = named(c, words);
+      return typed;
+    });
 
   /**
    * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
@@ -1552,10 +1562,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const editing = openEditor?.card === key ? openEditor : null;
     if (editing?.mode === 'edit') {
       card.appendChild(renderEditor(editing, c.body));
-    } else if (c.body) {
-      const bodyEl = document.createElement('div');
-      bodyEl.textContent = wordsOf(c);
-      card.appendChild(bodyEl);
+    } else {
+      card.append(...drawWords(c));
     }
     if (c.attached) card.appendChild(drawAttached(c.attached));
 
@@ -3091,6 +3099,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         const snip = document.createElement('div');
         snip.textContent = hit.snippet;
         card.append(head, snip);
+        if (hit.checkedQuote) card.append(drawCheckedQuote(hit.checkedQuote));
         body.appendChild(card);
       }
     }

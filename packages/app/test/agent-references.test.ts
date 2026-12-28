@@ -101,6 +101,31 @@ describe('the built-in agent and cited papers', () => {
     ]);
   });
 
+  it('KF-D186 v21: reading a comment, it is told which quote was checked and which is only text', async () => {
+    const id = (words: string) =>
+      [...readCurrentState(paper).comments.values()].find(({ body }) => body.includes(words))!
+        .commentId;
+    const typed = 'lanterns, page 2 of the PDF: “The lanterns doubled attention”';
+    await use('add_comment', {
+      ...{ file: 'main.tex', quote: SENTENCE, comment: `It says so.\n\n${typed}` },
+    });
+    const told = async (tool: string, args: Record<string, unknown> = {}) =>
+      (await use(tool, args)).text.replace(/\s+/g, ' ');
+    const checked =
+      /"checkedQuote": ?\{ ?"reference": ?"lanterns", ?"pages": ?\[ ?2 ?\], ?"words": ?"The lanterns made no difference" ?\}/;
+    const text = `"quotesNotChecked": [ "${typed}" ]`.replace(/\s+/g, '');
+    const quoting = await told('read_comment', { comment_id: id('made no difference') });
+    expect(quoting).toMatch(checked);
+    // That of the other comment on the same words, which it is told of too, is not this one's.
+    const { thread } = JSON.parse(quoting) as { thread: Array<Record<string, unknown>> };
+    expect(thread[0]).not.toHaveProperty('quotesNotChecked');
+    const typing = await told('read_comment', { comment_id: id('doubled attention') });
+    expect(typing.replace(/\s+/g, '')).toContain(text);
+    const open = await told('open_items');
+    expect(open).toMatch(checked);
+    expect(open.replace(/\s+/g, '')).toContain(text);
+  });
+
   it('KF-D146 v16: no run it asks for, and no reference it names, chooses whether agents may decide', async () => {
     const person = { kind: 'human', name: nameHere(paper) } as const;
     updateReviewSettings(paper, { delegatedDecisions: 'off' }, { by: person });

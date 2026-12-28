@@ -1,6 +1,7 @@
 import type { Anchor } from '../anchors/index.js';
 import type { EventActor, MergedFrom } from '../events/index.js';
 import type { SourceOp } from '../source/ops.js';
+import type { CheckedQuote } from './checked-quote.js';
 import type { CommentPicture } from './picture-rules.js';
 
 export type CommentStatus =
@@ -73,6 +74,11 @@ export interface Comment {
   suggestedTodoType?: 'verify' | 'evidence' | 'write';
   anchor: Anchor;
   body: string;
+  /**
+   * The cited paper's words in `body` that PalimTeX found in its PDF (`createCommentQuoting`): only
+   * these were checked, whatever else `body` looks like. There as long as `body` has them.
+   */
+  checkedQuote?: CheckedQuote;
   author: EventActor;
   status: CommentStatus;
   replies: CommentReply[];

@@ -2043,6 +2043,64 @@
         press(document.activeElement, 'Escape');
       });
 
+      const quoted = (...comments) =>
+        snapshot({ openComments: comments, pendingBatches: [], sections: [] });
+      const fromAgent = { author: 'claude', byAgent: true };
+      scenario(
+        'KF-D186 v10: in the app’s Review a quote that was checked has a box of its own, at rest and open; one that was typed is text, on a comment and in a reply',
+        async () => {
+          await quoted(
+            item('C001', { ...fromAgent, ...QUOTED.checked }),
+            item('C002', { ...fromAgent, body: QUOTED.typed }),
+            item('C003', {
+              thread: [
+                entry('1', 'reply', { who: 'claude', byAgent: true, text: QUOTED.typed }),
+                entry('2', 'reply', { text: QUOTED.checked.body }),
+              ],
+            }),
+          );
+          checkQuotesOn(cardOf('C001'), cardOf('C002'), 'at rest');
+          for (const id of ['C001', 'C002', 'C003']) await open(cardOf(id));
+          await open(cardOf('C001'));
+          checkQuotesOn(cardOf('C001'), cardOf('C002'), 'open');
+          await open(cardOf('C003'));
+          check(checkedQuotes(cardOf('C003')).length === 0, cardOf('C003').innerText);
+          check(cardOf('C003').innerText.includes(QUOTED.typed), cardOf('C003').innerText);
+        },
+      );
+
+      scenario(
+        'KF-D186 v11: what is written after a checked quote stays after it, an agent’s names are as on screen, and a word of it is found',
+        async () => {
+          const { body: text, checkedQuote } = QUOTED.checked;
+          await quoted(
+            item('C001', { ...fromAgent, body: `${text}\n\nSee C002 too.`, checkedQuote }),
+          );
+          const card = cardOf('C001');
+          const parts = [...card.children]
+            .filter((el) => el.matches('.ptx-sb-words, .palimtex-checked-quote'))
+            .map((el) => (el.matches('figure') ? 'the quote' : el.textContent));
+          check(
+            parts.join('|') === 'It says the opposite.|the quote|See C002 too.',
+            parts.join('|'),
+          );
+          await quoted(
+            item('C001', {
+              ...fromAgent,
+              body: `Long. ${'It goes on and on. '.repeat(30)}\n\n${text}`,
+              checkedQuote,
+            }),
+          );
+          window.dispatchEvent(
+            new CustomEvent('palimtex:looking', { detail: { has: (t) => /slower/.test(t) } }),
+          );
+          await wait(20);
+          check(cardOf('C001').classList.contains('ptx-sb-has-found'), 'its words are not found');
+          window.dispatchEvent(new CustomEvent('palimtex:looking', { detail: {} }));
+          await wait(20);
+        },
+      );
+
       scenario(
         'KF-D96 v6: an edit begun is not lost to a double click on another message',
         async () => {

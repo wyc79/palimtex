@@ -1,5 +1,6 @@
 @import '../../../webview-doc/src/change-colors.css';
 @import '../../../webview-doc/src/pictures.css';
+@import '../../../webview-doc/src/checked-quote.css';
 
 :root {
   color-scheme: light dark;

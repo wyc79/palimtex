@@ -159,8 +159,8 @@ Then ask the agent, for example, to check the citations in the introduction. Whe
 
 PalimTeX checks a quote only when the agent hands it over as one:
 
-- **Checked:** Words handed over as a quote of the cited paper. They must be on the page it names, counted from the PDF's first page, or the comment is not saved. PalimTeX puts them at the end of the comment, as in `smith2020, page 4 of the PDF: “…”`. Words that run on to the next page with only the page number between are also accepted (with either page named, as `pages 4 and 5`); where a running head, a note, or anything else stands between, they are quoted page by page.
-- **Not checked:** Words the agent quotes in its own text, even if it writes them in that same form, and whether its conclusion is right. When much depends on a comment, open the PDF at that page.
+- **Checked:** Words handed over as a quote of the cited paper. They must be on the page it names, counted from the PDF's first page, or the comment is not saved. The comment shows them in a box of their own, with “Checked against the PDF of smith2020, page 4”. This says what PalimTeX found when the comment was saved; it does not look again when you change the PDF. Words that run on to the next page with only the page number between are also accepted (with either page named, as `pages 4 and 5`); where a running head, a note, or anything else stands between, they are quoted page by page.
+- **Not checked:** Everything outside such a box, also a quote written in the same words, and whether the agent's conclusion is right. When much depends on a comment, open the PDF at that page.
 
 In VS Code, Settings has the folders but not the list. Use the command line there, in the paper's folder; the extension does not bring it, so [install the `palimtex` CLI](#install-the-standalone-palimtex-cli--palimtex-review-skill) first. It is `palimtex references list` for the list, and `palimtex references confirm <citation key> --pdf <file> --human-confirm` to answer (`--none` in place of `--pdf <file>`: it is not the paper; `--take-back`: undo that). `palimtex references read` and `search` give a PDF's text by page.
 

@@ -26,6 +26,7 @@ import {
   resolveSourceOffsetsToPdfBoxesAsync,
   suggestedTodoTypeOf,
   todoTypeLabel,
+  typedWords,
   wordsWithPictures,
 } from '@palimtex/core';
 import type { LitPlace } from '@palimtex/webview-doc';
@@ -34,9 +35,14 @@ import { decidedTogether } from './sidebar/model.js';
 import { changesOf } from './sidebar/writers.js';
 
 /** Someone's words, and that pictures go with them: the note beside a mark has no room for those. */
-function wordsAndPictures({ body, pictures = [] }: Pick<Comment, 'body' | 'pictures'>): string {
+function wordsAndPictures({
+  body,
+  checkedQuote,
+  pictures = [],
+}: Pick<Comment, 'body' | 'checkedQuote' | 'pictures'>): string {
   const many = wordsWithPictures('', pictures.length);
-  return !many || body === many ? body : `${body}\n${many}`;
+  const words = typedWords(body, checkedQuote);
+  return !many || words === many ? words : `${words}\n${many}`;
 }
 
 /** What was said on a comment, and which of it is by `me` (KF D98). */
@@ -285,6 +291,7 @@ export async function resolvePdfOverlaysForState(
       confidence: comment.anchor.current.confidence,
       candidateCount: comment.anchor.current.candidateCount,
       label: wordsAndPictures(comment),
+      ...(comment.checkedQuote ? { checkedQuote: comment.checkedQuote } : {}),
       author: comment.externalPdfProvenance?.externalAuthor ?? names.who(comment.author),
       ...pinWords(comment, opts.me, opts.state, names),
       ...(relPath ? { relPath } : {}),
@@ -462,7 +469,7 @@ async function suggestionChanges(
       .map((comment) => ({
         commentId: comment.commentId,
         shown: names.of(comment.commentId),
-        body: comment.body,
+        body: typedWords(comment.body, comment.checkedQuote),
       }));
   const together = decidedTogether(opts.state);
   const kindOf = (inserted: string, deleted: string): PdfChangeMark['kind'] =>

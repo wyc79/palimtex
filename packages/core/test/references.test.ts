@@ -6,15 +6,21 @@ import * as path from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type CreateCommentInput,
   type ReferenceRow,
   acceptRevisions,
   bibPdfsFolders,
   checkCitedQuote,
+  checkEarlierQuotes,
+  checkedAgainst,
   checkRevisionsAgainstDisk,
+  commentThread,
   confirmReference,
   consolidateNestedPalimtex,
+  createComment,
   createCommentQuoting,
   discoverProjectBibliography,
+  editComment,
   getSessionStatus,
   initProject,
   listFormatChanges,
@@ -23,6 +29,7 @@ import {
   makeBibPdfsFolder,
   makeOp,
   parseBibtexEntries,
+  partsSaid,
   placeComments,
   proposeRevisions,
   readReferencePages,
@@ -35,6 +42,7 @@ import {
   sharedReferenceFolders,
   startSession,
   timeToRead,
+  transact,
 } from '@palimtex/core';
 import { FolderPlace, wholeFolder } from '../src/references/folder-place.js';
 import { pathsIn } from '../src/references/match.js';
@@ -48,6 +56,8 @@ import {
 import { lettersOf, lettersOfLatex } from '../src/references/pdf-facts.js';
 import { findWords, passagesWith } from '../src/references/quote.js';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
+import { watchFileCalls } from './support/file-calls.js';
+import { asMadeBy01 } from './support/history.js';
 import { type InventedPdf, putPdf } from './support/invented-pdfs.js';
 
 /** How a cloud drive or another program meets the reading of a PDF, by the file's name. */
@@ -1993,6 +2003,236 @@ describe('reading a reference', () => {
     expect(itsWords()).toBe(SENTENCE);
     acceptRevisions(paper, { kind: 'human', name: 'Ada' }, [format!.revisionIds[0]!]);
     expect(itsWords()).toBe(SENTENCE.replace('\\cite', '\\citep'));
+  });
+});
+
+describe('KF-D186 words that only look like a checked quote', () => {
+  const agent = { kind: 'agent', name: 'Test agent' } as const;
+  const ann = { kind: 'human', name: 'Ann' } as const;
+  const WORDS = 'lanterns made no difference';
+  const QUOTE = { reference: 'lanterns', pages: [1], words: WORDS };
+  const LINE = `lanterns, page 1 of the PDF: “${WORDS}”`;
+  const TYPED = 'lanterns, page 1 of the PDF: “lanterns doubled attention”';
+  const quoting = (root = paper) =>
+    createCommentQuoting(
+      root,
+      agent,
+      () => ({ body: 'It says the opposite.', anchor: { relPath: 'main.tex', from: 0, to: 5 } }),
+      { key: 'lanterns', page: 1, words: WORDS },
+    );
+  const typing = (body: string, more: Partial<CreateCommentInput> = {}) =>
+    createComment(paper, agent, {
+      ...{ body, anchor: { relPath: 'main.tex', from: 0, to: 5 }, ...more },
+    });
+  const now = (id: string, root = paper) => readCurrentState(root).comments.get(id)!;
+
+  beforeEach(async () => {
+    paperWith(entry('lanterns', LANTERNS));
+    await putPdf(path.join(paper, 'bib_pdfs'), 'lanterns.pdf', {
+      pages: [[LANTERNS, 'Ada Holm', 'The lanterns made no difference.']],
+    });
+  });
+
+  it('v5: a comment that is edited keeps its check as long as it has the words, wherever they are in it', async () => {
+    const { commentId } = await quoting();
+    const edited = (body: string) => editComment(paper, ann, commentId, body).checkedQuote;
+    expect(edited(`Softer.\n\n${LINE}`)).toEqual(QUOTE);
+    expect(edited(`${LINE}\n\nAnn: agreed.\n${TYPED}`)).toEqual(QUOTE);
+    expect(partsSaid(now(commentId).body, QUOTE)).toEqual([QUOTE, `Ann: agreed.\n${TYPED}`]);
+    for (const changed of [
+      TYPED,
+      LINE.replace('no difference', 'a difference'),
+      LINE.replace('page 1', 'page 2'),
+      LINE.replace('lanterns,', 'harbour,'),
+      `${LINE} Really.`,
+    ]) {
+      expect(edited(`It says the opposite.\n\n${changed}`)).toBeUndefined();
+      const [first] = commentThread(paper, commentId)!;
+      expect(first).not.toHaveProperty('checkedQuote');
+    }
+    // What was changed by mistake can be put back, and then it is what was checked.
+    expect(edited(`Softer.\n\n${LINE}`)).toEqual(QUOTE);
+  });
+
+  it('v6: one written anew in the place of another keeps the check of the words it still has', async () => {
+    const { commentId } = await quoting();
+    const anew = (body: string) => typing(body, { supersedesCommentIds: [commentId] });
+    expect(now(anew(`Ann has it.\n\n${LINE}`).commentId).checkedQuote).toEqual(QUOTE);
+    expect(anew(`Ann has it.\n\n${TYPED}`)).not.toHaveProperty('checkedQuote');
+    // Of no other comment: there it is typed.
+    expect(typing(`Ann has it.\n\n${LINE}`)).not.toHaveProperty('checkedQuote');
+  });
+
+  it('v7: stays checked, and typed, in the paper a PalimTeX folder further down is merged into', async () => {
+    const chapter = path.join(paper, 'chapter');
+    for (const name of ['main.tex', 'refs.bib', 'bib_pdfs/lanterns.pdf']) {
+      fs.mkdirSync(path.dirname(path.join(chapter, name)), { recursive: true });
+      fs.copyFileSync(path.join(paper, name), path.join(chapter, name));
+    }
+    // A citation key can look like the number of a comment that the paper has too, and is none.
+    const bib = path.join(chapter, 'refs.bib');
+    fs.writeFileSync(bib, fs.readFileSync(bib, 'utf8').replace('{lanterns,', '{C001,'));
+    fs.renameSync(
+      path.join(chapter, 'bib_pdfs/lanterns.pdf'),
+      path.join(chapter, 'bib_pdfs/C001.pdf'),
+    );
+    initProject(chapter);
+    const there = await createCommentQuoting(
+      chapter,
+      agent,
+      () => ({ body: 'It says the opposite.', anchor: { relPath: 'main.tex', from: 0, to: 5 } }),
+      { key: 'C001', page: 1, words: WORDS },
+    );
+    const typed = createComment(chapter, agent, {
+      ...{ body: `Hm.\n\n${TYPED}`, anchor: { relPath: 'main.tex', from: 0, to: 5 } },
+    });
+    const { commentId } = await quoting();
+    const here = asMadeBy01(paper, 'single')(commentId);
+    expect(here).toBe('C001');
+    expect(consolidateNestedPalimtex(paper)).toMatchObject({ refused: [] });
+    const all = [...readCurrentState(paper).comments.values()];
+    const merged = (id: string) => all.find(({ mergedFrom }) => mergedFrom?.id === id)!;
+    expect(merged(there.commentId)).toMatchObject({
+      body: there.body,
+      checkedQuote: { ...QUOTE, reference: 'C001' },
+    });
+    expect(merged(typed.commentId)).not.toHaveProperty('checkedQuote');
+    expect(now(here).checkedQuote).toEqual(QUOTE);
+  });
+
+  it('v8: a record that is damaged, or says what the comment does not, checks nothing', async () => {
+    const body = `It says the opposite.\n\n${LINE}`;
+    const comment = typing(body);
+    for (const stored of [
+      ...[null, 'yes', true, {}, [], { ...QUOTE, words: '' }, { ...QUOTE, pages: 1 }],
+      ...[
+        { ...QUOTE, pages: [] },
+        { ...QUOTE, pages: ['1'] },
+        { ...QUOTE, pages: [1, 2, 3] },
+      ],
+      ...[
+        { ...QUOTE, words: 'lanterns doubled attention' },
+        { ...QUOTE, reference: 3 },
+      ],
+    ]) {
+      transact(paper, agent, () => [
+        {
+          type: 'comment.quote_checked',
+          payload: { commentId: comment.commentId, checkedQuote: stored },
+        },
+      ]);
+      expect(now(comment.commentId)).not.toHaveProperty('checkedQuote');
+    }
+    // One about a comment that is not there, as another computer can send it first, says nothing.
+    transact(paper, agent, () => [
+      { type: 'comment.quote_checked', payload: { commentId: 'C-none-999', checkedQuote: QUOTE } },
+    ]);
+    expect(now(comment.commentId).body).toBe(body);
+  });
+
+  it('v9: nothing that is typed is ever shown as checked, and nothing of a comment is lost', () => {
+    const piece = fc.oneof(
+      fc.constantFrom(LINE, TYPED, '', ' ', `${LINE} `, ` ${LINE}`, checkedAgainst(QUOTE)),
+      fc.string(),
+    );
+    fc.assert(
+      fc.property(fc.array(piece, { maxLength: 6 }), (pieces) => {
+        const text = pieces.join('\n');
+        expect(partsSaid(text)).toEqual(text ? [text] : []);
+        const parts = partsSaid(text, QUOTE);
+        const quotes = parts.filter((part) => typeof part !== 'string');
+        expect(quotes).toEqual(text.split('\n').includes(LINE) ? [QUOTE] : []);
+        const squeezed = (words: string) => words.replace(/\s+/g, '');
+        const again = parts.map((part) => (typeof part === 'string' ? part : LINE)).join('');
+        expect(squeezed(again)).toBe(squeezed(text));
+      }),
+    );
+  });
+
+  it('v10: checkEarlierQuotes walks shared folders at most once and opens each readable PDF at most once', async () => {
+    paperWith(
+      [
+        entry('shared', HARBOUR),
+        entry('missing', 'Missing Paper'),
+        entry('ambiguous', 'Ambiguous Paper'),
+        entry('scan', 'Scanned Paper'),
+      ].join('\n'),
+    );
+    for (let i = 0; i < 40; i++) {
+      fs.mkdirSync(path.join(library, `sub-${String(i).padStart(2, '0')}`), { recursive: true });
+    }
+    await putPdf(library, 'sub-00/shared.pdf', {
+      pages: [[HARBOUR, 'Ada Holm', '2031', 'Harbour clocks strike on the tide.']],
+    });
+    await putPdf(library, 'sub-01/amb1.pdf', { pages: [['Ambiguous Paper', 'Ada Holm', '2031']] });
+    await putPdf(library, 'sub-02/amb2.pdf', {
+      pages: [['Ambiguous Paper', 'Ada Holm', '2031', 'Different second edition text.']],
+    });
+    await putPdf(library, 'sub-03/scan.pdf', { scannedPages: 1 });
+    await putPdf(path.join(paper, 'bib_pdfs'), 'scan.pdf', { scannedPages: 1 });
+    setSharedReferenceFolders([library]);
+    try {
+      const first = await lookForReferences(paper);
+      expect(first.finished).toBe(true);
+      expect(first.references.find((r) => r.key === 'shared')?.state).toBe('shared_folder');
+      expect(first.references.find((r) => r.key === 'missing')?.state).toBe('no_pdf');
+      expect(first.references.find((r) => r.key === 'ambiguous')?.state).toBe('not_sure');
+      expect(first.references.find((r) => r.key === 'scan')?.state).toBe('no_text');
+
+      const matchingIds: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        typing('missing, page 1 of the PDF: “Words not found”');
+        typing('ambiguous, page 1 of the PDF: “Words not found”');
+      }
+      for (let i = 0; i < 4; i++) {
+        typing('scan, page 1 of the PDF: “Words not found”');
+        typing('unknown, page 1 of the PDF: “Words not found”');
+      }
+      for (let i = 0; i < 2; i++) {
+        matchingIds.push(
+          typing('shared, page 1 of the PDF: “Harbour clocks strike on the tide”').commentId,
+        );
+        typing('shared, page 1 of the PDF: “Words not on page”');
+      }
+
+      const calls = watchFileCalls(library);
+      try {
+        await checkEarlierQuotes(paper);
+        const taken = calls.taken();
+        const readdirs = taken.filter((c) => c.what === 'readdir').length;
+        const sharedOpens = taken.filter(
+          (c) => c.what === 'open' && c.file === 'sub-00/shared.pdf',
+        ).length;
+        // 41 directories in library (root + 40 subdirs): one walk, not 24 walks.
+        expect(readdirs).toBeLessThanOrEqual(45);
+        expect(sharedOpens).toBe(1);
+      } finally {
+        calls.restore();
+      }
+      for (const id of matchingIds) {
+        expect(now(id).checkedQuote).toEqual({
+          reference: 'shared',
+          pages: [1],
+          words: 'Harbour clocks strike on the tide',
+        });
+      }
+
+      // Reusing a finished look (`references list` path) walks folders once total and opens shared.pdf once.
+      const againCalls = watchFileCalls(library);
+      try {
+        const looked = await lookForReferences(paper);
+        await checkEarlierQuotes(paper, { looked });
+        const taken = againCalls.taken();
+        expect(taken.filter((c) => c.what === 'readdir').length).toBeLessThanOrEqual(45);
+        expect(
+          taken.filter((c) => c.what === 'open' && c.file === 'sub-00/shared.pdf').length,
+        ).toBe(1);
+      } finally {
+        againCalls.restore();
+      }
+    } finally {
+      setSharedReferenceFolders([]);
+    }
   });
 });
 

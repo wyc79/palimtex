@@ -1,0 +1,29 @@
+/*
+ * A cited paper's words that PalimTeX found in its PDF (checked-quote.ts), imported by the styles
+ * of every page that shows comments. Nothing that is typed gets this box.
+ */
+.palimtex-checked-quote {
+  margin: 4px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.45));
+  border-radius: 4px;
+}
+
+.palimtex-checked-quote > blockquote {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.palimtex-checked-quote > figcaption {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  color: var(--vscode-charts-green, #388a34);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.palimtex-checked-quote > figcaption > svg {
+  flex: none;
+  margin-top: 1px;
+}

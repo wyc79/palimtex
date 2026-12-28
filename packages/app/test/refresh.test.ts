@@ -28,6 +28,7 @@ import { hearAgain, systemTells } from './support/silent-drive.js';
 import { atComputer, filesOfComputers } from '../../core/test/support/history.js';
 import { makePng } from '../../core/test/support/images.js';
 import { watchFileCalls } from '../../core/test/support/file-calls.js';
+import { putPdf } from '../../core/test/support/invented-pdfs.js';
 import { buildSidebarSnapshot } from '../../extension/src/sidebar/model.js';
 import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
@@ -500,31 +501,66 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
     const shelf = path.join(root, 'Shelf');
     for (const dir of [shelf, path.join(folder, 'bib_pdfs')]) {
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'harbour.pdf'), '%PDF-1.7 invented');
+      await putPdf(dir, 'harbour.pdf', {
+        pages: [['Clocks', 'Ada Holm', '2031', 'Harbour clocks strike on the tide.']],
+      });
     }
     setSharedReferenceFolders([shelf]);
     await workbench.request(HostMethods.executeCommand, {
       ...{ id: 'palimtex.openSettings', args: [] },
     });
     await refresh();
-    const calls = watchFileCalls(root);
+    await services.configuration.update('palimtex.agentLaunch', 'app', ConfigurationTarget.Global);
+    const refCalls: unknown[][] = [];
+    const pendingRefs: Promise<unknown>[] = [];
+    const origExecute = services.commands.execute.bind(services.commands);
+    const execSpy = vi.spyOn(services.commands, 'execute').mockImplementation((id, ...args) => {
+      const promise = origExecute(id, ...args);
+      if (id === 'palimtex.app.references') {
+        refCalls.push(args);
+        pendingRefs.push(promise);
+      }
+      return promise;
+    });
     try {
-      // Ben's comment and a new entry of the .bib file: what else depends on them is drawn again.
-      asBen(() => say('Cite the harbour paper.', 'horn'));
+      // Ben's comment (with a quote-shaped line) and a new entry of the .bib file: what else
+      // depends on them is drawn again, without reading shared folders/PDFs or writing history.
+      asBen(() =>
+        say(
+          'Cite the harbour paper.\n\nharbour, page 1 of the PDF: “Harbour clocks strike on the tide.”',
+          'horn',
+        ),
+      );
       fs.appendFileSync(
         path.join(folder, 'references.bib'),
-        '\n@article{harbour, title = {Clocks}}\n',
+        '\n@article{harbour, title = {Clocks}, author = {Holm, Ada}, year = {2031}}\n',
       );
-      expect((await refresh()).short).toContain('1 new comment');
-      services.inFront.set(true);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      services.inFront.set(false);
-      const asked = calls.taken().map(({ file }) => file);
-      expect(asked.length).toBeGreaterThan(0);
-      expect(asked.filter((file) => /^Shelf|bib_pdfs/.test(file))).toEqual([]);
+      const before = everyFile();
+      const eventsBefore = readEvents(folder).events.length;
+      const calls = watchFileCalls(root);
+      try {
+        expect((await refresh()).short).toContain('1 new comment');
+        services.inFront.set(true);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        services.inFront.set(false);
+        await Promise.allSettled(pendingRefs);
+        const asked = calls.taken().map(({ file }) => file);
+        expect(asked.length).toBeGreaterThan(0);
+        expect(asked.filter((file) => /Shelf|bib_pdfs/.test(file))).toEqual([]);
+      } finally {
+        calls.restore();
+      }
+      expect(refCalls).toEqual([]);
+      expect(everyFile()).toEqual(before);
+      expect(readEvents(folder).events).toHaveLength(eventsBefore);
     } finally {
-      calls.restore();
+      execSpy.mockRestore();
       setSharedReferenceFolders([]);
+      await services.configuration.update(
+        'palimtex.agentLaunch',
+        undefined,
+        ConfigurationTarget.Global,
+      );
     }
   });
 

@@ -1,4 +1,5 @@
 import type { BatchConflict } from '@palimtex/core';
+import { typedWords } from '@palimtex/core/browser';
 import type {
   SidebarCommentItem,
   SidebarCommentSurface,
@@ -161,7 +162,7 @@ export function clashWords(
   );
   const what = other?.isTodo ? 'Another to-do' : 'Another comment';
   if (clash.kind === 'duplicate_comments') return `${what} on these words says the same`;
-  const words = other?.body.replace(/\s+/g, ' ').trim();
+  const words = other && typedWords(other.body, other.checkedQuote).replace(/\s+/g, ' ').trim();
   return `${what} is on these words too${words ? `: “${excerpt(words, 60)}”` : ''}`;
 }
 
