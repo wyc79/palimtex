@@ -964,6 +964,12 @@ export function rewriteSuggestingTransaction(oldState: EditorState, tr: Transact
     }
   }
 
+  if (tr.storedMarksSet && tr.storedMarks) {
+    const clean = tr.storedMarks.some((m) => m.type.name === 'pending_delete')
+      ? tr.storedMarks.filter((m) => m.type.name !== 'pending_delete')
+      : tr.storedMarks;
+    newTr.setStoredMarks(clean);
+  }
   return newTr;
 }
 

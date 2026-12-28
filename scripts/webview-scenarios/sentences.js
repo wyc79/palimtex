@@ -9,17 +9,18 @@ export const SENTENCES = [
   ' One \\ldots\\ two \\foo\\bar, then \\TeX.',
   ' It costs \\$5, or 5\\% of it.',
   ' So $\\alpha$ is small, at 2\\,m.',
+  ' Hot \\underline{red cup} and on.',
 ];
 /** Which of them, how long a person takes for a key, and how late the host answers, one by one. */
 export const AT_SPEEDS = [
   [[0], 120, 80],
-  [[1, 2, 4, 7], 60, 5],
+  [[1, 2, 4, 7, 9], 60, 5],
   [[3, 5, 6, 8], 30, 100],
 ];
 /** The same in Suggesting, where each is stored and accepted: once each. */
 export const SUGGESTED_AT_SPEEDS = [
   [[0], 120, 80],
-  [[1, 3, 5], 60, 100],
+  [[1, 3, 5, 9], 60, 100],
   [[2, 4, 6, 7, 8], 30, 250],
 ];
 /** The menu of commands is closed, and no letter waits in it. */

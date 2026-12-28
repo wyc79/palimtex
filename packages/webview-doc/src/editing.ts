@@ -466,8 +466,16 @@ export function createPalimtexInputRules(): InputRule[] {
   const underlineRule = new InputRule(/\\underline\{([^{}\n]+)\}$/, (state, match, start, end) => {
     const inner = match[1] ?? '';
     if (!inner) return null;
+    const baseMarks = state.doc.resolve(start).nodeAfter?.marks ?? [];
     const mark = palimtexSchema.marks.underline.create();
-    return state.tr.replaceWith(start, end, palimtexSchema.text(inner, [mark]));
+    const tr = state.tr.replaceWith(
+      start,
+      end,
+      palimtexSchema.text(inner, mark.addToSet(baseMarks)),
+    );
+    tr.removeStoredMark(palimtexSchema.marks.underline);
+    if (tr.storedMarks) chooseFormats(tr.storedMarks);
+    return tr;
   });
 
   return [
