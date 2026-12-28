@@ -41,6 +41,11 @@ export class FileMemento {
     return this.writing;
   }
 
+  /** Wait for any pending atomic state writes to finish before the host process exits. */
+  finish(): Promise<void> {
+    return this.writing;
+  }
+
   setKeysForSync(): void {
     // Nothing is synced between computers.
   }

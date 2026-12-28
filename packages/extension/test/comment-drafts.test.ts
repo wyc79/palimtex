@@ -9,6 +9,7 @@ import {
   type CommentPicture,
   createComment,
   initProject,
+  makeOp,
   pictureFile,
   readCurrentState,
   sha256,
@@ -334,6 +335,50 @@ describe('comment drafts kept by the host (KF D21)', () => {
     closeWindow(again.context);
     const last = await startWindow(dir, file, memento);
     expect(lastOf(last.doc, 'drafts.load')).toEqual({ type: 'drafts.load', drafts: [] });
+  });
+
+  it('keeps unstored Suggesting edits across close and reopen, and stores them or deduplicates on sync (KF-D187)', async () => {
+    const { dir, file } = docProject();
+    const memento = fakeMemento();
+    const source = fs.readFileSync(file, 'utf8');
+    const at = source.indexOf('invented claim');
+    const held = {
+      relPath: 'main.tex',
+      source,
+      edits: [{ from: at, to: at, replacement: 'newly typed ' }],
+      goesOnFrom: [],
+      inFlight: [{ from: at, to: at, replacement: 'newly typed ' }],
+    };
+
+    const first = await startWindow(dir, file, memento);
+    await first.doc.send({ type: 'held.changed', held: [held] } as never);
+    closeWindow(first.context);
+
+    const again = await startWindow(dir, file, memento);
+    expect(lastOf(again.doc, 'drafts.load')).toMatchObject({ drafts: [], held: [held] });
+    // Now simulate the host having committed the in-flight sync before close, and reopening again.
+    await again.doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-before-close',
+      ops: [
+        {
+          action: 'propose',
+          batchName: 'Suggesting edit #1',
+          revisions: [
+            {
+              sourceOps: [makeOp(source, 'main.tex', at, at, 'newly typed ', 'insert')],
+              explanation: 'Suggested insert',
+            },
+          ],
+        },
+      ],
+    } as never);
+    closeWindow(again.context);
+
+    const third = await startWindow(dir, file, memento);
+    const loaded = lastOf(third.doc, 'document.load') as { revisions: Array<{ status: string }> };
+    expect(loaded.revisions.filter((r) => r.status === 'pending')).toHaveLength(1);
+    expect(lastOf(third.doc, 'drafts.load')).toMatchObject({ held: [held] });
   });
 });
 

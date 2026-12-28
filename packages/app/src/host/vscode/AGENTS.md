@@ -22,7 +22,7 @@ Owns what `require('vscode')` returns in the app's extension host. Drawing anyth
 - `notifications.ts`: `showMessage` (modal ones through the main process's message box), `withProgress` and `cancelProgress`, `OutputChannelImpl`
 - `terminals.ts`: `TerminalService` and `TerminalImpl`: node-pty shells in the folder with the login shell's PATH, `sendText`, `show`, exit events
 - `commands.ts`: `CommandRegistry` (register, execute, the workbench's own commands as a fallback), `encodeArg`/`decodeArg` for URIs and ranges sent across
-- `memento.ts`: `FileMemento`: `globalState` and `workspaceState` kept as JSON files in the app's data folder
+- `memento.ts`: `FileMemento`: `globalState` and `workspaceState` kept as JSON files in the app's data folder; `finish` flushes pending writes on close (KF-D187)
 
 ## Depends on / used by
 
