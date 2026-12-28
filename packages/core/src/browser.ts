@@ -69,6 +69,7 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type SourceOpOccurrence,
   type TextChange,
   type TextSelectionRange,
   type ValidateOpResult,

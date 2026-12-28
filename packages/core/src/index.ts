@@ -317,6 +317,7 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type SourceOpOccurrence,
   type TextChange,
   type ValidateOpResult,
 } from './source/index.js';
