@@ -1,8 +1,17 @@
 /** Suggesting at the edges of formatted words, and where no words are (KF D133). */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import fc from 'fast-check';
 import type { Node as PMNode } from 'prosemirror-model';
-import { describe, expect, it } from 'vitest';
-import type { Revision } from '@palimtex/core';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  type Revision,
+  acceptRevisions,
+  initProject,
+  proposeRevisions,
+  replacementRangesOverlap,
+} from '@palimtex/core';
 import { applyOps, isChangingRevision } from '@palimtex/core/browser';
 import { palimtexSchema, projectLatexToDoc, serializeBlockNode } from '@palimtex/webview-doc';
 import { Suggesting } from './support/suggesting.js';
@@ -86,6 +95,491 @@ const FORMATTED = [
   'Every station was \\emph{timed twice} by \\textbf{one} person.',
   '',
 ].join('\n');
+
+describe('KF-D143 a paragraph joined to another shows all that is suggested in it', () => {
+  type Act = (view: Suggesting) => Suggesting;
+  /** The page shows what is stored, all of it in the text, and nothing drawn over that. */
+  const isAsStored = (view: Suggesting) => {
+    check(view);
+    expect(view.over).toBe('');
+  };
+  const END = 'Nobody \\textbf{saw} it.\n\nThe end was late.\n';
+  const papers: [string, string][] = [
+    ['no format', 'The slow kettle boiled over.\n\nEvery station was timed.\n\n'],
+    ['one format', 'The slow \\textbf{kettle} boiled over.\n\nEvery station was timed.\n\n'],
+    [
+      'several formats, one in another',
+      'The slow \\textbf{kettle} boiled over, \\underline{sang \\textbf{very} loudly}.\n\nEvery station was \\emph{timed}.\n\n',
+    ],
+    [
+      'formats where they are joined',
+      '\\textbf{The} slow kettle boiled \\emph{over.}\n\n\\emph{Every station} was timed.\n\n',
+    ],
+  ];
+  const joins: [string, Act][] = [
+    [
+      'Backspace at the start of the next',
+      (v) => v.at(v.state.doc.child(0).nodeSize + 1).backspace(),
+    ],
+    ['Delete at its end', (v) => v.at(v.state.doc.child(0).nodeSize - 1).joinNext()],
+  ];
+  const between: [string, Act][] = [
+    ['a save', (v) => v],
+    ['a look that brings nothing', (v) => v.reloaded()],
+    ['a look that brings a co-author’s words', (v) => v.others(['end was', 'very end was'])],
+    ['another mode and back', (v) => v.reopened()],
+  ];
+  const agents: [string, [string, string]?, number?][] = [
+    ['no agent'],
+    ['an agent’s words in it', ['boiled', 'sang'], 0],
+    ['an agent’s words in the next', ['station', 'stove'], 0],
+    ['an agent’s words that come once they are joined', ['station', 'stove'], 2],
+  ];
+
+  it('v26 original: ⌘Z of what is typed in it leaves it joined, with the letter typed before', () => {
+    const view = new Suggesting(FORMATTED).before('The slow').type('q').stored();
+    const [first, second] = view.paragraphs as [string, string];
+    view.before('Every').backspace().stored();
+    expect(view.paragraphs).toEqual([first + second]);
+    view.before('q').type('x y').stored().undo();
+    expect([view.paragraphs, view.over]).toEqual([[first + second], '']);
+    isAsStored(view);
+    expect(view.undo().paragraphs).toEqual([first, second]);
+    isAsStored(view);
+    expect(view.undo().stored().open()).toEqual([]);
+    expect(view.redo().redo().paragraphs).toEqual([first + second]);
+    isAsStored(view);
+    expect(view.redo().paragraphs).toEqual([`x y${first}${second}`]);
+    isAsStored(view);
+  });
+
+  const cases = papers.flatMap(([formats, paper]) =>
+    joins.map(([key, join]) => [formats, key, paper, join] as const),
+  );
+  it.each(cases)(
+    'v26: with %s, by %s: ⌘Z until nothing is left, and ⌘⇧Z back to the end',
+    (_formats, _key, paper, join) => {
+      for (const [gap, look] of between)
+        for (const [who, words, comesAt] of agents)
+          for (const joined of [2, 3]) {
+            const view = new Suggesting(paper + END);
+            const acts: Act[] = [
+              (v) => v.at(1).plain().type('q'),
+              ...Array.from({ length: joined - 1 }, () => join),
+              (v) => v.at(1).type('x y'),
+            ];
+            const pages: string[][] = [];
+            const [from, by] = words ?? ['', ''];
+            /** The paragraphs, but for the last one, which a co-author changes. */
+            const isPage = (i: number) => {
+              look(view.stored());
+              isAsStored(view);
+              const page = pages[i]!.map((one) => (words ? one.replace(from, by) : one));
+              expect([gap, who, joined, i, ...view.paragraphs.slice(0, -1)]).toEqual([
+                ...[gap, who, joined, i],
+                ...page,
+              ]);
+            };
+            const done = (i: number) => {
+              look(view.stored());
+              if (words && comesAt === i) view.arrives(words);
+              isAsStored(view);
+              pages.push(view.paragraphs.slice(0, -1));
+            };
+            done(0);
+            acts.forEach((act, i) => {
+              act(view);
+              done(i + 1);
+            });
+            expect(pages.at(-1)).toHaveLength(4 - joined);
+            for (let i = acts.length - 1; i >= 0; i--) {
+              view.undo();
+              isPage(i);
+            }
+            expect(view.open()).toEqual(words ? [`${from} > ${by}`] : []);
+            for (let i = 1; i <= acts.length; i++) {
+              view.redo();
+              isPage(i);
+            }
+            expect(view.settled.filter((how) => how.startsWith('rejected'))).toEqual([]);
+          }
+    },
+  );
+
+  it('v26: words of the paper in it are not drawn as put in', () => {
+    const view = new Suggesting(papers[0]![1] + END).at(1).type('q').stored();
+    for (const [, join] of joins) join(view).stored();
+    const joined = '{+q+}The slow kettle boiled over.Every station was timed.Nobody ';
+    expect(view.text).toContain(joined);
+    view.at(1).type('x y').stored().undo();
+    expect(view.text).toContain(joined);
+    expect(view.redo().text).toContain(joined.replace('q', 'x yq'));
+  });
+
+  it('v26: words struck in it, before or after it is joined, stay struck', () => {
+    for (const isFirst of [true, false]) {
+      const view = new Suggesting(papers[0]![1] + END);
+      const strike = () => view.select('slow').cut().stored();
+      if (isFirst) strike();
+      joins[0]![1](view).stored();
+      if (!isFirst) strike();
+      const { text } = view;
+      expect(text).toContain('The [-slow-] kettle boiled over.Every station');
+      view.after('timed').type(' x').stored().undo();
+      expect([isFirst, view.text, view.over]).toEqual([isFirst, text, '']);
+      isAsStored(view);
+      expect(view.undo().undo().stored().open()).toEqual([]);
+    }
+  });
+
+  it('v26: an item joined after words in another were struck: ⌘Z takes back each, and leaves nothing', () => {
+    const list =
+      '\\begin{itemize}\n  \\item One small cup\n  \\item Two pans\n  \\item Three lids\n\\end{itemize}\n';
+    const view = new Suggesting(`It sang.\n\n${list}`).select('One small').cut();
+    view.before('Three').backspace().before('It').type('x y').stored();
+    expect(view.undo().text).toContain('[-One small-]');
+    expect(view.undo().undo().stored().open()).toEqual([]);
+    expect(view.text).toBe('It sang.One small cupTwo pansThree lids');
+  });
+
+  it('v26: items of a list joined, with an agent’s words in one of them', () => {
+    const list = '\\begin{itemize}\n  \\item One pot\n  \\item Two pans\n\\end{itemize}\n';
+    const view = new Suggesting(list).before('One').type('q').stored();
+    view.arrives(['pans', 'lids']).before('Two').backspace().stored();
+    view.before('q').type('x y').stored().undo();
+    expect([view.paragraphs, view.over]).toEqual([['qOne pot Two lids'], '']);
+    expect(view.stored().open().sort()).toEqual([' > q', '\n  \\item > ', 'pans > lids'].sort());
+  });
+
+  const THREE = 'The slow kettle boiled over.\n\nEvery station was timed.\n\nNobody saw it.\n';
+  const join: Act = (v) => v.before('Every').backspace();
+  const xy: Act = (v) => v.before('q').type('x y');
+  const letter: Act = (v) => v.before('The slow').type('q');
+  const drawnAnew: [string, Act][] = [
+    ['stored', (v) => v.stored()],
+    ['stored, and another mode and back', (v) => v.stored().reopened()],
+  ];
+  /** The paper with one suggestion of the person's alone accepted, for each of them. */
+  const eachAlone = (view: Suggesting) =>
+    view.revisions
+      .filter((rev) => isChangingRevision(rev) && rev.revisionId.startsWith('REV'))
+      .map((rev) => applyOps(view.source, rev.sourceOps));
+
+  it.each<[string, Act[], string]>([
+    [
+      'over the join, beside an agent’s words',
+      [(v) => v.arrives(['timed', 'counted']), join, (v) => v.across('over.', 'Every').bold()],
+      'The slow kettle boiled \\textbf{over.Every} station was counted.',
+    ],
+    [
+      'over the join, with a letter typed before',
+      [letter, join, (v) => v.across('over.', 'Every').bold()],
+      'qThe slow kettle boiled \\textbf{over.Every} station was timed.',
+    ],
+    [
+      'in it, with a letter typed before',
+      [letter, join, (v) => v.select('station').bold()],
+      'qThe slow kettle boiled over.Every \\textbf{station} was timed.',
+    ],
+    [
+      'in it, and more typed after that',
+      [letter, join, (v) => v.select('station').bold(), xy],
+      'x yqThe slow kettle boiled over.Every \\textbf{station} was timed.',
+    ],
+  ])('v28: ⌘B %s: stored, taken back and brought back', (_where, acts, made) => {
+    for (const [how, look] of drawnAnew) {
+      const view = new Suggesting(THREE);
+      const pages = [view.paragraphs];
+      const accepted = [THREE];
+      const isRight = () => {
+        look(view);
+        isAsStored(view);
+        expect([how, view.shown.isHeld]).toEqual([how, false]);
+        expect(view.text).not.toContain('textbf');
+        for (const latex of eachAlone(view)) expect(halves(latex)).toEqual([]);
+        return applyOps(view.source, view.pending());
+      };
+      for (const act of acts) {
+        act(view);
+        accepted.push(isRight());
+        pages.push(view.paragraphs);
+      }
+      expect(accepted.at(-1)).toBe(`${made}\n\nNobody saw it.\n`);
+      const mine = view.revisions[0]!.revisionId.startsWith('AGENT') ? 2 : 1;
+      for (let i = acts.length; i >= mine; i--) {
+        view.undo();
+        expect([how, i, isRight(), view.paragraphs]).toEqual([
+          ...[how, i, accepted[i - 1], pages[i - 1]],
+        ]);
+      }
+      for (let i = mine; i <= acts.length; i++) {
+        view.redo();
+        expect([how, i, isRight(), view.paragraphs]).toEqual([how, i, accepted[i], pages[i]]);
+      }
+    }
+  });
+
+  it('v28: a word made bold in it is marked once the page is drawn anew, as it is in any paragraph', () => {
+    const inIt = join(new Suggesting(THREE)).stored().select('station').bold().stored();
+    const inAny = new Suggesting(THREE).select('station').bold().stored();
+    for (const view of [inIt, inAny])
+      expect(view.reopened().text).toContain('Every [-station-]{+*station*+} was timed.');
+  });
+
+  it.each(['Every', 'station', 'Nobody', 'saw'])(
+    'v28: words typed right against “%s” in three paragraphs joined are one suggestion, which loses no word',
+    (word) => {
+      for (const [how, look] of drawnAnew)
+        for (const put of ['x y', 'x', ' and ', 'Then, every day, a'])
+          for (const isBeside of [true, false]) {
+            const view = isBeside
+              ? new Suggesting(THREE).arrives(['boiled', 'sang'])
+              : letter(new Suggesting(THREE));
+            look(view);
+            look(join(view));
+            look(view.before('Nobody').backspace());
+            view.before(word).type(put);
+            look(view);
+            isAsStored(view);
+            const words = (latex: string) => latex.match(/[A-Za-z]+/g)!.sort();
+            for (const latex of eachAlone(view)) {
+              // With what was put in taken out again, the paper's words, each once.
+              const paper = latex.replace(put + word, word).replace('qThe', 'The');
+              expect([how, put, isBeside, words(paper)]).toEqual([
+                ...[how, put, isBeside, words(THREE)],
+              ]);
+            }
+          }
+    },
+  );
+
+  it('v28: a paragraph joined to the list before it shows no LaTeX after ⌘Z and ⌘⇧Z', () => {
+    const list = '\\begin{itemize}\n  \\item One pot\n  \\item Two pans\n\\end{itemize}';
+    for (const [how, look] of between.slice(0, 2)) {
+      const view = new Suggesting(`It sang.\n\n${list}\n\n${THREE}`);
+      look(view.before('The slow').backspace().stored());
+      look(view.before('boiled').type('x ').stored());
+      for (const step of ['undo', 'redo', 'undo', 'undo', 'redo', 'redo'] as const) {
+        look(view[step]().stored());
+        expect([how, step, view.text]).toEqual([how, step, expect.not.stringMatching(/item|\\/)]);
+      }
+      expect(view.text).toContain('The slow kettle {+x +}boiled over.');
+    }
+  });
+
+  it('v28: a paragraph joined to a heading with a struck word stays joined, the word struck', () => {
+    for (const [how, look] of drawnAnew) {
+      const view = new Suggesting(`\\section{Boiling water}\n\n${THREE}`);
+      look(view.select('water').cut());
+      look(view.before('The slow').backspace());
+      const joined = 'Boiling [-water-]The slow kettle boiled over.Every';
+      expect([how, view.text]).toEqual([how, expect.stringContaining(joined)]);
+      look(view.before('boiled').type('x '));
+      look(view.undo());
+      expect([how, view.text, view.over]).toEqual([how, expect.stringContaining(joined), '']);
+      isAsStored(view);
+      look(view.undo().undo());
+      expect([how, ...view.open()]).toEqual([how]);
+      look(view.redo().redo());
+      expect([how, view.text, view.over]).toEqual([how, expect.stringContaining(joined), '']);
+    }
+  });
+
+  it('v28: paragraphs joined one after another, and nothing else: one change, each word there once', () => {
+    const FOUR = `${THREE}\nTwo pans sang.\n`;
+    for (const [how, look] of drawnAnew) {
+      const view = new Suggesting(FOUR);
+      const isRight = (joined: number) => {
+        look(view);
+        isAsStored(view);
+        expect([how, view.paragraphs.length, view.open().length]).toEqual([
+          ...[how, 4 - joined, Math.min(joined, 1)],
+        ]);
+      };
+      for (const [i, word] of ['Every', 'Nobody', 'Two'].entries()) {
+        view.before(word).backspace();
+        isRight(i + 1);
+      }
+      look(view.before('The slow').type('x '));
+      for (const joined of [3, 2, 1, 0]) {
+        view.undo();
+        isRight(joined);
+      }
+      for (const joined of [1, 2, 3, 3]) {
+        view.redo();
+        isRight(joined);
+      }
+    }
+  });
+
+  it('v28: a word made bold in it, another mode, and one more paragraph joined: each word is there once', () => {
+    const view = join(new Suggesting(`${THREE}\nTwo pans sang.\n`))
+      .stored()
+      .reopened()
+      .select('station')
+      .bold();
+    view.stored().reopened().before('Nobody').backspace().stored().reopened();
+    isAsStored(view);
+    expect(view.paragraphs).toEqual([
+      'The slow kettle boiled over.Every station was timed.Nobody saw it.',
+      'Two pans sang.',
+    ]);
+    expect(view.open()).toHaveLength(1);
+  });
+
+  const papersOnDisk = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-joined-'));
+  afterAll(() => fs.rmSync(papersOnDisk, { recursive: true, force: true }));
+  /** What is stored, accepted in the review list `some` at a time: the paper after each time. */
+  const acceptedBy = (view: Suggesting, some: (all: Revision[]) => Revision[][]): string[] => {
+    const dir = fs.mkdtempSync(path.join(papersOnDisk, 'paper-'));
+    const file = path.join(dir, 'kettle.tex');
+    fs.writeFileSync(file, view.source);
+    initProject(dir);
+    const ids = new Map<Revision, string>();
+    const open = view.revisions.filter(isChangingRevision);
+    for (const rev of open) {
+      const [writer] = rev.writtenBy!.writers;
+      const revisions = [{ sourceOps: [...rev.sourceOps], explanation: '' }];
+      const made = proposeRevisions(dir, writer!, { batchName: 'Joined', revisions });
+      ids.set(rev, made.revisions[0]!.revisionId);
+    }
+    return some(open).map((revs) => {
+      acceptRevisions(
+        dir,
+        { kind: 'human', name: 'ana' },
+        revs.map((rev) => ids.get(rev)!),
+      );
+      return fs.readFileSync(file, 'utf8');
+    });
+  };
+
+  /** Two of the person's own of which the review list would refuse one once the other is accepted. */
+  const refused = (view: Suggesting): string[][] => {
+    const mine = view.revisions.filter(
+      (rev) =>
+        isChangingRevision(rev) && rev.writtenBy!.writers.every(({ kind }) => kind === 'human'),
+    );
+    return mine.flatMap((rev, i) =>
+      mine.slice(i + 1).flatMap((other) => {
+        const isRefused = rev.sourceOps.some((a) =>
+          other.sourceOps.some((b) => replacementRangesOverlap(a.from, a.to, b.from, b.to)),
+        );
+        const edits = [...rev.sourceOps, ...other.sourceOps];
+        return isRefused ? [edits.map((op) => `${op.expectedOriginal} > ${op.replacement}`)] : [];
+      }),
+    );
+  };
+
+  const besides: [string, Act][] = [
+    ['an agent’s words in the first', (v) => v.arrives(['boiled', 'sang'])],
+    ['an agent’s words in the second', (v) => v.arrives(['timed', 'counted'])],
+    ['a letter of one’s own in the first', (v) => v.before('boiled').type('r')],
+    ['a letter of one’s own in the second', (v) => v.before('was').type('r')],
+  ];
+  const last: Act = (v) => v.before('Nobody').backspace();
+  const ways: [string, Act[], string, string][] = [
+    ['a space typed where Backspace joined them', [join], 'Every', ' '],
+    ['a letter typed there', [join], 'Every', 'x'],
+    ['a word and a space typed there', [join], 'Every', 'then '],
+    ['a space typed where Delete joined them', [(v) => v.after('over.').joinNext()], 'Every', ' '],
+    ['three joined, a space typed at the first place', [join, last], 'Every', ' '],
+    ['three joined, a space typed at the last place', [join, last], 'Nobody', ' '],
+  ];
+  const typedAtJoin = besides.flatMap(([who, beside]) =>
+    ways.map(([how, ...way]) => [who, how, beside, ...way] as const),
+  );
+  it.each(typedAtJoin)(
+    'v30: beside %s, %s: each suggestion can be accepted alone, in any order',
+    (_who, _how, beside, acts, word, put) => {
+      const whole = `\\documentclass{article}\n\\begin{document}\nIt is made up.\n\n${THREE}\\end{document}\n`;
+      const view = beside(new Suggesting(whole)).stored();
+      for (const act of acts) act(view).stored();
+      view.before(word).type(put).stored();
+      isAsStored(view);
+      const page = applyOps(view.source, view.pending());
+      expect(page).toContain(`.${put}${word}`);
+      const open = view.revisions.filter(isChangingRevision);
+      for (const order of [open, [...open].reverse()])
+        expect(acceptedBy(view, () => order.map((rev) => [rev]))).toEqual(
+          order.map((_rev, i) => {
+            const so = order.slice(0, i + 1).flatMap((rev) => rev.sourceOps);
+            return i === order.length - 1 ? page : applyOps(view.source, so);
+          }),
+        );
+      expect(acceptedBy(view, (all) => [all])).toEqual([page]);
+      expect(open).toHaveLength(1 + acts.length);
+      // ⌘Z takes back what was typed, then each join.
+      for (let i = acts.length; i > 0; i--) {
+        view.undo().stored();
+        isAsStored(view);
+        expect(view.open().filter((edit) => edit === '\n\n > ')).toHaveLength(i);
+      }
+    },
+  );
+
+  it('v28: the page is as stored, whatever is joined, made bold, typed and struck beside an agent’s words, and ⌘Z takes back all of it (property)', () => {
+    const acts = fc.record({
+      act: fc.constantFrom(
+        ...(['type', 'cut', 'bold', 'bold', 'back', 'next'] as const),
+        ...(['agent', 'undo', 'undo', 'redo', 'look', 'mode'] as const),
+      ),
+      at: fc.nat(),
+      to: fc.nat(8),
+    });
+    const words: [string, string][] = [
+      ['boiled', 'sang'],
+      ['station', 'stove'],
+      ['saw', 'heard'],
+    ];
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...papers),
+        fc.array(acts, { minLength: 2, maxLength: 7 }),
+        ([, paper], steps) => {
+          const view = new Suggesting(paper + END);
+          const agents = [...words];
+          let hasBegun = false;
+          let isFirst = true;
+          for (const { act, at, to } of steps) {
+            if (act === 'agent') isFirst &&= !hasBegun;
+            else hasBegun = true;
+            const count = view.state.doc.childCount;
+            let end = 0;
+            for (let i = 0; i <= at % Math.max(1, count - 1); i++)
+              end += view.state.doc.child(i).nodeSize;
+            if (act === 'type') view.anywhere(at, 0).type('x y');
+            else if (act === 'cut') view.anywhere(at, to).cut();
+            else if (act === 'bold') view.anywhere(at, to + 1).bold();
+            else if (act === 'back' && count > 1) view.at(end + 1).backspace();
+            else if (act === 'next' && count > 1) view.at(end - 1).joinNext();
+            else if (act === 'agent' && agents.length > 0) view.arrives(agents.shift()!);
+            else if (act === 'undo') view.undo();
+            else if (act === 'redo') view.redo();
+            else if (act === 'look') view.reloaded();
+            else if (act === 'mode') view.stored().reopened();
+            view.stored();
+            expect(view.shown.isHeld).toBe(false);
+            expect(view.paragraphs.join('')).not.toMatch(/[\\{}]/);
+            for (const latex of eachAlone(view)) expect(halves(latex)).toEqual([]);
+            // An agent's words that come in on the person's own wait over them.
+            if (view.over) return;
+            isAsStored(view);
+            if (isFirst) expect(refused(view)).toEqual([]);
+          }
+          // Words an agent changes since are not the person's to take back any more.
+          if (!isFirst) return;
+          for (let i = 0; i < 2 * steps.length; i++) view.undo().stored();
+          expect(view.paragraphs).toHaveLength(4);
+          const left = view
+            .pending()
+            .filter(({ replacement }) => !/sang|stove|heard/.test(replacement));
+          expect(left).toEqual([]);
+        },
+      ),
+      { numRuns: 400 },
+    );
+  });
+});
 
 describe('KF-D137 a heading cut in two, its text on the next line', () => {
   it('Enter in the middle of a heading stores the break alone, and it is drawn as that again', () => {
