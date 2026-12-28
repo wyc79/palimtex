@@ -1732,6 +1732,80 @@ describe('the extension on the app layer', () => {
       expect(read(name)).toBe(`${longer.slice(0, at)}clock${longer.slice(at + 5)}`);
     }, 60_000);
 
+    it('KF-D188: in the app, a suggestion and comment on a pasted 20-word paragraph copy reverted via Put This Text Back conflict/detach rather than moving to paragraph 1', async () => {
+      const name = 'pasted-copy.tex';
+      const para =
+        'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+      const oneCopy = `\\section{Intro}\n\n${para}\n\n\\section{Outro}\n`;
+      const view = await editingView(name, oneCopy);
+      const shown = await view.edit(oneCopy, [para, `${para}\n\n${para}`]);
+      const secondKappa = shown.lastIndexOf('kappa');
+      const op = makeOp(shown, name, secondKappa, secondKappa + 5, 'KAPPA', 'replace');
+      const syncId = 'sync-app-d188';
+      view.send({
+        type: 'suggest.sync',
+        syncId,
+        ops: [{ action: 'propose', revisions: [{ sourceOps: [op], explanation: 'Edit copy 2' }] }],
+      });
+      const replyFor = () =>
+        notes
+          .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === view.id)
+          .map(
+            (n) =>
+              n.params.message as {
+                type: string;
+                syncId?: string;
+                created?: { revisionId: string }[];
+              },
+          )
+          .find((m) => m.type === 'suggest.synced' && m.syncId === syncId);
+      await vi.waitFor(() => expect(replyFor()).toBeDefined(), 10_000);
+      const revId = replyFor()!.created![0]!.revisionId;
+
+      const reqId = 'app-d188-comment';
+      view.send({
+        type: 'comment.create',
+        requestId: reqId,
+        relPath: name,
+        from: secondKappa,
+        to: secondKappa + 5,
+        baseSha256: sha256(shown),
+        body: 'Check copy 2',
+      });
+      await vi.waitFor(
+        () =>
+          expect(
+            notes
+              .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === view.id)
+              .map((n) => n.params.message as { type: string; requestId?: string })
+              .some((m) => m.type === 'comment.saved' && m.requestId === reqId),
+          ).toBe(true),
+        10_000,
+      );
+      const commentId = [...readCurrentState(folder).comments.values()].find(
+        (c) => c.body === 'Check copy 2',
+      )!.commentId;
+
+      // Simulate Put This Text Back replacing the editor text with oneCopy and saving
+      const change = new WorkspaceEdit();
+      const end = view.doc.positionAt(view.doc.getText().length);
+      change.replace(view.doc.uri, new Range(new Position(0, 0), end), oneCopy);
+      await services.documents.applyEdit(change);
+      await services.documents.save(view.doc);
+      checkRevisionsAgainstDisk(folder, { relPaths: [name] });
+
+      const state = readCurrentState(folder);
+      expect(state.revisions.get(revId)!.status).toBe('conflicting');
+      expect(state.comments.get(commentId)!.anchor.current).toMatchObject({
+        status: 'orphaned',
+        confidence: 0,
+      });
+      expect(() => acceptRevisions(folder, { kind: 'human', name: 'A. Writer' }, [revId])).toThrow(
+        /conflicting/i,
+      );
+      expect(read(name)).toBe(oneCopy);
+    }, 60_000);
+
     it('KF-D136 v19: a note on a change of one’s own is written on its card, its words not saved yet', async () => {
       const name = 'noted.tex';
       const { shown, sync, suggest, doc } = await typedIn(name, ['cold', 'very cold']);

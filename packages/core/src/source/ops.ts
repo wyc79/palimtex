@@ -19,6 +19,11 @@ export type SourceOpKind =
   | 'format'
   | 'figure_insert';
 
+export interface SourceOpOccurrence {
+  index: number;
+  total: number;
+}
+
 export interface SourceOp {
   opId: string;
   relPath: string;
@@ -30,6 +35,8 @@ export interface SourceOp {
   contextPrefix: string;
   contextSuffix: string;
   kind: SourceOpKind;
+  /** Recorded when `contextPrefix + expectedOriginal + contextSuffix` appears more than once (`total > 1`). */
+  occurrence?: SourceOpOccurrence;
 }
 
 export type OpErrorCode = 'out_of_range' | 'expected_mismatch' | 'context_mismatch' | 'overlap';
@@ -65,6 +72,25 @@ export interface RebaseResult {
   confidence: number;
 }
 
+/**
+ * Which occurrence of `prefix + words + suffix` stands at `from` when it appears more than once
+ * in `text`; omitted (`undefined`) when unique (`total <= 1`).
+ */
+export function occurrenceOf(
+  text: string,
+  from: number,
+  prefix: string,
+  words: string,
+  suffix: string,
+): SourceOpOccurrence | undefined {
+  const needle = prefix + words + suffix;
+  if (needle.length === 0) return undefined;
+  const matches = findAllOccurrences(text, needle);
+  if (matches.length <= 1) return undefined;
+  const index = matches.indexOf(from - prefix.length);
+  return index >= 0 ? { index, total: matches.length } : undefined;
+}
+
 export function makeOp(
   text: string,
   relPath: string,
@@ -76,17 +102,22 @@ export function makeOp(
   if (from < 0 || to < from || to > text.length) {
     throw new OpError('out_of_range', `Range [${from}, ${to}] out of bounds [0, ${text.length}]`);
   }
+  const expectedOriginal = text.slice(from, to);
+  const contextPrefix = text.slice(Math.max(0, from - 40), from);
+  const contextSuffix = text.slice(to, Math.min(text.length, to + 40));
+  const occurrence = occurrenceOf(text, from, contextPrefix, expectedOriginal, contextSuffix);
   return {
     opId: `OP-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     relPath,
     baseSha256: textHash(text),
     from,
     to,
-    expectedOriginal: text.slice(from, to),
+    expectedOriginal,
     replacement,
-    contextPrefix: text.slice(Math.max(0, from - 40), from),
-    contextSuffix: text.slice(to, Math.min(text.length, to + 40)),
+    contextPrefix,
+    contextSuffix,
     kind,
+    ...(occurrence ? { occurrence } : {}),
   };
 }
 
@@ -108,6 +139,18 @@ function placementProblem(
   if (text.slice(op.from, op.to) !== op.expectedOriginal) return 'expected_mismatch';
   if (!nearContextMatches(text, op.from, op.to, op.contextPrefix, op.contextSuffix)) {
     return 'context_mismatch';
+  }
+  if (op.occurrence && op.occurrence.total > 1) {
+    const matches = findAllOccurrences(
+      text,
+      op.contextPrefix + op.expectedOriginal + op.contextSuffix,
+    );
+    if (
+      matches.length < op.occurrence.total ||
+      matches[op.occurrence.index] !== op.from - op.contextPrefix.length
+    ) {
+      return 'context_mismatch';
+    }
   }
   return undefined;
 }
@@ -158,16 +201,22 @@ export function withoutMarkInOp(op: SourceOp): SourceOp {
     : { ...op, contextPrefix, expectedOriginal, replacement, to: op.to - counted };
 }
 
-/** The op moved to [from, to) of `text`, with its context and base hash taken from there. */
+/** The op moved to [from, to) of `text`, with its context, occurrence and base hash taken from there. */
 function relocate(text: string, op: SourceOp, from: number, to: number, isHashed = true): SourceOp {
-  return {
+  const contextPrefix = text.slice(Math.max(0, from - 40), from);
+  const contextSuffix = text.slice(to, Math.min(text.length, to + 40));
+  const occurrence = occurrenceOf(text, from, contextPrefix, op.expectedOriginal, contextSuffix);
+  const next: SourceOp = {
     ...op,
     from,
     to,
     baseSha256: isHashed ? textHash(text) : op.baseSha256,
-    contextPrefix: text.slice(Math.max(0, from - 40), from),
-    contextSuffix: text.slice(to, Math.min(text.length, to + 40)),
+    contextPrefix,
+    contextSuffix,
   };
+  if (occurrence) next.occurrence = occurrence;
+  else delete next.occurrence;
+  return next;
 }
 
 /**
@@ -355,7 +404,33 @@ export function locateTextAnchor(
   quote: string,
   contextPrefix = '',
   contextSuffix = '',
+  occurrence?: SourceOpOccurrence,
 ): LocatedTextAnchor {
+  if (occurrence && occurrence.total > 1) {
+    const matches = findAllOccurrences(liveText, contextPrefix + quote + contextSuffix);
+    if (matches.length < occurrence.total) {
+      return { status: 'not_found', confidence: 0, candidateCount: 0 };
+    }
+    const matchAt = matches[occurrence.index];
+    if (matches.length === occurrence.total && matchAt !== undefined) {
+      const newFrom = matchAt + contextPrefix.length;
+      const newTo = newFrom + quote.length;
+      return newFrom === from && newTo === to
+        ? { status: 'valid', from: newFrom, to: newTo, confidence: 1.0, candidateCount: 1 }
+        : { status: 'rebased', from: newFrom, to: newTo, confidence: 0.95, candidateCount: 1 };
+    }
+    if (
+      from >= 0 &&
+      to >= from &&
+      to <= liveText.length &&
+      liveText.slice(from, to) === quote &&
+      matchAt === from - contextPrefix.length
+    ) {
+      return { status: 'valid', from, to, confidence: 1.0, candidateCount: 1 };
+    }
+    return { status: 'ambiguous', confidence: 0, candidateCount: matches.length };
+  }
+
   if (from >= 0 && to >= from && to <= liveText.length && liveText.slice(from, to) === quote) {
     return { status: 'valid', from, to, confidence: 1.0, candidateCount: 1 };
   }
@@ -406,6 +481,31 @@ export function locateTextAnchor(
  * whose surroundings are gone is a conflict: it has nothing else to go by.
  */
 export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
+  if (op.occurrence && op.occurrence.total > 1) {
+    const needle = op.contextPrefix + op.expectedOriginal + op.contextSuffix;
+    const matches = findAllOccurrences(liveText, needle);
+    if (matches.length < op.occurrence.total) {
+      return { status: 'conflict', confidence: 0 };
+    }
+    const matchAt = matches[op.occurrence.index];
+    if (matches.length === op.occurrence.total && matchAt !== undefined) {
+      const from = matchAt + op.contextPrefix.length;
+      const to = from + op.expectedOriginal.length;
+      if (from === op.from && to === op.to && !placementProblem(liveText, op)) {
+        return { status: 'valid', op, confidence: 1.0 };
+      }
+      return {
+        status: 'rebased',
+        op: relocate(liveText, op, from, to),
+        confidence: 0.95,
+      };
+    }
+    if (!placementProblem(liveText, op)) {
+      return { status: 'valid', op, confidence: 1.0 };
+    }
+    return { status: 'ambiguous', confidence: 0 };
+  }
+
   if (!placementProblem(liveText, op)) {
     return { status: 'valid', op, confidence: 1.0 };
   }

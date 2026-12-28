@@ -750,4 +750,39 @@ describe('a kept text and what cleanups remove', () => {
     cleanUp(dir);
     expect(listHeld(dir)).toEqual([]);
   });
+
+  it('KF-D188: reverting a pasted 20-word paragraph copy via Put This Text Back conflicts its suggestion and detaches its comment', async () => {
+    const PARA =
+      'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+    const BEFORE_PASTE = `\\section{Intro}\n\n${PARA}\n\n\\section{Outro}\n`;
+    const AFTER_PASTE = `\\section{Intro}\n\n${PARA}\n\n${PARA}\n\n\\section{Outro}\n`;
+    const dir = paper();
+    fs.writeFileSync(path.join(dir, INTRO), AFTER_PASTE);
+    const secondKappa = AFTER_PASTE.lastIndexOf('kappa');
+    const op = makeOp(AFTER_PASTE, INTRO, secondKappa, secondKappa + 5, 'KAPPA', 'replace');
+    const { revisions } = proposeRevisions(dir, ON_REQUEST, {
+      revisions: [{ sourceOps: [op], explanation: 'Update copy 2' }],
+    });
+    const { commentId } = createComment(dir, PERSON, {
+      body: 'Comment on copy 2.',
+      anchor: { relPath: INTRO, from: secondKappa, to: secondKappa + 5 },
+    });
+
+    const { replaced } = await putKeptTextBack(dir, PERSON, await keep(dir, INTRO, BEFORE_PASTE));
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(revisions[0]!.revisionId)!.status).toBe('conflicting');
+    expect(state.comments.get(commentId)!.anchor.current).toMatchObject({
+      status: 'orphaned',
+      confidence: 0,
+    });
+    expect(() => acceptRevisions(dir, PERSON, [revisions[0]!.revisionId])).toThrow(/conflicting/i);
+    expect(textOf(dir, INTRO)).toBe(BEFORE_PASTE);
+
+    // Undoing Put This Text Back restores the pasted copy and brings both back onto copy 2
+    await putKeptTextBack(dir, PERSON, replaced.id);
+    const restored = readCurrentState(dir);
+    expect(restored.revisions.get(revisions[0]!.revisionId)!.status).toBe('pending');
+    expect(restored.revisions.get(revisions[0]!.revisionId)!.sourceOps[0]!.from).toBe(secondKappa);
+    expect(restored.comments.get(commentId)!.anchor.current.from).toBe(secondKappa);
+  });
 });

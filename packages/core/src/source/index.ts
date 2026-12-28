@@ -27,6 +27,7 @@ export {
   locateTextAnchor,
   makeOp,
   mapThroughOps,
+  occurrenceOf,
   offsetToLineCol,
   isOnSameWords,
   rangesOverlap,
@@ -42,5 +43,6 @@ export {
   type RebaseStatus,
   type SourceOp,
   type SourceOpKind,
+  type SourceOpOccurrence,
   type ValidateOpResult,
 } from './ops.js';

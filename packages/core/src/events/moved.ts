@@ -169,6 +169,7 @@ export const opsStandAlone = (
   textOf: (relPath: string) => string | undefined,
 ): boolean =>
   ops.every((op) => {
+    if (op.occurrence && op.occurrence.total > 1) return false;
     const text = textOf(op.relPath);
     return text !== undefined && standsAlone(text, op.from, aroundOp(op));
   });
@@ -178,6 +179,7 @@ export function anchorStandsAlone(
   current: AnchorCurrent,
   textOf: (relPath: string) => string | undefined,
 ): boolean {
+  if (current.occurrence && current.occurrence.total > 1) return false;
   const text = current.relPath === undefined ? undefined : textOf(current.relPath);
   if (text === undefined || current.from === undefined) return false;
   return standsAlone(text, current.from, aroundAnchor(current));

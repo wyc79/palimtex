@@ -1,8 +1,10 @@
 import {
   type SourceOp,
+  type SourceOpOccurrence,
   findAllOccurrences,
   locateTextAnchor,
   mapThroughOps,
+  occurrenceOf,
 } from '../source/ops.js';
 import { wordChanges } from '../source/edit-history.js';
 import { type CompareWork, LongEdit, type Replaced } from '../source/long-edits.js';
@@ -73,6 +75,7 @@ export interface AnchorHistorical {
   quote?: string;
   prefix?: string;
   suffix?: string;
+  occurrence?: SourceOpOccurrence;
   sectionId?: string;
   astPath?: string;
   pdf?: AnchorHistoricalPdf;
@@ -89,6 +92,7 @@ export interface AnchorCurrent {
   quote?: string;
   prefix?: string;
   suffix?: string;
+  occurrence?: SourceOpOccurrence;
   pdf?: AnchorCurrentPdf;
 }
 
@@ -142,6 +146,7 @@ export function createSourceAnchor(
   const quote = text.slice(clampedFrom, clampedTo);
   const prefix = text.slice(Math.max(0, clampedFrom - CONTEXT), clampedFrom);
   const suffix = text.slice(clampedTo, Math.min(text.length, clampedTo + CONTEXT));
+  const occurrence = occurrenceOf(text, clampedFrom, prefix, quote, suffix);
   const sectionId = opts.sectionId ?? findEnclosingSectionId(text, clampedFrom);
 
   return {
@@ -156,6 +161,7 @@ export function createSourceAnchor(
       quote,
       prefix,
       suffix,
+      ...(occurrence ? { occurrence } : {}),
       sectionId,
     },
     current: {
@@ -169,6 +175,7 @@ export function createSourceAnchor(
       quote,
       prefix,
       suffix,
+      ...(occurrence ? { occurrence } : {}),
     },
   };
 }
@@ -335,7 +342,7 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
   }
 
   if (isOnWholeDocument(anchor)) return anchor;
-  const { from, to, quote, prefix, suffix, relPath } = lastPlace(anchor);
+  const { from, to, quote, prefix, suffix, relPath, occurrence } = lastPlace(anchor);
   if (from === undefined || to === undefined || quote === undefined) {
     return {
       ...anchor,
@@ -348,7 +355,15 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
     };
   }
 
-  const located = locateTextAnchor(liveText, from, to, quote, prefix ?? '', suffix ?? '');
+  const located = locateTextAnchor(
+    liveText,
+    from,
+    to,
+    quote,
+    prefix ?? '',
+    suffix ?? '',
+    occurrence,
+  );
   if (located.status === 'valid' || located.status === 'rebased') {
     return {
       ...anchor,
@@ -422,19 +437,26 @@ function placedOn(
   to: number,
   how: Pick<AnchorCurrent, 'status' | 'confidence'>,
 ): Anchor {
+  const quote = text.slice(from, to);
+  const prefix = text.slice(Math.max(0, from - CONTEXT), from);
+  const suffix = text.slice(to, to + CONTEXT);
+  const occurrence = occurrenceOf(text, from, prefix, quote, suffix);
+  const current: AnchorCurrent = {
+    ...anchor.current,
+    from,
+    to,
+    ...how,
+    candidateCount: 1,
+    baseSha256: sha256(text),
+    quote,
+    prefix,
+    suffix,
+  };
+  if (occurrence) current.occurrence = occurrence;
+  else delete current.occurrence;
   return {
     ...anchor,
-    current: {
-      ...anchor.current,
-      from,
-      to,
-      ...how,
-      candidateCount: 1,
-      baseSha256: sha256(text),
-      quote: text.slice(from, to),
-      prefix: text.slice(Math.max(0, from - CONTEXT), from),
-      suffix: text.slice(to, to + CONTEXT),
-    },
+    current,
   };
 }
 
@@ -443,7 +465,7 @@ function placedOn(
  * about where they were, and the words themselves are kept, to be found if they come back.
  */
 function lostAt(anchor: Anchor, at: number): Anchor {
-  const { quote, prefix, suffix } = lastPlace(anchor);
+  const { quote, prefix, suffix, occurrence } = lastPlace(anchor);
   return {
     ...anchor,
     current: {
@@ -453,6 +475,7 @@ function lostAt(anchor: Anchor, at: number): Anchor {
       quote,
       prefix,
       suffix,
+      ...(occurrence ? { occurrence } : {}),
       status: 'orphaned',
       confidence: 0,
       candidateCount: 0,
@@ -479,8 +502,9 @@ function hasPlace(anchor: Anchor): boolean {
 export function followAnchor(anchor: Anchor, live: string): Anchor {
   if (!hasPlace(anchor)) return anchor;
   const place = lastPlace(anchor) as AnchorHistorical & { from: number; to: number; quote: string };
-  const { from, to } = place;
-  if (live.slice(from, to) === place.quote && isBetween(live, place)) return anchor;
+  const { from, to, occurrence } = place;
+  const lost = anchor.current.status === 'orphaned';
+  if (!occurrence && live.slice(from, to) === place.quote && isBetween(live, place)) return anchor;
 
   const letters = comparableLetters(
     live,
@@ -491,9 +515,38 @@ export function followAnchor(anchor: Anchor, live: string): Anchor {
   const prefix = letters(place.prefix ?? '');
   const suffix = letters(place.suffix ?? '');
   const { confidence } = anchor.current;
+
+  if (occurrence && occurrence.total > 1) {
+    const needleMatches = findAllOccurrences(text, prefix + quote + suffix);
+    if (needleMatches.length < occurrence.total) {
+      return lost ? anchor : lostAt(anchor, Math.min(from, text.length));
+    }
+    const matchAt = needleMatches[occurrence.index];
+    if (
+      !lost &&
+      matchAt !== undefined &&
+      matchAt + prefix.length === from &&
+      live.slice(from, to) === place.quote &&
+      isBetween(live, place)
+    ) {
+      return anchor;
+    }
+    if (needleMatches.length === occurrence.total && matchAt !== undefined) {
+      const at = matchAt + prefix.length;
+      const bestConfidence = prefix.length + suffix.length >= NEAR ? FOUND : 0.7;
+      const how =
+        !lost && (at === from || bestConfidence === FOUND)
+          ? { status: anchor.current.status, confidence }
+          : {
+              status: 'rebased' as const,
+              confidence: lost ? bestConfidence : Math.min(confidence, bestConfidence),
+            };
+      return placedOn(anchor, live, at, at + quote.length, how);
+    }
+  }
+
   const hits = findAllOccurrences(text, quote);
   const best = closestInContext(text, hits, quote.length, prefix, suffix, from);
-  const lost = anchor.current.status === 'orphaned';
   if (best) {
     const { at } = best;
     // Found with its surroundings, it is as sure of its words as it was; else it says less sure.

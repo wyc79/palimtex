@@ -486,4 +486,38 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
       { numRuns: 60 },
     );
   });
+
+  it('KF-D188: marks on a copied 20-word paragraph keep occurrence across saves and conflict/orphan if the copy vanishes', () => {
+    const para =
+      'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+    const initial = `Opening header.\n\n${para}\n\n${para}\n\nClosing footer.\n`;
+    const made = paper(initial);
+    const secondKappa = initial.lastIndexOf('kappa');
+    const op = makeOp(initial, FILE, secondKappa, secondKappa + 5, 'KAPPA', 'replace');
+    const revId = proposeRevisions(made.dir, ann, {
+      revisions: [{ explanation: 'Fix second copy', sourceOps: [op] }],
+    }).revisions[0]!.revisionId;
+    const commentId = createComment(made.dir, ann, {
+      body: 'Second copy comment.',
+      anchor: { relPath: FILE, from: secondKappa, to: secondKappa + 5 },
+    }).commentId;
+
+    const before = count(made.dir);
+    made.typeAbove('Prefixed line.\n\n');
+    expect(typesSince(made.dir, before)).toEqual(['revision.rebased', 'comment.reanchored']);
+    expect(seenByOlder(made.dir)).toEqual(seenHere(made.dir));
+    const shifted = made.read();
+    expect(readCurrentState(made.dir).revisions.get(revId)!.sourceOps[0]!.from).toBe(
+      shifted.lastIndexOf('kappa'),
+    );
+
+    // Delete the second copy: conflicts and detaches
+    made.save(`Prefixed line.\n\nOpening header.\n\n${para}\n\nClosing footer.\n`);
+    const state = readCurrentState(made.dir);
+    expect(state.revisions.get(revId)!.status).toBe('conflicting');
+    expect(state.comments.get(commentId)!.anchor.current).toMatchObject({
+      status: 'orphaned',
+      confidence: 0,
+    });
+  });
 });

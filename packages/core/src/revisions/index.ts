@@ -1139,7 +1139,15 @@ function opsToRecord(root: string, ops: SourceOp[], unsavedTexts: UnsavedTexts =
     // Its words are other ones in the editor, or the editor has the file as it is saved.
     if (!here || shown === saved) continue;
     const inSaved = saved === undefined ? undefined : opsAfter(here, shown, saved);
-    const back = inSaved && fitRevisionOps(inSaved, () => shown);
+    const canKeepInSaved =
+      inSaved &&
+      !here.some(
+        (op, i) =>
+          op.occurrence &&
+          op.occurrence.total > 1 &&
+          inSaved[i]!.occurrence?.total !== op.occurrence.total,
+      );
+    const back = canKeepInSaved && fitRevisionOps(inSaved, () => shown);
     const isBack = back && 'ops' in back && back.ops.every((op, i) => op.from === here[i]!.from);
     inFile.forEach((op, i) => {
       recorded.set(op, (isBack ? inSaved : here)[i]!);
@@ -1581,6 +1589,7 @@ export function carryCommentsThrough(
   state: ProjectedState,
   steps: ReadonlyMap<string, readonly TextStep[]>,
   textBefore: ReadonlyMap<string, string>,
+  { isPutBack = false }: { isPutBack?: boolean } = {},
 ): EventDraft[] {
   const work = placingWork();
   return [...state.comments.values()].filter(isOpenComment).flatMap((comment) => {
@@ -1588,6 +1597,11 @@ export function carryCommentsThrough(
     const made = relPath ? steps.get(relPath) : undefined;
     const before = relPath ? textBefore.get(relPath) : undefined;
     if (!made || before === undefined) return [];
+    const occurrence = comment.anchor.current.occurrence ?? comment.anchor.historical.occurrence;
+    if (isPutBack && occurrence && occurrence.total > 1) {
+      const followed = followAnchor(comment.anchor, made.at(-1)!.textAfter);
+      if (followed.current.status === 'orphaned') return followedDraft(comment, followed);
+    }
     return followedDraft(comment, carryAnchor(comment.anchor, before, made, work));
   });
 }
