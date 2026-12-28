@@ -184,8 +184,9 @@ export interface HostText {
 }
 
 /**
- * What is typed in a file and is no suggestion yet: it has half of a pair (KF D144). Kept while
- * the file is not shown, as drafts of comments are.
+ * What is typed in a file and not yet stored on the host: debounced typing, an in-flight
+ * `suggest.sync`, or text waiting for the other half of a pair (KF D144, D187). Kept while the
+ * file is not shown, as drafts of comments are.
  */
 export interface HeldText {
   relPath: string;
@@ -193,7 +194,11 @@ export interface HeldText {
   source: string;
   edits: SuggestedEdit[];
   /** The stored suggestions it goes on from, where they are there; `isOwn`: made here. */
-  goesOnFrom: { revisionId: string; edits: SuggestedEdit[]; isOwn: boolean }[];
+  goesOnFrom: { revisionId: string; edits: SuggestedEdit[]; isOwn: boolean; isUndone?: boolean }[];
+  /** Edits sent in a `suggest.sync` that was still in flight when this was saved. */
+  inFlight?: SuggestedEdit[];
+  /** Newest revision on the host when `inFlight` was sent; anything it created is newer. */
+  afterRevisionId?: string;
 }
 
 /** What was kept as held text, without what is none. */
@@ -205,6 +210,8 @@ export const parseHeldTexts = (kept: unknown): HeldText[] =>
       typeof one?.relPath === 'string' &&
       typeof one.source === 'string' &&
       Array.isArray(one.goesOnFrom) &&
+      (one.inFlight === undefined || (Array.isArray(one.inFlight) && one.inFlight.every(isEdit))) &&
+      (one.afterRevisionId === undefined || typeof one.afterRevisionId === 'string') &&
       [one, ...one.goesOnFrom].every(({ edits }) => Array.isArray(edits) && edits.every(isEdit))
     );
   });
@@ -949,6 +956,7 @@ export class SuggestedText {
    * Gives the text drawn anew; undefined when what is shown is right.
    */
   read(now: HostText, doc?: PMNode): PMNode | undefined {
+    let inFlightMatched: ReadonlySet<string> | undefined;
     if (now.relPath !== this.relPath || (!doc && now.held)) {
       this.relPath = now.relPath;
       this.history = new EditHistory();
@@ -958,15 +966,22 @@ export class SuggestedText {
       this.source = now.held?.source ?? now.source;
       this.shown = now.source;
       doc = undefined;
-      for (const { revisionId, edits, isOwn } of now.held?.goesOnFrom ?? []) {
+      const opKind = ({ from, to, replacement }: SuggestedEdit) =>
+        from === to ? 'insert' : replacement ? 'replace' : 'delete';
+      const knownIds = new Set<string>();
+      for (const { revisionId, edits, isOwn, isUndone } of now.held?.goesOnFrom ?? []) {
         const rev = now.revisions.find((one) => one.revisionId === revisionId);
         if (!rev) continue;
-        const sourceOps = edits.map(({ from, to, replacement }) =>
-          makeOp(this.source, this.relPath, from, to, replacement, 'replace'),
+        knownIds.add(revisionId);
+        const sourceOps = edits.map((edit) =>
+          makeOp(this.source, this.relPath, edit.from, edit.to, edit.replacement, opKind(edit)),
         );
         this.revisions = [...this.revisions, { ...rev, sourceOps, status: 'pending' }];
-        this.dropped.set(revisionId, 'edited');
+        this.dropped.set(revisionId, isUndone ? 'undone' : 'edited');
         if (isOwn) this.own.add(revisionId);
+      }
+      if (now.held?.inFlight?.length) {
+        inFlightMatched = this.matchInFlight(now, now.held, knownIds, opKind);
       }
     }
     if (!doc) this.inText.clear();
@@ -982,7 +997,7 @@ export class SuggestedText {
     const wasShown = this.source;
     const isNewText = wasShown !== now.source;
     for (const [id] of [...this.dropped]) {
-      const goesOn = this.afterDecision(id, now);
+      const goesOn = this.afterDecision(id, now, inFlightMatched);
       if (goesOn)
         [unstored, inDoc, onPage] = [unstored, inDoc, onPage].map(goesOn) as [
           SuggestedEdit[],
@@ -1070,6 +1085,77 @@ export class SuggestedText {
   }
 
   /**
+   * Match revisions on the host that an in-flight `suggest.sync` already recorded before the view
+   * closed (KF-D187): keep them as ours and avoid duplicating or re-proposing them, while
+   * preserving any further typing or ⌘Z done while the sync was in flight.
+   */
+  private matchInFlight(
+    now: HostText,
+    held: HeldText,
+    knownIds: Set<string>,
+    opKind: (edit: SuggestedEdit) => 'insert' | 'delete' | 'replace',
+  ): Set<string> {
+    const matchedIds = new Set<string>();
+    const afterIdx = held.afterRevisionId
+      ? now.revisions.findIndex((r) => r.revisionId === held.afterRevisionId)
+      : -1;
+    const candidates = (afterIdx >= 0 ? now.revisions.slice(afterIdx + 1) : now.revisions).filter(
+      (rev) => !knownIds.has(rev.revisionId) && (afterIdx >= 0 || isChangingRevision(rev)),
+    );
+    const isOwnWriter = (rev: Revision) => {
+      const writers = writersOf(rev);
+      return this.me.name
+        ? writers.some((w) => isSameWriter(w, this.me))
+        : writers.every((w) => w.kind !== 'agent');
+    };
+    const pool = (held.inFlight ?? []).map((edit) => {
+      const op = makeOp(
+        this.source,
+        this.relPath,
+        edit.from,
+        edit.to,
+        edit.replacement,
+        opKind(edit),
+      );
+      const moved = this.source === now.source ? op : opsAfter([op], this.source, now.source)?.[0];
+      return { edit, op, moved, used: false };
+    });
+    const matchesOp = (op: SourceOp, entry: (typeof pool)[number]): boolean => {
+      if (entry.used) return false;
+      const same = (a: SourceOp, b: SourceOp) =>
+        a.from === b.from &&
+        a.to === b.to &&
+        a.replacement === b.replacement &&
+        a.expectedOriginal === b.expectedOriginal;
+      return same(op, entry.op) || (entry.moved !== undefined && same(op, entry.moved));
+    };
+    for (const rev of [...candidates].reverse()) {
+      const ops = rev.sourceOps.filter((op) => op.relPath === this.relPath);
+      if (ops.length === 0 || !isOwnWriter(rev)) continue;
+      const matched: (typeof pool)[number][] = [];
+      for (const op of ops) {
+        const hit = pool.find((entry) => !matched.includes(entry) && matchesOp(op, entry));
+        if (!hit) break;
+        matched.push(hit);
+      }
+      if (matched.length !== ops.length) continue;
+      for (const entry of matched) entry.used = true;
+      matchedIds.add(rev.revisionId);
+      this.own.add(rev.revisionId);
+      const allSameInHeld = matched.every((entry) =>
+        held.edits.some((edit) => isSameEdit(edit, entry.edit)),
+      );
+      if (rev.status === 'pending' && allSameInHeld) continue;
+      const sourceOps = matched.map((entry) => entry.op);
+      const touches = (a: SuggestedEdit, b: SuggestedEdit) => a.from <= b.to && b.from <= a.to;
+      const touched = matched.some((entry) => held.edits.some((edit) => touches(edit, entry.edit)));
+      this.revisions = [...this.revisions, { ...rev, sourceOps, status: 'pending' }];
+      this.dropped.set(rev.revisionId, allSameInHeld || touched ? 'edited' : 'undone');
+    }
+    return matchedIds;
+  }
+
+  /**
    * More was typed in the words of a suggestion, and it was decided since, or changed in the review
    * list: how to go on with what was typed. Accepted, it is a change of the paper's words now;
    * rejected, or with other words, those go and what was typed in them stays.
@@ -1077,6 +1163,7 @@ export class SuggestedText {
   private afterDecision(
     id: string,
     now: HostText,
+    inFlightMatched?: ReadonlySet<string>,
   ): ((edits: SuggestedEdit[]) => SuggestedEdit[]) | undefined {
     const decided = now.revisions.find((rev) => rev.revisionId === id);
     if (!decided || isChangingRevision(decided)) return undefined;
@@ -1122,6 +1209,9 @@ export class SuggestedText {
           const replacement = before || after ? before + put.trim() + after : put;
           return put.trim() ? [{ from: op.to, to: op.to, replacement }] : [];
         });
+    if (decided.status === 'already_applied') {
+      return (edits) => edits.filter((edit) => !isSameEdit(edit, op));
+    }
     if (decided.status !== 'superseded') return undefined;
     const next = now.revisions.filter(
       (rev) =>
@@ -1132,11 +1222,18 @@ export class SuggestedText {
     const [changed, ...others] = next.flatMap((rev) => this.opsOf(rev));
     if (!changed || others.length > 0 || changed.expectedOriginal !== op.expectedOriginal)
       return undefined;
-    this.dropped.set(next[0]!.revisionId, this.dropped.get(id)!);
+    const howDropped = this.dropped.get(id)!;
+    this.dropped.set(next[0]!.revisionId, howDropped);
     if (this.own.has(id)) this.own.add(next[0]!.revisionId);
+    if (howDropped === 'undone') return (edits) => edits;
     return (edits) =>
       edits.map((edit) => {
         if (!isIn(edit)) return edit;
+        if (isSameEdit(edit, changed)) {
+          this.dropped.delete(next[0]!.revisionId);
+          return edit;
+        }
+        if (inFlightMatched?.has(next[0]!.revisionId)) return edit;
         const [stored, given] = [op, changed].map((one) => words(edit, one.replacement));
         const typed = changesAfter(
           textChanges(stored!, edit.replacement),
@@ -1329,23 +1426,62 @@ export class SuggestedText {
     );
   }
 
-  /** What waits on the page for the other half of a pair, to be kept while the file is not shown. */
+  /**
+   * What is typed and not yet stored on the host (debounced, in-flight, or waiting for the other
+   * half of a pair), to be kept while the file is not shown or the window closes (KF D144, D187).
+   */
   heldIn(doc: PMNode): HeldText | undefined {
-    const { held } = this.planned(doc);
-    if (held.length === 0) return undefined;
-    const only = ({ from, to, replacement }: SourceOp) => ({ from, to, replacement });
-    const ids = new Set(held.flatMap((one) => one.goesOnFrom));
+    const { syncOps, held } = this.planned(doc);
+    const inFlight = this.sent.flat(2);
+    if (syncOps.length === 0 && held.length === 0 && inFlight.length === 0) return undefined;
+    const only = ({
+      from,
+      to,
+      replacement,
+    }: Pick<SuggestedEdit, 'from' | 'to' | 'replacement'>) => ({
+      from,
+      to,
+      replacement,
+    });
+    const changedIds = new Set<string>([
+      ...held.flatMap((one) => one.goesOnFrom),
+      ...syncOps.flatMap((item) =>
+        item.action === 'supersede'
+          ? item.oldRevisionIds
+          : item.action === 'reject'
+            ? [item.revisionId]
+            : [],
+      ),
+    ]);
+    const undoneIds = new Set(
+      syncOps.flatMap((item) => (item.action === 'reject' ? [item.revisionId] : [])),
+    );
+    const unchangedOps = this.stored()
+      .filter((rev) => !changedIds.has(rev.revisionId) && !this.dropped.has(rev.revisionId))
+      .flatMap((rev) => this.opsOf(rev));
+    const edits = together(this.withBeside(doc, this.drafts))
+      .filter((edit) => !unchangedOps.some((op) => isSameEdit(edit, op)))
+      .map(only);
+    const goesOnFrom = this.stored()
+      .filter((rev) => changedIds.has(rev.revisionId))
+      .map((rev) => ({
+        revisionId: rev.revisionId,
+        edits: this.opsOf(rev).map(only),
+        isOwn: this.own.has(rev.revisionId),
+        ...(undoneIds.has(rev.revisionId) ? { isUndone: true as const } : {}),
+      }));
+    const afterRevisionId = this.revisions.at(-1)?.revisionId;
     return {
       relPath: this.relPath,
       source: this.source,
-      edits: held.map(({ op }) => only(op)),
-      goesOnFrom: this.stored()
-        .filter((rev) => ids.has(rev.revisionId))
-        .map((rev) => ({
-          revisionId: rev.revisionId,
-          edits: this.opsOf(rev).map(only),
-          isOwn: this.own.has(rev.revisionId),
-        })),
+      edits,
+      goesOnFrom,
+      ...(inFlight.length > 0
+        ? {
+            inFlight: inFlight.map(only),
+            ...(afterRevisionId ? { afterRevisionId } : {}),
+          }
+        : {}),
     };
   }
 

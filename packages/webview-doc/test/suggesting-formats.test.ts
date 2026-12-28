@@ -1352,3 +1352,99 @@ describe('KF-D133 suggestions where the file has no words', () => {
     }
   });
 });
+
+describe('KF-D187 unstored Suggesting edits across close and reopen', () => {
+  const PLAIN = 'It boiled over.\n\nThe timer was red.\n';
+
+  it('restores and syncs words typed within the coalescing window before closing', () => {
+    const view = new Suggesting(PLAIN).after('over').type(' fast').away();
+    expect(view.paragraphs[0]).toBe('It boiled over fast.');
+    expect(view.shown.isHeld).toBe(false);
+    expect(view.stored().open()).toEqual([' >  fast']);
+    expect(view.shown.heldIn(view.state.doc)).toBeUndefined();
+  });
+
+  it('restores and syncs edits when closing while suggest.sync is in flight and dropped', () => {
+    const view = new Suggesting(PLAIN).after('over').type(' fast');
+    view.beginSync();
+    view.after('fast').type(' now').away();
+    expect(view.paragraphs[0]).toBe('It boiled over fast now.');
+    expect(view.stored().open()).toEqual([' >  fast now']);
+  });
+
+  it('does not duplicate an edit when in-flight suggest.sync actually succeeded before close', () => {
+    const view = new Suggesting(PLAIN).after('over').type(' fast');
+    const ops = view.beginSync();
+    view.away(() => {
+      view.commitSync(ops);
+    });
+    expect(view.paragraphs[0]).toBe('It boiled over fast.');
+    expect(view.open()).toEqual([' >  fast']);
+    expect(view.revisions).toHaveLength(1);
+    expect(view.stored().revisions).toHaveLength(1);
+    expect(view.shown.heldIn(view.state.doc)).toBeUndefined();
+  });
+
+  it('supersedes cleanly without duplicating when in-flight sync succeeded and more was typed meanwhile', () => {
+    const view = new Suggesting(PLAIN).after('over').type(' fast');
+    const ops = view.beginSync();
+    view.after('fast').type(' now');
+    view.away(() => {
+      view.commitSync(ops);
+    });
+    expect(view.paragraphs[0]).toBe('It boiled over fast now.');
+    expect(view.stored().open()).toEqual([' >  fast now']);
+    expect(view.revisions.filter((r) => r.status === 'pending')).toHaveLength(1);
+  });
+
+  it('does not duplicate when in-flight supersede succeeded right before close', () => {
+    const view = new Suggesting(PLAIN).after('over').type(' fast').stored();
+    view.after('fast').type(' now');
+    const ops = view.beginSync();
+    view.away(() => {
+      view.commitSync(ops);
+    });
+    expect(view.paragraphs[0]).toBe('It boiled over fast now.');
+    expect(view.open()).toEqual([' >  fast now']);
+    expect(view.stored().open()).toEqual([' >  fast now']);
+    expect(view.revisions.filter((r) => r.status === 'pending')).toHaveLength(1);
+  });
+
+  it('preserves ⌘Z undo of a stored or in-flight edit across close and reopen', () => {
+    const debounced = new Suggesting(PLAIN).after('over').type(' fast').stored().undo().away();
+    expect(debounced.paragraphs[0]).toBe('It boiled over.');
+    expect(debounced.stored().open()).toEqual([]);
+    expect(debounced.settled).toEqual(['taken back:  fast']);
+
+    const view = new Suggesting(PLAIN).after('over').type(' fast');
+    const ops = view.beginSync();
+    view.undo().away(() => {
+      view.commitSync(ops);
+    });
+    expect(view.paragraphs[0]).toBe('It boiled over.');
+    expect(view.stored().open()).toEqual([]);
+    expect(view.settled).toEqual(['taken back:  fast']);
+  });
+
+  it('keeps D144 half-pair held while storing complete paragraphs typed in the same window', () => {
+    const view = new Suggesting(PLAIN)
+      .after('over.')
+      .enter()
+      .type('One.')
+      .enter()
+      .type('Cups {hot.')
+      .enter()
+      .type('Two.')
+      .away();
+    expect(view.paragraphs).toEqual([
+      'It boiled over.',
+      'One.',
+      'Cups {hot.',
+      'Two.',
+      'The timer was red.',
+    ]);
+    expect(view.stored().open()).toEqual([' > \n\nOne.\n\nTwo.']);
+    expect(view.shown.isHeld).toBe(true);
+    expect(view.shown.halfAlone).toEqual({ half: '{', other: '}', isEnd: false, words: 'hot.' });
+  });
+});

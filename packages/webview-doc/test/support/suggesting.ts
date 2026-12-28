@@ -386,10 +386,15 @@ export class Suggesting {
     }
     return this;
   }
-  /** The view's sync is sent, the person goes on, and then the host answers, as the extension. */
-  stored(meanwhile: () => void = () => {}): this {
-    const ops = this.shown.plan(this.state.doc);
-    meanwhile();
+  /** Plan a `suggest.sync` without delivering the host's reply yet (in-flight sync). */
+  beginSync() {
+    return this.shown.plan(this.state.doc);
+  }
+  /** Record `ops` on the host as `suggest.sync` does, without telling the closed view yet. */
+  commitSync(ops: ReturnType<SuggestedText['plan']>): {
+    created: Set<string>;
+    refused: number[];
+  } {
     const created = new Set<string>();
     const refused: number[] = [];
     for (const [i, item] of ops.entries()) {
@@ -416,7 +421,13 @@ export class Suggesting {
       for (const id of made) created.add(id);
     }
     this.refused += refused.length;
-    return this.told({ created, refused });
+    return { created, refused };
+  }
+  /** The view's sync is sent, the person goes on, and then the host answers, as the extension. */
+  stored(meanwhile: () => void = () => {}): this {
+    const ops = this.beginSync();
+    meanwhile();
+    return this.told(this.commitSync(ops));
   }
   /** How many suggestions could not be stored as the text was then. */
   refused = 0;

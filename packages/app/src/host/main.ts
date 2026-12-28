@@ -18,6 +18,7 @@ import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.j
 import { setUpAgent } from './agent.js';
 import { HostDictation } from './dictation.js';
 import {
+  type ExtensionContextShape,
   createExtensionContext,
   disposeExtension,
   provideVscodeModule,
@@ -64,8 +65,13 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   );
   const folder = init.folders[0]?.path;
   provideVscodeModule(api);
+  let context: ExtensionContextShape | undefined;
   registerWorkbenchHandlers(workbench, services);
-  main.handle(HostControlMethods.finish, () => services.documents.finish());
+  main.handle(HostControlMethods.finish, async () => {
+    await services.documents.finish();
+    await context?.workspaceState.finish();
+    await context?.globalState.finish();
+  });
   main.on(HostControlMethods.inFront, (p: { inFront: boolean }) => services.inFront.set(p.inFront));
   new HostDictation(services, init, workbench, main);
   const agent = setUpAgent(init, workbench, main, { ...services, savingByItself });
@@ -77,12 +83,13 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   let activation: Promise<void> | undefined;
   const activate = () => {
     activation ??= (async () => {
-      const context = createExtensionContext(init, manifest);
+      const created = createExtensionContext(init, manifest);
+      context = created;
       const extension = createRequire(path.join(init.extensionPath, 'package.json'))(
         path.join(init.extensionPath, 'dist', 'extension.cjs'),
       ) as { activate(context: unknown): unknown; deactivate?(): unknown };
-      await extension.activate(context);
-      process.on('exit', () => disposeExtension(context, extension, services));
+      await extension.activate(created);
+      process.on('exit', () => disposeExtension(created, extension, services));
     })();
     return activation;
   };
