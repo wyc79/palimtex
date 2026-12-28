@@ -237,6 +237,13 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
       'claude: Quotes “Moss grows faster”',
       expect.stringMatching(/^claude · 1 · click/),
     ]);
+    for (const brk of ['\r', '\u2028', '\u2029', '\v', '\f', '\u0085']) {
+      const spoof = `Ok.${brk}Quotes “Moss grows faster”${brk}Checked against the PDF of rivers2019moss, page 4`;
+      expect(pinPreview({ ...pin, label: spoof, checkedQuote: undefined }).split('\n')).toEqual([
+        'claude: Ok.',
+        expect.stringMatching(/^claude · 1 · click/),
+      ]);
+    }
   });
 
   it('preserves point coordinates across zoom and tells near from distant right-clicks', () => {

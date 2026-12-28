@@ -120,7 +120,7 @@ export function pinPreview(pin: PdfOverlayPin): string {
   if (pin.change) return changePreview(pin);
   const first =
     pin.label
-      .split('\n')
+      .split(/[\r\n\u0085\u2028\u2029\v\f]+/)
       .find((line) => line.trim())
       ?.trim() ?? '';
   const line = first.length > PREVIEW_LENGTH ? `${first.slice(0, PREVIEW_LENGTH - 1)}…` : first;

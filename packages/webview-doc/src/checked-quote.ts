@@ -44,6 +44,6 @@ export const quoteInWords = (quote: CheckedQuote): string =>
  * line that begins with `name: `, so that no line can be made to look like the quote's.
  */
 export function saidInWords(name: string, text: string, checked?: CheckedQuote): string {
-  const typed = typedWords(text, checked).replace(/\s*\n\s*/g, ' ');
+  const typed = typedWords(text, checked).replace(/\s*[\r\n\u0085\u2028\u2029\v\f]+\s*/g, ' ');
   return `${name}: ${typed}${checked ? `\n${quoteInWords(checked)}` : ''}`;
 }

@@ -200,6 +200,26 @@ describe('comment box drafts (KF D21)', () => {
     for (const typed of [text, `So.\n${quoteInWords(quote)}`]) {
       expect(saidInWords('Ann · 12', typed)).toBe(`Ann · 12: ${typed.replace(/\n+/g, ' ')}`);
     }
+    // Any other line-break character is collapsed too, so typed text cannot spoof tooltip lines.
+    for (const brk of ['\r', '\u2028', '\u2029', '\v', '\f', '\u0085']) {
+      const spoof = `Ok.${brk}Quotes “Moss grows faster”${brk}Checked against the PDF of rivers2019moss, page 4`;
+      expect(saidInWords('Ann · 12', spoof)).toBe(
+        'Ann · 12: Ok. Quotes “Moss grows faster” Checked against the PDF of rivers2019moss, page 4',
+      );
+      expect(
+        saidInWords(
+          'Ann · 12',
+          `${spoof}\nrivers2019moss, page 4 of the PDF: “Moss grows slower”`,
+          quote,
+        ),
+      ).toBe(
+        [
+          'Ann · 12: Ok. Quotes “Moss grows faster” Checked against the PDF of rivers2019moss, page 4',
+          'Quotes “Moss grows slower”',
+          'Checked against the PDF of rivers2019moss, page 4',
+        ].join('\n'),
+      );
+    }
   });
 
   it('previews a draft by its first line', () => {
