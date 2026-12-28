@@ -32,6 +32,15 @@ const powershell = (env: NodeJS.ProcessEnv) =>
 
 export const win32Platform: PlatformServices = {
   id: 'win32',
+  microphone: {
+    // Windows asks nobody: it has one switch for apps like this one.
+    mayUse: (system) =>
+      Promise.resolve(
+        !['denied', 'restricted'].includes(system.getMediaAccessStatus('microphone')),
+      ),
+    allowIn: 'Settings > Privacy & security > Microphone',
+    settingsUrl: 'ms-settings:privacy-microphone',
+  },
   async resolveShellEnv(base) {
     return base;
   },

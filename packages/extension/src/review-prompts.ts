@@ -18,11 +18,24 @@ import {
   toPosix,
 } from '@palimtex/core';
 import type { BulkReviewConfirm } from './bulk-review.js';
+import { inApp } from './agent-launch.js';
 import { triggerOsDictation } from './dictation.js';
 import { asShown } from './shown.js';
 
-/** Start OS dictation for the focused comment box (Document View and PDF View). */
-export async function startDictation(): Promise<void> {
+/** Where in a paper somebody dictates: the desktop app knows its words, nearest first. */
+export interface DictatedAt {
+  /** The file's path on this computer. */
+  file: string;
+  /** In its text. */
+  offset?: number;
+}
+
+/**
+ * Dictate, pressed beside the box the cursor is in: the desktop app's own dictation where the
+ * person has chosen that (it answers whether it took it), else the system's.
+ */
+export async function startDictation(at?: DictatedAt): Promise<void> {
+  if (inApp() && (await askApp<boolean>('palimtex.app.dictate', at))) return;
   const res = await triggerOsDictation();
   if (res.ok || !res.hint) return;
   if (process.platform !== 'darwin') {
@@ -36,6 +49,15 @@ export async function startDictation(): Promise<void> {
         'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
       ),
     );
+  }
+}
+
+/** One of the desktop app's own commands; nothing where there is none, as in VS Code. */
+export async function askApp<T>(command: string, ...args: unknown[]): Promise<T | undefined> {
+  try {
+    return await vscode.commands.executeCommand<T>(command, ...args);
+  } catch {
+    return undefined;
   }
 }
 

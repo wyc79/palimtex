@@ -12,14 +12,18 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  net,
   safeStorage,
+  session,
   shell,
+  utilityProcess,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
 import { appDataFolder, currentPlatform, texMissing, withPathEntries } from '../platform/index.js';
 import { appContributions, type Contributions } from '../shared/contributions.js';
+import type { SpeechAsked, SpeechModelId } from '../shared/dictation.js';
 import {
   IpcChannels,
   type AppInfo,
@@ -33,6 +37,7 @@ import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
 import { createPaper, savedSetting } from './new-paper.js';
 import { OpenWith } from './open-with.js';
+import { mayUse } from './permissions.js';
 import {
   WebviewContentRegistry,
   handleSchemes,
@@ -41,8 +46,10 @@ import {
 } from './protocols.js';
 import { Quitting } from './quitting.js';
 import { SecretStore } from './secrets.js';
+import { Speech } from './speech.js';
+import { RecogniserProcess, type WorkerProcess } from '../speech/recogniser.js';
 import { pictureToShow, thumbnailSize, type Size } from './thumbnails.js';
-import { ProjectWindow } from './window.js';
+import { ProjectWindow, utilityTransport } from './window.js';
 
 const REPOSITORY_URL = 'https://github.com/wyc79/palimtex';
 /** Setting defaults that differ in the app: Send to Agent goes to its Agent tab (KF D60). */
@@ -68,6 +75,15 @@ const secrets = new SecretStore(
   },
   log,
 );
+const speech = new Speech({
+  userDataPath: app.getPath('userData'),
+  fetch: (url, init) => net.fetch(url, init),
+  recogniser: new RecogniserProcess(startSpeechProcess, log),
+  changed: (models) => {
+    for (const win of windows) win.tellSpeechModels(models);
+  },
+  log,
+});
 const contents = new WebviewContentRegistry();
 let store: AppStateStore;
 let openWith: OpenWith;
@@ -87,6 +103,53 @@ function log(line: string): void {
   } catch {
     // logging must never stop the app
   }
+}
+
+/**
+ * The process speech models run in. Its script and the package's native files are beside the
+ * packed app, not in it: the system loads them as they are.
+ */
+function startSpeechProcess(): WorkerProcess {
+  const script = path
+    .join(distDir, 'speech', 'worker.mjs')
+    .replace(/app\.asar(?=[\\/])/, 'app.asar.unpacked');
+  const child = utilityProcess.fork(script, [], {
+    serviceName: 'PalimTeX Speech',
+    stdio: 'pipe',
+  });
+  const gone = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  for (const output of [child.stdout, child.stderr])
+    output?.on('data', (chunk: Buffer) => log(`[speech] ${chunk.toString().trimEnd()}`));
+  return {
+    transport: utilityTransport(child),
+    onExit: (listener) => child.once('exit', listener),
+    kill: async () => {
+      if (child.pid === undefined) return;
+      child.kill();
+      await gone;
+    },
+  };
+}
+
+/** The microphone for the window's own page, and nothing that was not allowed before. */
+function setPermissions(): void {
+  const { defaultSession } = session;
+  defaultSession.setPermissionRequestHandler((_page, permission, answer, details) =>
+    answer(
+      mayUse(permission, {
+        url: details.requestingUrl,
+        isMainFrame: details.isMainFrame,
+        media: 'mediaTypes' in details ? details.mediaTypes : undefined,
+      }),
+    ),
+  );
+  defaultSession.setPermissionCheckHandler((_page, permission, origin, details) =>
+    mayUse(permission, {
+      url: details.requestingUrl ?? `${origin}/`,
+      isMainFrame: details.isMainFrame,
+      media: details.mediaType && [details.mediaType],
+    }),
+  );
 }
 
 function readExtensionContributions(): Contributions | undefined {
@@ -144,6 +207,7 @@ function openWindow(folder: string | undefined, newPaper = false): ProjectWindow
         ? path.join(process.resourcesPath, 'cli', 'palimtex.mjs')
         : path.join(distDir, 'cli', 'palimtex.mjs'),
       secrets,
+      speech,
       bounds: store.bounds,
       onBoundsChanged: (bounds) => store.setBounds(bounds),
       onCloseAnswer: (answer) => quitting.answered(win, answer),
@@ -409,6 +473,10 @@ function registerIpc(): void {
     const win = sender(event);
     if (win) quitting.notSaved(win);
   });
+  ipcMain.handle(IpcChannels.speechPrepare, (_event, id: SpeechModelId) => speech.prepare(id));
+  ipcMain.handle(IpcChannels.speechWrite, (_event, sound: Float32Array, asked: SpeechAsked) =>
+    speech.write(sound, asked),
+  );
   ipcMain.handle(IpcChannels.messageBox, async (event, p: MessageBoxParams) => {
     const win = sender(event);
     const options = {
@@ -490,6 +558,7 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
     });
     contributions = readExtensionContributions();
+    setPermissions();
     registerIpc();
     rebuildMenu();
     const fromArgv = foldersFromArgv(process.argv, process.cwd());

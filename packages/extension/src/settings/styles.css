@@ -261,6 +261,46 @@ button:disabled {
   border-radius: 4px;
 }
 
+h2 .ptx-badge {
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-size: 12px;
+  font-weight: 500;
+  vertical-align: middle;
+}
+
+.ptx-speech-model {
+  margin: 12px 0;
+}
+
+.ptx-speech-model .ptx-toggle,
+#ptx-dictation .ptx-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ptx-speech-model .ptx-hint,
+.ptx-speech-model .ptx-row,
+.ptx-speech-model .ptx-error {
+  margin-left: 28px;
+}
+
+#ptx-dictation code {
+  overflow-wrap: anywhere;
+}
+
+#ptx-own-words {
+  display: block;
+  width: min(360px, 100%);
+  margin-top: 4px;
+  font: inherit;
+  color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, transparent);
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.5));
+  border-radius: 2px;
+  padding: 3px 6px;
+}
+
 .ptx-row.ptx-color {
   gap: 8px;
   margin: 4px 0;

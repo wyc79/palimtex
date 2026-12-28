@@ -14,8 +14,24 @@ import { win32Platform } from './win32.js';
 
 export type RunningCommand = ChildProcessByStdio<null, Readable, Readable>;
 
+/** The system's word on the microphone (Electron's `systemPreferences`). */
+export interface MicrophoneQuestion {
+  getMediaAccessStatus(what: 'microphone'): string;
+  /** Asks the person, once; later it answers what they said. */
+  askForMediaAccess(what: 'microphone'): Promise<boolean>;
+}
+
 export interface PlatformServices {
   readonly id: NodeJS.Platform;
+  readonly microphone: {
+    /** Whether the app may use it; the first time, the system may ask the person. */
+    mayUse(system: MicrophoneQuestion): Promise<boolean>;
+    /** Where the person allows it, in words, and the page of the system's settings if it has one. */
+    readonly allowIn: string;
+    readonly settingsUrl?: string;
+  };
+  /** An English word list the system comes with, one word a line. */
+  readonly wordList?: string;
   /**
    * The environment a terminal would have. Apps opened from the Finder or Dock get a minimal
    * PATH on macOS, so `latexmk`, `git` and the agent command would not be found otherwise.

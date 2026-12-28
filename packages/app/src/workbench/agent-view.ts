@@ -18,6 +18,8 @@ import type {
   AgentWaiting,
 } from '../shared/agent.js';
 import { listed, messageLine, NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
+import { putSaid, sayAloud, showOnButton } from '../shared/dictation-box.js';
+import { DICTATE_TITLES } from '../shared/dictation.js';
 import { PageFind } from '../shared/find-in-page.js';
 import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
@@ -42,6 +44,7 @@ import { MemoryPage } from './agent-memory.js';
 import { passageBlock, passageQuestions } from './agent-passage.js';
 import { SessionsPage } from './agent-sessions.js';
 import { SkillsPage } from './agent-skills.js';
+import type { DictationBox } from './dictation.js';
 import { h, icon } from './dom.js';
 import { count } from './labels.js';
 import { withShownNames } from '@palimtex/core/browser';
@@ -67,6 +70,8 @@ export interface AgentViewDeps {
   /** What the person has in front of them. */
   shown(): AgentShown | undefined;
   showTerminal(): void;
+  /** Dictate was pressed beside the message box, which is spoken into. */
+  dictate(): void;
   /** Open Settings at its Agent section. */
   openSettings(): void;
   /** Working or not, or something to look at. */
@@ -109,6 +114,7 @@ export class AgentView implements SidePage {
   private readonly allowed: HTMLButtonElement;
   private readonly stop: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
+  private readonly dictate: HTMLButtonElement;
   /** The words the next message asks about, in the message box. */
   private passage: AgentPassage | undefined;
   private readonly attached = h('div', { class: 'agent-attached hidden' });
@@ -163,6 +169,20 @@ export class AgentView implements SidePage {
       'Stop',
     );
     this.send = h('button', { class: 'button primary small', type: 'submit' }, 'Send');
+    this.dictate = h(
+      'button',
+      {
+        class: 'button quiet small agent-dictate',
+        type: 'button',
+        title: 'Say what you would write here',
+        dataset: { action: 'dictate' },
+        onclick: () => {
+          this.input.focus();
+          deps.dictate();
+        },
+      },
+      'Dictate',
+    );
     this.composer = h(
       'form',
       {
@@ -180,6 +200,7 @@ export class AgentView implements SidePage {
         { class: 'agent-composer-row' },
         this.models,
         this.pictures.tray.button,
+        this.dictate,
         h('span', { class: 'agent-head-space' }),
         this.stop,
         this.send,
@@ -257,6 +278,19 @@ export class AgentView implements SidePage {
   focus(): void {
     if (this.page === 'chat' && !this.composer.classList.contains('hidden')) this.input.focus();
   }
+
+  /** The message box as one speaks into it. */
+  readonly box: DictationBox = {
+    isInSight: () => this.input.getClientRects().length > 0,
+    show: (shown) => {
+      showOnButton(this.dictate, shown);
+      sayAloud(document, shown === 'off' ? '' : DICTATE_TITLES[shown]);
+    },
+    put: (said, heard) => {
+      this.box.show('off');
+      return Promise.resolve(putSaid(this.input, said, heard));
+    },
+  };
 
   /** ⌘F: the conversation, or the page shown in its place. */
   find(): ToFind {

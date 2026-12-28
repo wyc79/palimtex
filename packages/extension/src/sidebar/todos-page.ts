@@ -5,6 +5,7 @@
 
 import type { CommentPicture } from '@palimtex/core';
 import { type PictureDesk, PictureTray } from '@palimtex/webview-doc';
+import { dictateButton } from './dictate-button.js';
 
 export const NO_TODOS =
   'To-dos are what you still have to do for this paper, such as a number to check or a figure to redraw. Type one above, or select words in the paper, right-click them and choose Add To-do.';
@@ -15,10 +16,14 @@ export interface TodoField {
   answered(added: boolean): void;
 }
 
-/** `add` is given what was typed and the pictures added, once until it is `answered`. */
+/**
+ * `add` is given what was typed and the pictures added, once until it is `answered`; `dictate`
+ * starts dictation into the field.
+ */
 export function createTodoField(
   desk: PictureDesk,
   add: (body: string, pictures: readonly CommentPicture[], button: HTMLButtonElement) => void,
+  dictate: () => void,
 ): TodoField {
   const element = document.createElement('div');
   element.className = 'ptx-todo-new';
@@ -66,7 +71,7 @@ export function createTodoField(
     submit();
   });
   button.addEventListener('click', submit);
-  line.append(input, button, tray.button);
+  line.append(input, button, tray.button, dictateButton(input, dictate));
   element.append(line, tray.element);
   return {
     element,

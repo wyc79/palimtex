@@ -186,6 +186,13 @@ window.clickAt = async (x, y) => {
   for (const type of ['mousePressed', 'mouseReleased'])
     await devtools('Input.dispatchMouseEvent', { ...at, type });
 };
+/** Press the mouse, let something happen while it is held, and let go: no hand is quicker. */
+window.holdAt = async (x, y, meanwhile) => {
+  const at = { x, y, button: 'left', clickCount: 1 };
+  await devtools('Input.dispatchMouseEvent', { ...at, type: 'mousePressed' });
+  await meanwhile();
+  await devtools('Input.dispatchMouseEvent', { ...at, type: 'mouseReleased' });
+};
 /** Press at one place, move to another and let go there. */
 window.dragOver = async (x1, y1, x2, y2) => {
   const move = (type, x, y) =>

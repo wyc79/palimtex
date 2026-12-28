@@ -2,6 +2,7 @@
  * Build the desktop app into packages/app/dist:
  *   main.cjs, preload.cjs, host.cjs   the main process, the page's preload, the extension host
  *   agent/                            the built-in agent's engine (Pi), loaded when first used
+ *   speech/                           the process speech models run in, loaded when somebody dictates
  *   workbench/                        the window's page (index.html, workbench.js, CSS)
  *   webview/                          what every webview page gets first (bootstrap.js, theme.css)
  * The extension itself is not rebuilt here: the app loads packages/extension/dist as built by
@@ -17,6 +18,7 @@ import * as esbuild from 'esbuild';
 import { agentBundle } from './agent-bundle.mjs';
 import { cliBundle, copyPdfjs } from './cli-bundle.mjs';
 import { fixPtyHelper } from './fix-pty-helper.mjs';
+import { speechBundle } from './speech-bundle.mjs';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const SRC = path.join(APP_DIR, 'src');
@@ -78,8 +80,15 @@ const builds = [
     entryPoints: [path.join(SRC, 'workbench', 'main.ts')],
     outfile: path.join(DIST, 'workbench', 'workbench.js'),
   },
+  {
+    // Runs in the browser's sound thread, which takes a file of its own.
+    ...browser,
+    entryPoints: [path.join(SRC, 'workbench', 'microphone-worklet.ts')],
+    outfile: path.join(DIST, 'workbench', 'microphone-worklet.js'),
+  },
   // The palimtex CLI, for the built-in agent and for agents in the app's terminals (the packaged
   // app puts it on their PATH and runs it with its own Node).
+  speechBundle(path.join(DIST, 'speech')),
   cliBundle(path.join(DIST, 'cli')),
   agentBundle(path.join(DIST, 'agent')),
   {

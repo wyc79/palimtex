@@ -25,8 +25,10 @@ export function editStep(press: KeyPress, platform: NodeJS.Platform): EditStep |
 
 const NOT_TYPED_IN = /^(button|checkbox|color|file|image|radio|range|reset|submit)$/;
 
+export type TextBox = HTMLInputElement | HTMLTextAreaElement;
+
 /** A box one types in (the terminal's hidden one is not: what is typed there is its shell's). */
-function textBox(target: EventTarget | null): HTMLInputElement | HTMLTextAreaElement | undefined {
+export function textBox(target: EventTarget | null): TextBox | undefined {
   const element = target as HTMLInputElement | null;
   const typedIn =
     element?.tagName === 'TEXTAREA' ||
@@ -35,7 +37,7 @@ function textBox(target: EventTarget | null): HTMLInputElement | HTMLTextAreaEle
 }
 
 /** One change of this box. The browser keeps one history for all boxes of a page. */
-function stepIn(box: HTMLInputElement | HTMLTextAreaElement, step: EditStep): void {
+function stepIn(box: TextBox, step: EditStep): void {
   const page = box.ownerDocument;
   let another = false;
   const watch = (event: Event) => {

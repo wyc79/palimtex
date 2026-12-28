@@ -90,6 +90,13 @@ const ui = vi.hoisted(() => ({
         tex?: { name: string; url: string };
         sideTabs?: Array<{ id: string; label: string; on: boolean; always?: true }>;
         saving?: { on: boolean; minutes: number };
+        /** Its own dictation: what the section shows, what was asked of it, who hears of changes. */
+        dictation?: {
+          shows: Record<string, unknown>;
+          asked: unknown[][];
+          tell?: () => void;
+          closed?: true;
+        };
         /** Looks for references' PDFs, or takes an answer about one. */
         references?: (what: Record<string, unknown>) => unknown;
       }
@@ -339,6 +346,16 @@ vi.mock('vscode', () => {
             return undefined;
           }
           if (command === 'palimtex.app.saving') return ui.app.saving;
+          const { dictation } = ui.app;
+          if (dictation && /[dD]ictation$|speech/.test(command)) {
+            if (command === 'palimtex.app.dictation') return dictation.shows;
+            if (command === 'palimtex.app.watchDictation') {
+              dictation.tell = args[0] as () => void;
+              return { dispose: () => (dictation.closed = true) };
+            }
+            dictation.asked.push([command.slice('palimtex.app.'.length), ...args]);
+            return undefined;
+          }
           if (command === 'palimtex.app.setSaving') {
             ui.app.saving = args[0] as { on: boolean; minutes: number };
             return undefined;
@@ -1407,6 +1424,63 @@ describe('KF-D129 tidying does not say where the files went (its page, and Setti
     openTidiedPage(dir, extensionUri);
     expect(ui.panels).toHaveLength(pages);
     expect(ui.infos[0]).toMatch(/^PalimTeX: nothing says what tidying /);
+  });
+});
+
+describe('the Dictation section: the desktop app’s own dictation (0.2, experimental)', () => {
+  it('shows what the app says, passes on what is asked and follows a download by itself', async () => {
+    const shows = { use: 'system', models: [{ id: 'small', state: 'none' }] };
+    const dictation: NonNullable<NonNullable<typeof ui.app>['dictation']> = { shows, asked: [] };
+    ui.app = { dictation };
+    const { state, send, panel } = await open(project());
+    await vi.waitFor(() => expect(state().dictation).toMatchObject(shows));
+    expect(state().dictation!.showLabel).toMatch(/^Show in /);
+    await send({ type: 'settings.dictation', change: { use: 'own' } });
+    await send({ type: 'settings.speechModel', do: 'download', id: 'small' });
+    await send({ type: 'settings.speechFolder' });
+    expect(dictation.asked).toEqual([
+      ['setDictation', { use: 'own' }],
+      ['speechModel', 'download', 'small'],
+      ['speechFolder'],
+    ]);
+    // It is the app that keeps it, not a setting of the extension's.
+    expect(ui.updates).toEqual([]);
+
+    dictation.shows = { ...shows, models: [{ id: 'small', state: 'downloading' }] };
+    dictation.tell!();
+    await vi.waitFor(() =>
+      expect(panel.posted.at(-1)).toMatchObject({
+        type: 'settings.dictation',
+        dictation: { models: [{ state: 'downloading' }] },
+      }),
+    );
+    panel.close();
+    expect(dictation.closed).toBe(true);
+  });
+
+  it('leaves the page standing when nothing but dictation changed: a press there would be lost', async () => {
+    ui.app = { dictation: { shows: { models: [] }, asked: [] }, saving: { on: true, minutes: 1 } };
+    const { state, panel } = await open(project());
+    await vi.waitFor(() => expect(state().dictation && state().saving).toBeDefined());
+    const drawn = () => panel.posted.filter(({ type }) => type === 'settings.state').length;
+    const changed = async (setting: string) => {
+      const affectsConfiguration = (section: string) => `${setting}.`.startsWith(`${section}.`);
+      for (const tell of ui.configChanged) tell({ affectsConfiguration });
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+    const before = drawn();
+    await changed('palimtex.app.dictation');
+    expect(drawn()).toBe(before);
+    ui.app.saving = { on: true, minutes: 9 };
+    await changed('palimtex.app.saving');
+    await vi.waitFor(() => expect(state().saving).toEqual({ on: true, minutes: 9 }));
+    expect(drawn()).toBeGreaterThan(before);
+  });
+
+  it('is not in VS Code', async () => {
+    const { state, send } = await open(project());
+    await send({ type: 'settings.ready' });
+    expect(state().dictation).toBeUndefined();
   });
 });
 

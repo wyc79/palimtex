@@ -87,6 +87,7 @@ describe('a passage in the message box', () => {
       paperTitle: () => 'Kettles',
       shown: () => ({ file: 'main.tex', view: 'PDF' }),
       showTerminal: nothing,
+      dictate: () => undefined,
       openSettings: nothing,
       changed: nothing,
       error: (message) => expect.unreachable(message),

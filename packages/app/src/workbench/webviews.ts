@@ -13,8 +13,10 @@ import {
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { webviewIndexUrl, webviewOrigin } from '../shared/webview-urls.js';
+import type { DictationAnswer, DictationRequest } from '../webview/dictation-in-view.js';
 import type { FindRequest } from '../webview/find-in-view.js';
 import { native } from './bridge.js';
+import type { DictationBox } from './dictation.js';
 import { h } from './dom.js';
 import type { FindTarget } from './find.js';
 
@@ -51,7 +53,18 @@ export interface WebviewEvents {
 interface FromFrame {
   __palimtexWebview: true;
   id: string;
-  type: 'post' | 'state' | 'loaded' | 'keydown' | 'contextmenu' | 'focus' | 'found' | 'chosen';
+  type:
+    | 'post'
+    | 'state'
+    | 'loaded'
+    | 'keydown'
+    | 'contextmenu'
+    | 'focus'
+    | 'found'
+    | 'chosen'
+    | DictationAnswer['type'];
+  /** Of `dictationPlaced` (../webview/dictation-in-view.ts). */
+  placed?: boolean;
   /** Of `found` and `chosen` (../webview/find-in-view.ts). */
   count?: number;
   at?: number;
@@ -71,6 +84,8 @@ interface FromFrame {
   shiftKey?: boolean;
 }
 
+const PLACED_WITHIN_MS = 2000;
+
 export class WebviewFrames {
   private readonly frames = new Map<string, WebviewFrame>();
   private readonly resizes = new ResizeObserver(() => this.scheduleLayout());
@@ -78,6 +93,9 @@ export class WebviewFrames {
   /** The frame ⌘F looks through, and who hears what it finds. */
   private finding:
     { id: string; tell: (found: Found) => void; chosen?: (words: string) => void } | undefined;
+  /** The frame spoken into, and who hears what its page says. */
+  private dictating:
+    { id: string; stop: () => void; placed?: (placed: boolean) => void } | undefined;
   host: RpcEndpoint | undefined;
 
   constructor(
@@ -237,10 +255,42 @@ export class WebviewFrames {
     };
   }
 
+  /** The box the person is in, in one frame: its page shows that it listens and types. */
+  dictateIn(id: string, stop: () => void): DictationBox {
+    const mine: NonNullable<typeof this.dictating> = { id, stop };
+    this.dictating = mine;
+    const ask = (request: Omit<DictationRequest, 'type'>) =>
+      this.frames
+        .get(id)
+        ?.iframe.contentWindow?.postMessage(
+          { __palimtex: true, type: 'dictation', ...request },
+          webviewOrigin(id),
+        );
+    return {
+      isInSight: () => this.frames.get(id)?.visible === true,
+      show: (shown) => ask({ shown }),
+      put: (said, heard) =>
+        new Promise((resolve) => {
+          if (!this.frames.has(id)) {
+            resolve(false);
+            return;
+          }
+          mine.placed = resolve;
+          // A page loaded again meanwhile never answers.
+          setTimeout(() => resolve(false), PLACED_WITHIN_MS);
+          ask({ shown: 'off', said, heard });
+        }),
+    };
+  }
+
   dispose(id: string): void {
     const frame = this.frames.get(id);
     if (!frame) return;
     this.frames.delete(id);
+    if (this.dictating?.id === id) {
+      this.dictating.stop();
+      this.dictating.placed?.(false);
+    }
     if (frame.placeholder) this.resizes.unobserve(frame.placeholder);
     frame.element.remove();
     void native.releaseWebview(id);
@@ -296,6 +346,12 @@ export class WebviewFrames {
         break;
       case 'chosen':
         if (this.finding?.id === frame.id) this.finding.chosen?.(data.words ?? '');
+        break;
+      case 'dictationStop':
+        if (this.dictating?.id === frame.id) this.dictating.stop();
+        break;
+      case 'dictationPlaced':
+        if (this.dictating?.id === frame.id) this.dictating.placed?.(data.placed ?? false);
         break;
     }
   }

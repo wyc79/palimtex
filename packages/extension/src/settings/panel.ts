@@ -65,6 +65,7 @@ import {
   rootsFromChoices,
 } from '../root-documents.js';
 import { agentDecisions, whyNotRead } from './agent-decisions.js';
+import { DictationSection, isDictationMessage } from './dictation.js';
 import { palimtexOutputChannel } from '../render-progress.js';
 import { asShown } from '../shown.js';
 import { timeHandler, timeStep } from '../slow-steps.js';
@@ -387,6 +388,10 @@ export function openSettingsPanel(
   const references = new ReferencesSection(projectRoot, () => {
     if (!closed) void send({ type: 'settings.references', references: references.state() });
   });
+  const dictation = new DictationSection(() => {
+    const now = dictation.state();
+    if (!closed && now) void send({ type: 'settings.dictation', dictation: now });
+  });
   /** Asked for before the page had anything to show. */
   let goTo = section;
   goTos.set(projectRoot, (to) => void send({ type: 'settings.goTo', section: to }));
@@ -407,7 +412,10 @@ export function openSettingsPanel(
     recount = asked;
   };
 
-  const show = async (): Promise<void> => {
+  /** The page as it was last shown, but for the Dictation section, which is told apart. */
+  let page = '';
+  /** `ifNew`: the page is drawn anew only when something else than dictation is different. */
+  const show = async (ifNew = false): Promise<void> => {
     if (closed) return;
     let state: SettingsState;
     try {
@@ -429,19 +437,22 @@ export function openSettingsPanel(
       counting?.abort();
       counts = { counting: true };
     }
-    await send({
-      type: 'settings.state',
-      state: {
-        ...state,
-        archive: { ...archive, ...counts },
-        ...(tex ? { tex } : {}),
-        ...(sideTabs ? { sideTabs } : {}),
-        ...(saving ? { saving } : {}),
-        references: references.state(),
-        ...(error ? { error } : {}),
-        ...(notice ? { notice } : {}),
-      },
-    });
+    const now: SettingsState = {
+      ...state,
+      archive: { ...archive, ...counts },
+      ...(tex ? { tex } : {}),
+      ...(sideTabs ? { sideTabs } : {}),
+      ...(saving ? { saving } : {}),
+      references: references.state(),
+      ...(error ? { error } : {}),
+      ...(notice ? { notice } : {}),
+    };
+    const before = page;
+    page = JSON.stringify(now);
+    if (!ifNew || page !== before) {
+      const said = dictation.state();
+      await send({ type: 'settings.state', state: said ? { ...now, dictation: said } : now });
+    }
     await countIfDue();
   };
 
@@ -735,6 +746,7 @@ export function openSettingsPanel(
 
   panel.webview.onDidReceiveMessage(async (msg: SettingsWebviewToHostMessage) => {
     if (isReferenceMessage(msg)) return references.handle(msg);
+    if (isDictationMessage(msg)) return dictation.handle(msg);
     // What an earlier action said goes with the next one.
     const said = error !== undefined || notice !== undefined;
     error = undefined;
@@ -767,7 +779,7 @@ export function openSettingsPanel(
     if (saving) await show();
   };
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration('palimtex')) void show();
+    if (event.affectsConfiguration('palimtex')) void show(true);
     // Also changed by a right click on the tabs.
     if (event.affectsConfiguration(SIDE_TABS_SETTING)) void showSideTabs();
     if (event.affectsConfiguration(SAVING_SETTING)) void showSaving();
@@ -786,6 +798,7 @@ export function openSettingsPanel(
   });
   void showSideTabs();
   void showSaving();
+  void dictation.start().then(() => dictation.state() && show());
   void texMissingInApp().then((missing) => {
     tex = missing;
     if (missing) void show();
@@ -793,6 +806,7 @@ export function openSettingsPanel(
   panel.onDidDispose(() => {
     closed = true;
     references.close();
+    dictation.close();
     counting?.abort();
     openPanels.delete(projectRoot);
     goTos.delete(projectRoot);

@@ -1,6 +1,7 @@
 import type { CommentPicture } from '@palimtex/core';
 import { plural } from '@palimtex/core/browser';
 import type { PictureTray } from '@palimtex/webview-doc';
+import { dictateButton } from './dictate-button.js';
 import { formatWords } from './format-card.js';
 import type {
   SendDestination,
@@ -157,6 +158,8 @@ export interface SendPanelHandlers {
   cancel(): void;
   /** What shows and takes the note's pictures in its box, known by `key`. */
   tray(box: HTMLElement, key: string): PictureTray;
+  /** Dictate the note, where the page offers it. */
+  dictate?(): void;
   /** Send is waiting for the host. */
   waiting: boolean;
 }
@@ -347,7 +350,12 @@ export function renderSendPanel(
   const cancel = document.createElement('button');
   cancel.textContent = 'Cancel';
   cancel.addEventListener('click', () => handlers.cancel());
-  actions.append(send, cancel, tray.button);
+  actions.append(
+    send,
+    cancel,
+    tray.button,
+    ...(handlers.dictate ? [dictateButton(note, handlers.dictate)] : []),
+  );
   box.appendChild(actions);
   return box;
 }
