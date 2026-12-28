@@ -1,32 +1,106 @@
 /** Document View in Editing without a browser (KF D137). */
+import type { Slice } from 'prosemirror-model';
 import {
   AllSelection,
   type Command,
   EditorState,
   NodeSelection,
+  type Plugin,
   TextSelection,
+  type Transaction,
 } from 'prosemirror-state';
+import type { EditorView } from 'prosemirror-view';
 import {
   type ProjectionResult,
+  createNativeEditingPlugins,
   projectLatexToDoc,
   safeBackspace,
   safeDelete,
   safeEnterCommand,
+  toggleBoldCommand,
+  toggleItalicCommand,
+  toggleUnderlineCommand,
 } from '@palimtex/webview-doc';
 import { createCaptionPlugin, editAfterCard, roomForWord } from '../../src/editing.js';
 import { drawnAnew, formatsAfter, selectionAfter, textOfPage } from '../../src/redrawn.js';
+
+export interface PageOptions {
+  nativePlugins?: boolean;
+  extraPlugins?: () => Plugin[];
+}
+
+export function applyWordBackspace(state: EditorState, dispatch: (tr: Transaction) => void): void {
+  const { $from, from, empty } = state.selection;
+  if (!empty || $from.parentOffset === 0 || !$from.nodeBefore?.isText) {
+    if (!safeBackspace(state, dispatch) && empty && $from.parentOffset > 0)
+      dispatch(state.tr.delete(from - 1, from));
+    return;
+  }
+  const before = $from.nodeBefore.text ?? '';
+  const match = /\S+\s*$/.exec(before) ?? /\s+$/.exec(before);
+  const len = match ? match[0].length : before.length;
+  dispatch(state.tr.delete(from - len, from));
+}
+
+export function applyLineBackspace(state: EditorState, dispatch: (tr: Transaction) => void): void {
+  const { $from, from, empty } = state.selection;
+  if (!empty || $from.parentOffset === 0) {
+    safeBackspace(state, dispatch);
+    return;
+  }
+  dispatch(state.tr.delete($from.start(), from));
+}
+
+export function dispatchTypedKey(
+  getState: () => EditorState,
+  dispatch: (tr: Transaction) => void,
+  key: string,
+  fallback: () => void,
+): void {
+  const view = {
+    get state() {
+      return getState();
+    },
+    dispatch,
+    someProp(name: string, fn: (prop: (...args: unknown[]) => unknown) => unknown) {
+      for (const plugin of getState().plugins) {
+        const prop = (plugin.props as Record<string, unknown>)[name];
+        if (typeof prop === 'function') {
+          const res = fn((...args: unknown[]) =>
+            (prop as (...a: unknown[]) => unknown).apply(plugin, args),
+          );
+          if (res) return res;
+        }
+      }
+      return undefined;
+    },
+    composing: false,
+  } as unknown as EditorView;
+  const state = getState();
+  const { from, to } = state.selection;
+  const taken = state.plugins.some((plugin) =>
+    plugin.props.handleTextInput?.call(plugin, view, from, to, key, () => getState().tr),
+  );
+  if (!taken) fallback();
+}
 
 /** Document View in Editing without a browser: keys, and the text drawn anew when it comes back. */
 export class Page {
   proj: ProjectionResult;
   state: EditorState;
+  private readonly opts: PageOptions;
 
-  constructor(source: string) {
+  constructor(source: string, opts: PageOptions = {}) {
+    this.opts = opts;
     this.proj = projectLatexToDoc(source);
     this.state = this.newState();
   }
   private newState(): EditorState {
-    return EditorState.create({ doc: this.proj.doc, plugins: [createCaptionPlugin()] });
+    const base = this.opts.nativePlugins
+      ? createNativeEditingPlugins({ getMode: () => 'editing' })
+      : [createCaptionPlugin()];
+    const extra = this.opts.extraPlugins ? this.opts.extraPlugins() : [];
+    return EditorState.create({ doc: this.proj.doc, plugins: [...extra, ...base] });
   }
   get text(): string {
     return textOfPage(this.proj, this.state.doc);
@@ -71,6 +145,41 @@ export class Page {
   type(words: string): this {
     const typed = ({ tr }: EditorState) => tr.insertText(words);
     this.state = this.state.apply(editAfterCard(this.state, typed) ?? typed(this.state));
+    return this;
+  }
+  /** Type one key or string through active plugins (`handleTextInput` / inputRules / command menu). */
+  typeKeys(words: string): this {
+    for (const ch of words) {
+      dispatchTypedKey(
+        () => this.state,
+        (tr) => (this.state = this.state.apply(tr)),
+        ch,
+        () => this.type(ch),
+      );
+    }
+    return this;
+  }
+  bold(): this {
+    return this.run(toggleBoldCommand);
+  }
+  italic(): this {
+    return this.run(toggleItalicCommand);
+  }
+  underline(): this {
+    return this.run(toggleUnderlineCommand);
+  }
+  wordBackspace(): this {
+    applyWordBackspace(this.state, (tr) => (this.state = this.state.apply(tr)));
+    return this;
+  }
+  lineBackspace(): this {
+    applyLineBackspace(this.state, (tr) => (this.state = this.state.apply(tr)));
+    return this;
+  }
+  pasteSlice(slice: Slice): this {
+    const paste = ({ tr }: EditorState) =>
+      tr.replaceSelection(slice).setMeta('paste', true).setMeta('uiEvent', 'paste');
+    this.state = this.state.apply(editAfterCard(this.state, paste) ?? paste(this.state));
     return this;
   }
   /** A word from an input method: the browser writes it where there is room for it. */
