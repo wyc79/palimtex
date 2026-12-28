@@ -79,6 +79,7 @@ import {
   type PicturePlace,
   PictureTray,
   WebviewPictureDesk,
+  pastedFiles,
   showPictureLarge,
 } from './pictures.js';
 import {
@@ -3825,7 +3826,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
       void handleImageFile(file);
     }
   });
+  editorHost.addEventListener(
+    'paste',
+    (e: ClipboardEvent) => {
+      if (!docBoxShown()) return;
+      const files = e.clipboardData ? pastedFiles(e.clipboardData) : [];
+      const file = files.find((f) => f.type.startsWith('image/'));
+      if (file) {
+        e.preventDefault();
+        e.stopPropagation();
+        popPictures.give([file]);
+      }
+    },
+    true,
+  );
   editorHost.addEventListener('paste', (e: ClipboardEvent) => {
+    if (docBoxShown()) return;
     const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
     if (file) {
       e.preventDefault();

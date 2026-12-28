@@ -384,6 +384,31 @@
         },
       );
 
+      scenario(
+        'KF-D191 (Pictures v28): pasted into the editor while the comment box is open it goes to the box, not the paper',
+        async () => {
+          await select('Error rates');
+          clearPosted();
+          check(
+            await pasteInto(editor, [pictureFile('pasted.png')], 'pasted.png'),
+            'the paste was left to the page',
+          );
+          check(posted('figure.dropImage').length === 0, 'it became a figure of the paper');
+          check(picturesIn(popover).join() === 'pasted.png', picturesIn(popover).join());
+          check(editor.textContent.includes('Error rates'), 'the selected words were replaced');
+          await discard();
+          // With no box open it becomes a figure, as ever.
+          check(!boxShown(), 'the box is still open');
+          clearPosted();
+          check(
+            await pasteInto(editor, [pictureFile('fig-pasted.png')]),
+            'the paste was not taken as a figure',
+          );
+          const [figure] = posted('figure.dropImage');
+          check(figure?.fileName === 'fig-pasted.png', JSON.stringify(figure));
+        },
+      );
+
       await finish();
     </script>
   </body>
