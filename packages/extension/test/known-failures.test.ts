@@ -7167,4 +7167,67 @@ describe('KF-D186 words that only look like a checked quote, on the cards and ma
     await shownAgain(sidebar);
     await vi.waitFor(() => expect(looks).toHaveLength(2));
   });
+
+  it('v21: concurrent quote checks share one ReferencesSection per paper and stop on dispose', async () => {
+    const { dir } = await moss();
+    vscodeState.settings['agentLaunch'] = 'app';
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let totalCalls = 0;
+    let releaseFirst: (() => void) | undefined;
+    vscodeState.extensions.set('palimtex.app', {
+      isActive: true,
+      activations: 0,
+      commands: {
+        'palimtex.app.references': async () => {
+          totalCalls += 1;
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          try {
+            if (totalCalls === 1) {
+              await new Promise<void>((resolve) => {
+                releaseFirst = resolve;
+              });
+            }
+            return { references: [], finished: totalCalls >= 5 };
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      },
+    });
+    const sidebar = openSidebar(dir, HUMAN);
+    const waitSnapshot = async (after: number) =>
+      vi.waitFor(() =>
+        expect(
+          sidebar.posted.filter(({ type }) => type === 'sidebar.snapshot').length,
+        ).toBeGreaterThan(after),
+      );
+    const snapCount = () => sidebar.posted.filter(({ type }) => type === 'sidebar.snapshot').length;
+
+    try {
+      createComment(dir, AGENT, { body: LINE, anchor: { relPath: FINDINGS, from: 0, to: 9 } });
+      const firstCount = snapCount();
+      sidebar.provider.refresh(dir);
+      await waitSnapshot(firstCount);
+      await vi.waitFor(() => expect(totalCalls).toBe(1));
+
+      // A second comment arrives while the first references call is still running: coalesced, not concurrent.
+      createComment(dir, AGENT, { body: LINE, anchor: { relPath: FINDINGS, from: 0, to: 9 } });
+      const secondCount = snapCount();
+      sidebar.provider.refresh(dir);
+      await waitSnapshot(secondCount);
+      await settle(20);
+      expect(maxConcurrent).toBe(1);
+      expect(totalCalls).toBe(1);
+
+      // Disposing the sidebar closes its ReferencesSection so an unfinished loop stops cleanly.
+      sidebar.provider.dispose();
+      releaseFirst?.();
+      await settle(30);
+      expect(totalCalls).toBe(1);
+    } finally {
+      releaseFirst?.();
+    }
+  });
 });
