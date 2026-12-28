@@ -32,6 +32,7 @@
     <script type="module" src="webview-doc.js"></script>
     <script type="module">
       import {
+        applySync,
         caretIn,
         deliver,
         editor,
@@ -42,6 +43,7 @@
         settleHost,
         snapshot,
         suggestedByAgent,
+        takeSyncs,
         text as PAPER,
         type,
         visible,
@@ -168,6 +170,121 @@
           const mine = 'me: > \\$5 and';
           isStored('d144-v30.tex', ['agent: pots>pans', mine], 'left');
           check(formulas() === 2, `then ${formulas()} formulas on the page`);
+        },
+      );
+
+      scenario(
+        'KF-D187 original: words typed within the last second are kept at each change, and restored and stored on reopen',
+        async () => {
+          await loadDoc('d187-original.tex', PAPER);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' quickly');
+          check(takeSyncs().length === 0, 'within coalescing window, no sync sent yet');
+          const kept = posted('held.changed')
+            .at(-1)
+            ?.held?.find((one) => one.relPath === 'd187-original.tex');
+          check(
+            kept?.edits?.some((e) => e.replacement.includes('quickly')),
+            `held.changed missing typed words: ${visible(posted('held.changed').at(-1))}`,
+          );
+          check(
+            window.__vscodeState?.heldTexts?.some(
+              (one) =>
+                one.relPath === 'd187-original.tex' &&
+                one.edits.some((e) => e.replacement.includes('quickly')),
+            ),
+            'view state missing heldTexts',
+          );
+          deliver({
+            type: 'drafts.load',
+            drafts: [],
+            held: [{ ...kept, relPath: 'd187-reopened.tex' }],
+          });
+          await loadDoc('d187-reopened.tex', PAPER);
+          isShown([`${FIRST} quickly`, SECOND], 'reopened');
+          await settleHost();
+          isStored('d187-reopened.tex', ['me: > quickly'], 'auto-synced on reopen');
+          check(
+            posted('held.changed')
+              .at(-1)
+              .held.every((one) => one.relPath !== 'd187-reopened.tex'),
+            'heldTexts cleared after sync',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D187 v1: closing while suggest.sync is in flight and succeeded on the host does not duplicate, and keeps extra typing',
+        async () => {
+          await loadDoc('d187-inflight.tex', PAPER);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' swiftly');
+          let sync;
+          for (let i = 0; i < 20 && !sync; i++) {
+            await wait(100);
+            sync = takeSyncs()[0];
+          }
+          check(Boolean(sync), 'suggest.sync sent');
+          const heldBeforeExtra = posted('held.changed')
+            .at(-1)
+            ?.held?.find((one) => one.relPath === 'd187-inflight.tex');
+          check(
+            heldBeforeExtra?.inFlight?.some((e) => e.replacement.includes('swiftly')),
+            'inFlight captured on sync',
+          );
+          // Host committed the in-flight sync right before close, while view didn't hear back.
+          const { created } = applySync(sync);
+          const committed = created[0];
+          deliver({
+            type: 'drafts.load',
+            drafts: [],
+            held: [{ ...heldBeforeExtra, relPath: 'd187-dedup.tex' }],
+          });
+          await loadDoc('d187-dedup.tex', PAPER, [
+            {
+              ...committed,
+              sourceOps: committed.sourceOps.map((op) => ({ ...op, relPath: 'd187-dedup.tex' })),
+            },
+          ]);
+          isShown([`${FIRST} swiftly`, SECOND], 'reopened after succeeded sync');
+          // A newly opened panel starts with an idle syncTracker (acknowledge the closed panel's).
+          deliver({ type: 'suggest.synced', syncId: sync.syncId, created: [], settled: [] });
+          await settleHost();
+          isStored('d187-dedup.tex', ['me: > swiftly'], 'no duplicate created');
+        },
+      );
+
+      scenario(
+        'KF-D187 v2: closing while suggest.sync is in flight with extra typing and dropped restores and stores all words',
+        async () => {
+          await loadDoc('d187-dropped.tex', PAPER);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' softly');
+          let sync;
+          for (let i = 0; i < 20 && !sync; i++) {
+            await wait(100);
+            sync = takeSyncs()[0];
+          }
+          check(Boolean(sync), 'suggest.sync sent');
+          await type(' now');
+          const kept = posted('held.changed')
+            .at(-1)
+            ?.held?.find((one) => one.relPath === 'd187-dropped.tex');
+          check(
+            kept?.edits?.some((e) => e.replacement.includes('softly now')),
+            'held.changed has in-flight + extra typing',
+          );
+          // Host dropped the sync; reopen with empty revisions and fresh syncTracker.
+          deliver({
+            type: 'drafts.load',
+            drafts: [],
+            held: [{ ...kept, relPath: 'd187-dropped-reopen.tex' }],
+          });
+          await loadDoc('d187-dropped-reopen.tex', PAPER);
+          isShown([`${FIRST} softly now`, SECOND], 'reopened after dropped sync');
+          deliver({ type: 'suggest.synced', syncId: sync.syncId, created: [], settled: [] });
+          await settleHost();
+          isStored('d187-dropped-reopen.tex', ['me: > softly now'], 'restored and synced');
         },
       );
 
