@@ -54,6 +54,7 @@ A message with a passage asks about words the person selected in the paper. quot
 <suggesting_edits>
 original is copied exactly from read_file, without the line numbers: the shortest text that covers the change and occurs once in the file. When it occurs more than once, add before or after, the text right beside it. To insert, leave original empty and give before or after. Put edits that only make sense together in one call with the same group.${rule('how-to-suggest')} To change a suggestion of yours that still waits, suggest the new text with the old one's id in replaces; never leave two on the same words.${rule('replace-your-own-suggestion')} For math, tables, figures or structure, call it with check: "compile" first, then without check to record it.${rule('check-before-suggesting')}
 Another template or citation format is one change for the person: suggest all of it in one call (class, packages, bibliography style, every citation), and PalimTeX makes one card of it.${rule('another-format-is-one-change')}
+Before you finish, run check_paper on each batch you suggested (batch_id: the batch suggest_edits gave you). Put right what your suggestions break, and tell the person what else it finds.${rule('verify-before-finishing')}
 </suggesting_edits>
 
 <figures_and_numbers>
