@@ -474,10 +474,11 @@ select {
 
 /*
  * Whether every file is saved (KF D199), always as wide as its longest words, so nothing beside it
- * moves. Where there is no room for them beside the name they wrap out of sight, and its sign stays.
+ * moves. Where the short buttons (below) leave no room for them they wrap out of sight, and its
+ * sign stays. All of it goes before a letter of the name does: a thousandth of a pixel less cuts it.
  */
 .saved-mark {
-  flex: 0 1000 auto;
+  flex: 0 1000000 auto;
   display: flex;
   flex-wrap: wrap;
   column-gap: 4px;
@@ -569,12 +570,52 @@ select {
   }
 }
 
-/* No room for its word: Refresh is its picture, and what it says is a line below it (KF D130). */
-@container center (max-width: 620px) {
-  .refresh {
+/*
+ * The header's buttons are short before the mark loses its word, and that goes before a letter of
+ * the name does (KF D199). Wider than this there is room for them all: more is needed where a hidden
+ * side has its buttons here, and beside a long name or a file's own buttons.
+ */
+@container center (max-width: 760px) {
+  .column-header {
+    --buttons: short;
+  }
+}
+
+@container center (max-width: 890px) {
+  .hide-sidebar .column-header {
+    --buttons: short;
+  }
+}
+
+@container center (max-width: 910px) {
+  .hide-auxbar .column-header {
+    --buttons: short;
+  }
+}
+
+@container center (max-width: 1025px) {
+  .hide-sidebar.hide-auxbar .column-header {
+    --buttons: short;
+  }
+}
+
+@container center (max-width: 1130px) {
+  .column-header:has(.view-name.long, .open-with:not(.hidden), .add-to-paper:not(.hidden)) {
+    --buttons: short;
+  }
+}
+
+@container style(--buttons: short) {
+  .center-title {
+    gap: 8px;
+  }
+
+  .center-actions .button,
+  .view-option {
     padding: 0 8px;
   }
 
+  /* Refresh is its picture, and what it says is a line below it (KF D130). */
   .refresh .icon {
     display: block;
   }
@@ -588,33 +629,67 @@ select {
     position: absolute;
     top: calc(100% + 4px);
     right: 0;
-    z-index: 5;
+    z-index: 11; /* over the pages of the views (.webview-layer) */
     padding: 4px 8px;
     border-radius: 8px;
     background: var(--raised);
     color: var(--text);
+    pointer-events: none; /* a click is for what it lies over */
   }
 }
 
-@container center (max-width: 480px) {
-  .center-title {
-    gap: 8px;
+@container center (max-width: 620px) {
+  .view-label {
+    gap: 4px;
   }
 
-  /* Its own × goes back to the paper, as a note's does below. */
-  .center-title:has(.view-label .icon-button:not(.hidden)) .view-switch {
-    display: none;
-  }
-
-  .header-actions .button,
+  .center-actions .button,
   .view-option {
     padding: 0 6px;
   }
 }
 
-/* No room for both: the note's own ×, or the left side, goes back to the paper. */
+@container center (max-width: 480px) {
+  /* Its own × goes back to the paper, as a note's does below. */
+  .center-title:has(.view-label .icon-button:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
+/* The smallest window, both sides shown. */
+@container center (max-width: 425px) {
+  .center > .column-header {
+    gap: 4px;
+    padding: 0 8px;
+  }
+
+  .center-title {
+    gap: 4px;
+  }
+
+  .center-actions .button,
+  .view-option {
+    padding: 0 4px;
+  }
+}
+
+/* No room for both: the file's own ×, or the left side, goes back to the paper. */
+@container center (max-width: 550px) {
+  .center-title:has(.add-to-paper:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
 @container center (max-width: 700px) {
   .center-title:has(.open-with:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
+@container center (max-width: 740px) {
+  :is(.hide-sidebar, .hide-auxbar)
+    .center-title:has(:is(.open-with, .add-to-paper):not(.hidden))
+    .view-switch {
     display: none;
   }
 }

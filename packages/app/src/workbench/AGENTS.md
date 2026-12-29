@@ -39,7 +39,7 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 - `find.ts`: `FindBar`: the one find box (⌘F), over the part it looks through; each part finds in itself (`FindTarget`): a view's page and the window's own lists with ../shared/find-in-page.ts, Source with CodeMirror's search, the Terminal with xterm's add-on; every list is stepped through as it stands, what is folded away opening while it has the words (`look` in `paper-panel.ts` and `files-panel.ts`)
 - `welcome.ts`: `papersHome` (a window without a folder: the papers opened before, Open paper, and New paper's form: a title, the folder it makes, Create; KF D59), `paperStart` (a folder without a document)
 - `index.html`: the page and its CSP (scripts from itself, frames only from `palimtex-webview:`)
-- `workbench.css`: all styles, light and dark through CSS variables; the colours are repeated in ../webview/theme.css for the extension's pages
+- `workbench.css`: all styles, light and dark through CSS variables; what gives way where the middle's header has little room (`--buttons: short`, then the mark's word, then the name; KF D199); the colours are repeated in ../webview/theme.css for the extension's pages
 
 ## Depends on / used by
 

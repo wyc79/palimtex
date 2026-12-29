@@ -244,6 +244,7 @@ function headerOn() {
       return [...signs, mark.textContent].filter(Boolean).join(' ');
     },
     pointedAt: () => (mark as unknown as { title: string }).title,
+    isLong: () => title.querySelector('.view-name')!.classList.contains('long'),
     /** What is not saved behind the view shown, in words. */
     behind: () => title.querySelector('.unsaved-behind')!.textContent,
     /** The check that is being drawn anew, a new one each time. */
@@ -2655,6 +2656,22 @@ describe('text changed while its file is being saved: the page', () => {
       header.update(undefined, [], false, undefined, { unsaved: [], isSaving: false });
       header.savedAsAsked();
       expect(seen()).toBeUndefined();
+    });
+
+    it('v11: beside a long name the header is told to keep its buttons short, for the mark’s word', () => {
+      const { header, seen, isLong } = headerOn();
+      const named = (label: string) =>
+        header.update({ kind: 'text', label, dirty: false } as OpenView, [], true, undefined, {
+          unsaved: [],
+          isSaving: false,
+        });
+      named('introduction.tex');
+      expect(isLong()).toBe(false);
+      named('supplementary-methods.tex');
+      expect([isLong(), seen()]).toEqual([true, '✓ Saved']);
+      // As the header writes it, not as the view is called.
+      named('PDF: introduction.pdf · BLD-0042');
+      expect(isLong()).toBe(false);
     });
 
     describe('on a slow drive', () => {

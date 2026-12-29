@@ -28,6 +28,8 @@ import { paperViewOf, savedState, unsavedElsewhere, viewName } from './views.js'
 const UNSENT_KEY = 'palimtex.unsent';
 /** And the person's own changes it takes to be checked (KF D116). */
 const TO_CHECK_KEY = 'palimtex.toCheck';
+/** The buttons are short beside a name of more letters, also in a wide window (workbench.css). */
+const LONG_NAME = 22;
 
 export type UnusedFile = PaperDto['unused'][number];
 
@@ -127,7 +129,9 @@ export class ViewHeader {
       button.setAttribute('aria-pressed', String(view === shown));
       button.classList.toggle('unseen', unseen.includes(view));
     }
-    this.name.textContent = active ? viewName(active.label) : '';
+    const name = active ? viewName(active.label) : '';
+    this.name.textContent = name;
+    this.name.classList.toggle('long', name.length > LONG_NAME);
     this.name.title = active?.uri?.path ?? '';
     const state = savedState({ hasPaper, shown: active?.uri, ...files });
     this.mark.show(state, active?.dirty ?? false);
