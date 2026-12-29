@@ -339,22 +339,24 @@ describe('KF-D143 an agent’s suggestion a person does not touch stays the agen
     expect(whose(view.stored())).toEqual(['claude: kettle > copper pot ; cold > warm']);
   });
 
-  it('v3: one that comes in on words the person is changing waits beside that', () => {
+  it('v3: one that comes in on words the person is changing drops colliding unstored typing cleanly', () => {
     const view = new Suggesting(PAPER)
       .selectFrom('ayed cold', 6)
       .type('x')
       .arrives(['cold', 'warm']);
-    expect(whose(view.stored())).toEqual(['claude: cold > warm', 'ana: ayed c > x']);
+    expect(view.droppedBanner).toContain('x');
+    expect(whose(view.stored())).toEqual(['claude: cold > warm']);
   });
 
   it('v3: also one of several changes, on words the person is changing', () => {
     const agents = 'claude: kettle > pot ; cold > warm';
     const view = new Suggesting(PAPER).select('cold').type('hot');
     view.arrives(['kettle', 'pot'], ['cold', 'warm']);
-    expect(whose(view.stored())).toEqual([agents, 'ana: cold > hot']);
+    expect(view.droppedBanner).toContain('hot');
+    expect(whose(view.stored())).toEqual([agents]);
     view.after('station').type('s');
-    expect(whose(view.stored())).toEqual([agents, 'ana: cold > hot', 'ana:  > s']);
-    expect(whose(view.undo().undo().stored())).toEqual([agents]);
+    expect(whose(view.stored())).toEqual([agents, 'ana:  > s']);
+    expect(whose(view.undo().stored())).toEqual([agents]);
   });
 
   it('v1: also when Enter twice ends a list in the middle, before a figure with one in its caption', () => {

@@ -498,7 +498,7 @@ function runEditing(spec: SequenceSpec): SequenceOutcome {
     const target = base.includes(find) ? base.replace(find, repl) : base;
     const theirs = textChanges(base, target);
     if (theirs.length > 0) {
-      editHistory = editHistory.follow(theirs);
+      editHistory = new EditHistory();
       textOfOthers = othersText(textOfOthers, base, theirs);
     }
     sentText = null;

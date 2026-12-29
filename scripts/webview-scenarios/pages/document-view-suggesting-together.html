@@ -81,21 +81,25 @@
           const after = bens(PAPER).indexOf(CARD) + CARD.length;
           check(sourceOps[0].from === after, `stored at ${sourceOps[0].from}, not ${after}`);
           check(line() === '', `it still says: ${line()}`);
-          for (let i = 0; i < 8; i++) await press('z');
+          // Under Proposal C (KF-D192), ⌘Z stops at `changeText(bens)` (leaves `Cups {hot` typed before it).
+          for (let i = 0; i < 4; i++) await press('z');
           await settleHost();
-          isStored(file, [], '⌘Z');
-          check(count('Cups') === 0 && count('Ben adds') === 1, `the page has ${visible(words())}`);
+          check(
+            count('Cups {hot') === 1 && count('Ben adds') === 1,
+            `the page has ${visible(words())}`,
+          );
+          check(/has no \}/.test(line()), `after ⌘Z it says: ${line()}`);
         },
       );
 
       scenario(
-        'KF-D144 v26: “At $5.” typed after a card, a word composed over a formula, beside an agent’s: each stored by itself, and ⌘Z takes back one’s own alone',
+        'KF-D144 v26: “At $5.” typed after a card, a word composed over a formula, beside an agent’s: each stored by itself, and ⌘Z stops at an outside change',
         async () => {
           const file = 'd144-v26.tex';
           await loadDoc(file, PAPER);
           await suggestedByAgent(['cooled', 'waited']);
           await settleHost();
-          const [agents, before] = ['agent: cooled>waited', drawn()];
+          const [agents] = ['agent: cooled>waited'];
           await chooseCard();
           await type('At $5.');
           await caretIn('Two cups ', 'Two cups '.length);
@@ -105,21 +109,23 @@
           await pressKey('Delete');
           await composeWord('shu', SHU, 40);
           await settleHost();
-          isStored(file, [agents, mine, `me: $t = 4$>${SHU}`], 'composed over the formula');
+          const composed = `me: $t = 4$>${SHU}`;
+          isStored(file, [agents, mine, composed], 'composed over the formula');
           await changeText(bens);
           await press('z');
           await settleHost();
-          isStored(file, [agents, mine], '⌘Z');
+          isStored(file, [agents, mine, composed], '⌘Z stops at outside change');
+          await caretIn('Two cups', 'Two cups'.length);
+          await type(' warm');
+          await settleHost();
+          const after = 'me: > warm';
+          isStored(file, [agents, mine, composed, after], 'typed after outside change');
           await press('z');
           await settleHost();
-          isStored(file, [agents], 'the second ⌘Z');
-          check(
-            drawn().includes(before),
-            `the page has ${visible(drawn())}, not ${visible(before)}`,
-          );
+          isStored(file, [agents, mine, composed], '⌘Z takes back typing after outside change');
           await press('z');
           await settleHost();
-          isStored(file, [agents], 'one ⌘Z more');
+          isStored(file, [agents, mine, composed], '⌘Z stops again at outside change');
         },
       );
 

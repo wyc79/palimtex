@@ -97,7 +97,7 @@
       );
 
       scenario(
-        'KF-D133 v90: words the file has no place for yet are said to be on the page alone, and keep the mode',
+        'KF-D133 v90: unstored words whose paragraph changes in the file stay safe until reload, then drop with a banner preserving what was typed',
         async () => {
           await loadDoc('d133-v90.tex', text);
           await select('layout');
@@ -113,10 +113,19 @@
           check(modes.value === 'suggesting', `the mode shown is ${modes.value}`);
           check(editor().textContent.includes('design'), 'gone from the page');
           await reload();
-          await wait(5400);
+          await wait(400);
           stop();
-          check(words('d133-v90.tex') === 'design', `stored: ${visible(words('d133-v90.tex'))}`);
-          check(!said(), `still said: ${said()}`);
+          check(
+            words('d133-v90.tex') === '',
+            `colliding unstored words should drop: ${visible(words('d133-v90.tex'))}`,
+          );
+          check(
+            /You had written:.*design/.test(said()),
+            `expected dropped words in banner: ${said()}`,
+          );
+          banner.querySelector('button')?.click();
+          await wait(60);
+          check(!said(), `after Dismiss: ${said()}`);
           choose('editing');
           await wait(100);
           check(told() === 'editing', `the mode is ${told()}`);

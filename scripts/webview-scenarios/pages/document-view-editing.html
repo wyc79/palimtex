@@ -155,7 +155,7 @@
         },
       );
 
-      scenario('KF-D133 v7: a change made elsewhere is shown and never taken back', async () => {
+      scenario('KF-D133 v7: a change made elsewhere is shown and ⌘Z stops there', async () => {
         await open();
         await select('kettle', { after: true });
         await type(' in the corner');
@@ -164,10 +164,17 @@
         load();
         await wait(100);
         check(shownText().includes('same two people'), 'the other change is not shown');
+        // Under Proposal C (KF-D192), ⌘Z stops at the outside change.
+        const atOutside = typed.replace('same person', 'same two people');
         await press('z');
-        await isText(START.replace('same person', 'same two people'), 'after ⌘Z');
+        await isText(atOutside, '⌘Z stops at outside change');
+        // Typing after the outside change can still be undone back to the outside change.
+        await select('noon', { after: true });
+        await type(' sharp');
         await press('z');
-        await isText(START.replace('same person', 'same two people'), 'a ⌘Z too many');
+        await isText(atOutside, '⌘Z undoes typing after outside change');
+        await press('z');
+        await isText(atOutside, '⌘Z does not cross outside change');
       });
 
       scenario('KF-D133 v8: an edit the host refuses is not left on the page', async () => {

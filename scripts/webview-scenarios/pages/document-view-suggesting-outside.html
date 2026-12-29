@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        caretIn,
+        changeText,
+        drawn,
+        loadDoc,
+        select,
+        settleHost,
+        suggestedByAgent,
+        text,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Suggesting when a co-author or agent edits the same paragraph vs an untouched one (KF D192).
+      // Real keys. Invented content only.
+      await wait(300);
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+
+      scenario(
+        'KF-D192 (Suggesting): a co-author’s edit in the same paragraph drops only colliding unstored typing, keeps stored suggestions and untouched-paragraph typing, and shows a dismissible banner',
+        async () => {
+          await loadDoc('d192-source.tex', text);
+          await select('layout');
+          await type('plan');
+          await settleHost();
+          await caretIn('in half.', 'in half.'.length);
+          await type(' Slowly.');
+          await caretIn('one week.', 'one week.'.length);
+          await type(' Safely.');
+          await changeText((all) => all.replace('cut the wait', 'trimmed the wait'));
+          await settleHost();
+          isDrawn(
+            'The first [-layout-]{+plan+} trimmed the wait in half. / Each station was timed over one week.{+ Safely.+}',
+            'co-author collision',
+          );
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          check(
+            banner &&
+              getComputedStyle(banner).display !== 'none' &&
+              banner.textContent.includes('Slowly.'),
+            `banner missing dropped words: ${banner?.textContent}`,
+          );
+          banner.querySelector('button')?.click();
+          await wait(60);
+          check(getComputedStyle(banner).display === 'none', 'banner dismissed');
+        },
+      );
+
+      scenario(
+        'KF-D192 (Suggesting): an agent’s suggestion in the same paragraph drops only colliding unstored typing, keeps stored suggestions, and shows a dismissible banner',
+        async () => {
+          await loadDoc('d192-agent.tex', text);
+          await select('layout');
+          await type('plan');
+          await settleHost();
+          await caretIn('in half.', 'in half.'.length);
+          await type(' Quickly.');
+          await suggestedByAgent(['cut the wait', 'halved the wait']);
+          await settleHost();
+          isDrawn(
+            'The first [-layout-]{+plan+} [-cut the wait-]{+halved the wait+} in half. / Each station was timed over one week.',
+            'agent collision',
+          );
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          check(
+            banner &&
+              getComputedStyle(banner).display !== 'none' &&
+              banner.textContent.includes('Quickly.'),
+            `banner missing dropped words: ${banner?.textContent}`,
+          );
+          banner.querySelector('button')?.click();
+          await wait(60);
+          check(getComputedStyle(banner).display === 'none', 'banner dismissed');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

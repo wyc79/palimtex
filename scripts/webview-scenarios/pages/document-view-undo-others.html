@@ -45,7 +45,7 @@
       const stored = (relPath) => activeOn(relPath).map(words);
 
       scenario(
-        'KF-D133 v56: a pull that changes the paper around one’s suggestions leaves them, typed a moment ago too, and ⌘Z takes back only them',
+        'KF-D133 v56: a pull that changes the paper drops colliding unstored typing with a banner, keeps stored suggestions, and ⌘Z stops at the pull',
         async () => {
           await loadDoc('d133-v56.tex', text);
           await select('layout');
@@ -62,23 +62,25 @@
           const plain =
             'One very first layout cut the wait in half. / Every station was timed over two weeks.';
           const one = plain.replace('layout', '[-layout-]{+design+}');
-          const both = one.replace('timed', '[-timed-]{+watched+}');
-          isDrawn(both, 'after the pull');
+          isDrawn(one, 'after the pull (colliding unstored typing dropped)');
           await settleHost();
-          isDrawn(both, 'once the host knows');
+          isDrawn(one, 'once the host knows');
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          check(
+            banner &&
+              getComputedStyle(banner).display !== 'none' &&
+              banner.textContent.includes('watched'),
+            `banner missing dropped words: ${banner?.textContent}`,
+          );
           await press('z');
-          isDrawn(one, '⌘Z');
-          await press('z');
-          isDrawn(plain, '⌘Z again');
-          await press('y');
-          isDrawn(one, '⌘Y');
           await settleHost();
+          isDrawn(one, '⌘Z stops at the pull');
           check(stored('d133-v56.tex').join() === 'design', `stored: ${stored('d133-v56.tex')}`);
         },
       );
 
       scenario(
-        'KF-D133 v57: ⌘Z after one of one’s suggestions was accepted takes back the other, never the accepted one',
+        'KF-D133 v57: ⌘Z stops at an accepted suggestion, and takes back only typing after it',
         async () => {
           for (const [i, by] of ['plan of the floor', 'map'].entries()) {
             const relPath = `d133-v57-${i}.tex`;
@@ -96,11 +98,17 @@
             );
             isDrawn(other(accepted), 'accepted');
             await press('z');
-            isDrawn(accepted, '⌘Z');
-            await press('z');
-            isDrawn(accepted, 'a ⌘Z too many');
-            await press('y');
-            isDrawn(other(accepted), '⌘Y');
+            isDrawn(other(accepted), '⌘Z stops at the accepted change');
+            if (i === 0) {
+              await select('week');
+              await type('month');
+              await settleHost();
+              isDrawn(other(accepted).replace('week', '[-week-]{+month+}'), 'typed after accept');
+              check(await press('z'), '⌘Z takes back what was typed after accept');
+              isDrawn(other(accepted), 'back to accept');
+              await press('z');
+              isDrawn(other(accepted), '⌘Z stops again at accept');
+            }
             await settleHost();
             check(stored(relPath).join() === 'watched', stored(relPath).join());
           }
@@ -108,7 +116,7 @@
       );
 
       scenario(
-        'KF-D133 v58: a paragraph put in after others’ and one’s own suggestions is stored by itself, stays in the text, and ⌘Z takes it back',
+        'KF-D133 v58: a paragraph put in after others’ and one’s own suggestions stays stored, and ⌘Z stops at the outside suggestion after it',
         async () => {
           await loadDoc('d133-v58.tex', text);
           const agents = await suggestedByAgent(['one week', 'two weeks']);
@@ -131,28 +139,31 @@
             visible(stored('d133-v58.tex')) === visible(expected),
             `stored: ${visible(stored('d133-v58.tex'))}`,
           );
-          // Typing goes on in it, also after something else came in.
+          // Typing goes on in it after something else came in, and ⌘Z stops at that outside change.
           await suggestedByAgent(['Each', 'Every']);
           await type(' Mostly.');
           await settleHost();
+          const agentsToo = withIt('Then it held.').replace('Each', '[-Each-]{+Every+}');
           isDrawn(
             withIt('Then it held. Mostly.').replace('Each', '[-Each-]{+Every+}'),
             'typed on, once stored',
           );
-          const agentsToo = paragraph.replace('Each', '[-Each-]{+Every+}');
-          for (let i = 0; i < 3 && drawn() !== agentsToo; i++) await press('z');
-          isDrawn(agentsToo, '⌘Z until the paragraph is gone');
-          await settleHost();
-          isDrawn(agentsToo, 'once the host knows');
+          check(await press('z'), '⌘Z takes back typing after the outside suggestion');
+          isDrawn(agentsToo, 'after ⌘Z back to the outside suggestion');
           await press('z');
+          isDrawn(agentsToo, '⌘Z stops at the outside suggestion');
           await settleHost();
-          check(stored('d133-v58.tex').join() === 'two weeks,Every', stored('d133-v58.tex').join());
+          check(
+            visible(stored('d133-v58.tex').sort()) ===
+              visible(['two weeks', ' nearly', 'Every', '\n\nThen it held.'].sort()),
+            stored('d133-v58.tex').join(),
+          );
           check(agents.status === 'pending', `the agent’s suggestion is ${agents.status}`);
         },
       );
 
       scenario(
-        'KF-D133 v61: a paragraph cut in two is one suggestion, its words with others’ suggestions as they were, and ⌘Z joins it',
+        'KF-D133 v61: a paragraph cut in two keeps others’ suggestions, and ⌘Z stops at an outside suggestion after it',
         async () => {
           await loadDoc('d133-v61.tex', text);
           await suggestedByAgent(['wait', 'queue']);
@@ -165,12 +176,12 @@
           check(drawn().startsWith(cut.replace('in half', '[-in half-]{+by half+}')), drawn());
           await press('z');
           await settleHost();
-          isDrawn(
-            PLAIN.replace('wait in half', '[-wait-]{+queue+} [-in half-]{+by half+}'),
-            'after ⌘Z',
+          check(
+            drawn().startsWith(cut.replace('in half', '[-in half-]{+by half+}')),
+            '⌘Z stops at outside suggestion',
           );
           const open = [...store.values()].filter((rev) => rev.status === 'pending');
-          check(open.map(words).join() === 'queue,by half', open.map(words).join());
+          check(open.map(words).join() === 'queue,\n\n,by half', open.map(words).join());
         },
       );
 

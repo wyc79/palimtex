@@ -67,6 +67,8 @@ export class Suggesting {
   private readonly texts = new Map<string, string>();
   /** Each decision the view asked for: the suggestion's words, and whether ⌘Z took them back. */
   settled: string[] = [];
+  /** Dropped colliding unstored words captured for the conflict banner (KF-D192). */
+  droppedBanner: string | null = null;
   shown = new SuggestedText();
   state: EditorState;
   private clock = 0;
@@ -359,6 +361,8 @@ export class Suggesting {
     this.source = this.saved;
     this.texts.set(sha256Pure(this.source), this.source);
     this.state = this.newState(this.shown.read({ ...this.host(), held: kept[0] })!);
+    const dropped = this.shown.consumeCollision();
+    if (dropped !== null) this.droppedBanner = dropped;
     return this;
   }
   private isAway = false;
@@ -367,6 +371,8 @@ export class Suggesting {
     if (this.isAway) return this;
     const prev = this.state;
     const doc = this.shown.read({ ...this.host(), ...reply }, prev.doc);
+    const dropped = this.shown.consumeCollision();
+    if (dropped !== null) this.droppedBanner = dropped;
     if (doc) {
       if (this.preserveSelection) {
         const selection = selectionAfter(prev, doc);

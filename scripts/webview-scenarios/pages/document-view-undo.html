@@ -83,7 +83,7 @@
       });
 
       scenario(
-        'KF-D133 v13: ⌘Z still takes back what was typed after an agent’s suggestion came in',
+        'KF-D133 v13: ⌘Z stops at an agent’s suggestion, and takes back only what was typed after it',
         async () => {
           await loadDoc('d133-v13.tex', text);
           await caretIn('layout cut', 'layout '.length);
@@ -91,16 +91,17 @@
           await settleHost();
           await suggestedByAgent(['in half', 'by half']);
           const both = 'The first layout {+here +}cut the wait [-in half-]{+by half+}.';
-          const agents = 'The first layout cut the wait [-in half-]{+by half+}.';
           isDrawn(both, 'the agent’s suggestion came in');
-          check(await press('z'), '⌘Z was left to the menu');
-          isDrawn(agents, 'after ⌘Z');
+          check(await press('z'), '⌘Z stayed in the view');
+          isDrawn(both, 'after ⌘Z at the outside suggestion');
+          await caretIn('cut the', 'cut'.length);
+          await type(' now');
           await settleHost();
-          isDrawn(agents, 'after ⌘Z, once the host knows');
-          await press('y');
-          isDrawn(both, 'after ⌘Y');
-          await settleHost();
-          isDrawn(both, 'after ⌘Y, once the host knows');
+          isDrawn(both.replace('cut', 'cut{+ now+}'), 'typed after the agent’s suggestion');
+          check(await press('z'), '⌘Z still takes back typing after the outside change');
+          isDrawn(both, 'after ⌘Z back to the outside suggestion');
+          await press('z');
+          isDrawn(both, '⌘Z stops again at the outside suggestion');
         },
       );
 
