@@ -71,14 +71,7 @@ import { KeptTextView } from './kept-text.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
-import {
-  paperViewOf,
-  savedView,
-  unsavedElsewhere,
-  viewName,
-  waitingView,
-  type LastView,
-} from './views.js';
+import { paperViewOf, savedView, viewName, waitingView, type LastView } from './views.js';
 import { papersHome, paperStart } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
@@ -237,12 +230,16 @@ async function start(): Promise<void> {
       picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
       notSaved: (label) =>
         notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
+      savedAsAsked: () => header.savedAsAsked(),
       focusState: () => focus,
       changed: () => updateChrome(),
       movedOn: () => movedOn(),
       saveByItself,
     },
-    new FilesBeingSaved((name) => notifications.busy(`Saving ${name}…`)),
+    new FilesBeingSaved(
+      (name) => notifications.busy(`Saving ${name}…`),
+      () => updateChrome(),
+    ),
   );
   const fsPathOf = (relPath: string) => fsPath(uriOf(relPath));
   const pictures = new PictureCache(native.picture, fsPathOf);
@@ -485,7 +482,7 @@ async function start(): Promise<void> {
       unseen,
       folder !== undefined && (place !== undefined || Boolean(view)),
       paper?.unused.find(({ file }) => file === shownFile),
-      unsavedElsewhere(view?.uri, dirty),
+      { unsaved: dirty, isSaving: editors.beingSaved.takesLong },
     );
     openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
     emptyState.classList.toggle('hidden', view !== undefined);

@@ -23,6 +23,7 @@
   --accent: #2d5fa8;
   --error: #dc2626;
   --warning: #a15c07;
+  --saved: #15803d;
   --added: rgba(22, 128, 61, 0.12);
   --removed: rgba(220, 38, 38, 0.1);
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
@@ -44,6 +45,7 @@
     --accent: #8ab0e6;
     --error: #e5484d;
     --warning: #d9a14a;
+    --saved: #6ed3a3;
     --added: rgba(74, 222, 128, 0.14);
     --removed: rgba(248, 113, 113, 0.16);
     --shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -366,7 +368,7 @@ select {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -376,6 +378,11 @@ select {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+/* The room the sign of what is saved takes (KF D199) is theirs, so that a name keeps its own. */
+.header-actions .quiet {
+  padding: 0 8px;
 }
 
 /* Refresh says what it found on itself (KF D130), as wide as that is up to a limit. */
@@ -465,6 +472,38 @@ select {
   color: var(--text-3);
 }
 
+/* The room around its × is in the button already. */
+.view-label .icon-button {
+  margin: 0 -4px;
+}
+
+/* A check or a dot (KF D199) in a box of one size, so nothing beside it moves. */
+.saved-mark {
+  flex: none;
+  display: grid;
+  grid-template: 16px / 12px;
+  place-items: center;
+  color: var(--saved);
+}
+
+.saved-mark .icon {
+  stroke-width: 2.5;
+}
+
+/* The answer to ⌘S. */
+@media (prefers-reduced-motion: no-preference) {
+  .saved-mark .drawn path {
+    stroke-dasharray: 20;
+    animation: drawn 400ms ease-in-out;
+  }
+}
+
+@keyframes drawn {
+  from {
+    stroke-dashoffset: 20;
+  }
+}
+
 /* Unsaved text behind the view shown, in words (KF D133). */
 .unsaved-behind {
   flex: 0 1 auto;
@@ -479,7 +518,7 @@ select {
   flex: none;
   display: flex;
   gap: 1px;
-  max-width: calc(100% - 44px); /* the view's × before it */
+  max-width: calc(100% - 52px); /* the sign of what is saved and the view's × before it */
 }
 
 .open-with .button:first-child {
@@ -513,10 +552,6 @@ select {
 
 /* No room for its word: Refresh is its picture, and what it says is a line below it (KF D130). */
 @container center (max-width: 620px) {
-  .refresh {
-    padding: 0 8px;
-  }
-
   .refresh .icon {
     display: block;
   }
@@ -530,24 +565,82 @@ select {
     position: absolute;
     top: calc(100% + 4px);
     right: 0;
-    z-index: 5;
+    z-index: 11; /* over the pages of the views (.webview-layer) */
     padding: 4px 8px;
     border-radius: 8px;
     background: var(--raised);
     color: var(--text);
+    pointer-events: none; /* a click is for what it lies over */
   }
 }
 
 @container center (max-width: 480px) {
   .header-actions .button,
   .view-option {
+    padding: 0 6px;
+  }
+}
+
+/* The smallest window, both sides shown. */
+@container center (max-width: 425px) {
+  .center > .column-header {
+    gap: 4px;
+    padding: 0 8px;
+  }
+
+  .center-title {
+    gap: 4px;
+  }
+
+  .header-actions .button,
+  .view-option {
+    padding: 0 4px;
+  }
+}
+
+/* The left side's button is here too. */
+@container center (max-width: 630px) {
+  .hide-sidebar .view-option {
     padding: 0 8px;
   }
 }
 
-/* No room for both: the note's own ×, or the left side, goes back to the paper. */
+/*
+ * No room for both: the own × of what is shown, or the left side, goes back to the paper. Each up
+ * to where they would lie over one another, which is wider where a hidden side has its buttons here.
+ */
+@container center (max-width: 520px) {
+  .center-title:has(.view-label .icon-button:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
+@container center (max-width: 650px) {
+  .center-title:has(.add-to-paper:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
+@container center (max-width: 670px) {
+  .hide-sidebar .center-title:has(.view-label .icon-button:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
 @container center (max-width: 700px) {
   .center-title:has(.open-with:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
+@container center (max-width: 780px) {
+  :is(.hide-sidebar, .hide-auxbar) .center-title:has(.add-to-paper:not(.hidden)) .view-switch {
+    display: none;
+  }
+}
+
+@container center (max-width: 820px) {
+  :is(.hide-sidebar, .hide-auxbar) .center-title:has(.open-with:not(.hidden)) .view-switch {
     display: none;
   }
 }
