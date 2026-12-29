@@ -1122,7 +1122,10 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
         // One letter each: typing beside it, or Enter, cannot cut it.
         const typed: string[] = [];
         const rejected: string[] = [];
+        let isPulled = false;
         for (const { act, at } of steps) {
+          // What the person does themselves, an accept too, takes nothing off the page (KF-D195).
+          if (!isPulled) expect(view.banners).toEqual([]);
           // One in conflict is not accepted.
           const open = view.revisions.filter(({ status }) => status === 'pending');
           const words = open[at % Math.max(1, open.length)]?.sourceOps[0]!.replacement;
@@ -1136,7 +1139,9 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
           else if (act === 'away') view.stored().away();
           else if (act === 'pull') {
             const [was, by] = pulls[at % pulls.length]!;
-            if (view.saved.includes(was)) view.others([was, by]);
+            if (!view.saved.includes(was)) continue;
+            view.others([was, by]);
+            isPulled = true;
           } else if (words) {
             const isIt = (rev: Revision) =>
               isChangingRevision(rev) && rev.sourceOps[0]!.replacement === words;
@@ -1148,12 +1153,16 @@ describe('KF-D133 suggestions at the edges of formatted words', () => {
           }
         }
         view.stored().away().stored();
+        if (!isPulled) expect(view.banners).toEqual([]);
         const shown = page(view);
         for (const letter of typed) {
           const count = shown.split(letter).length - 1;
-          const isRejected = rejected.includes(letter);
-          // Colliding unstored letters are dropped on a same-paragraph pull (0), never duplicated (<= 1).
-          expect([letter, count <= (isRejected ? 0 : 1), shown]).toEqual([letter, true, shown]);
+          // On the page once; one a pull met before it was stored is in the banner's words instead.
+          const isTold = view.banners.some((words) => words.includes(letter));
+          const isRight = rejected.includes(letter)
+            ? count === 0
+            : count === 1 || (isTold && count === 0);
+          expect([letter, isRight, count, shown]).toEqual([letter, true, count, shown]);
         }
       }),
       { numRuns: 400 },

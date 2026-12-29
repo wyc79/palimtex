@@ -32,6 +32,7 @@ import {
   resolveComment,
   revisionsToAccept,
 } from '@palimtex/core';
+import { asOwnDoing } from './own-changes.js';
 import { decidedTogether } from './sidebar/model.js';
 
 /** One-click review actions over the comments or suggestions a view is showing. */
@@ -399,7 +400,7 @@ const LINE_OUT =
 /** Accepts what the question named; when the text was changed while it was open, that is said. */
 function acceptAsAsked(projectRoot: string, actor: EventActor, targets: string[]) {
   try {
-    return acceptRevisions(projectRoot, actor, targets);
+    return asOwnDoing(projectRoot, () => acceptRevisions(projectRoot, actor, targets));
   } catch (error) {
     if (!(error instanceof TransactionError) || error.code !== 'OP_VALIDATION_FAILED') throw error;
     throw new Error(

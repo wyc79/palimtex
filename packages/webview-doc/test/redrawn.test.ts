@@ -469,6 +469,111 @@ describe('KF-D137: a pause between keys changes nothing', () => {
   });
 });
 
+describe('KF-D198: a line typed after an environment typed by hand, line by line', () => {
+  /** The paper with these lines after its first paragraph: each a paragraph of its own. */
+  const withLines = (paper: string, lines: readonly string[]) => {
+    const eol = paper.includes('\r\n') ? '\r\n' : '\n';
+    return paper.replace('sang.', () => ['sang.', ...lines].join(eol + eol));
+  };
+  /** Each line in a new paragraph, and the text back from the host after every key. */
+  const typeLines = (page: Page, lines: readonly string[]) => {
+    for (const line of lines) {
+      page.enter().drawn();
+      for (const key of line) page.type(key).drawn();
+    }
+    return page;
+  };
+  const QUOTE = ['\\begin{quote}', 'Hot', '\\end{quote}'];
+  const BLOCKS: Array<[string, string[]]> = [
+    ['quote', QUOTE],
+    ['theorem', ['\\begin{theorem}', 'Hot', '\\end{theorem}']],
+    ['itemize', ['\\begin{itemize}', '\\item Hot', '\\end{itemize}']],
+    ['claim, which PalimTeX does not know', ['\\begin{claim}', 'Hot', '\\end{claim}']],
+    ['quote with no words', ['\\begin{quote}', '\\end{quote}']],
+    ['quote that ends after words', ['\\begin{quote}', 'Hot \\end{quote}']],
+    ['equation', ['\\begin{equation}', 'a = b', '\\end{equation}']],
+    ['a formula in \\[ \\]', ['\\[', 'a = b', '\\]']],
+    ['a formula in \\[ \\] that ends after its signs', ['\\[', 'a = b \\]']],
+    ['a formula in $$ that ends after its signs', ['$$', 'a = b $$']],
+    ['a figure', ['\\begin{figure}', '\\includegraphics{hot}', '\\caption{Hot}', '\\end{figure}']],
+    [
+      'a table',
+      [
+        ...['\\begin{table}', '\\begin{tabular}{l}', 'Hot', '\\end{tabular}'],
+        ...['\\caption{Hot}', '\\end{table}'],
+      ],
+    ],
+    [
+      'a list in a quote',
+      ['\\begin{quote}', '\\begin{itemize}', '\\item Hot', '\\end{itemize}', '\\end{quote}'],
+    ],
+  ];
+  const PAPERS: Array<[string, string]> = [
+    ['before a paragraph', TEXT],
+    ['before a paragraph, Windows line breaks', TEXT.replace(/\n/g, '\r\n')],
+    ['at the end of the file', 'One kettle sang.\n'],
+    [
+      'right before \\end{document}',
+      '\\documentclass{article}\n\\begin{document}\nOne kettle sang.\n\\end{document}\n',
+    ],
+    ['before a heading', 'One kettle sang.\n\n\\section{Two cups}\n\nThey stood by.\n'],
+  ];
+
+  describe.each(PAPERS)('%s', (_where, paper) => {
+    it.each(BLOCKS)('%s: it is a paragraph of its own', (_what, lines) => {
+      const page = typeLines(new Page(paper).at('sang.'), [...lines, 'Rest.', 'More.']);
+      expect(page.text).toBe(withLines(paper, [...lines, 'Rest.', 'More.']));
+    });
+  });
+
+  it('whenever the text comes back, the file is the same', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...PAPERS.map(([, paper]) => paper)),
+        fc.constantFrom(...BLOCKS.map(([, lines]) => lines)),
+        fc.infiniteStream(fc.boolean()),
+        (paper, lines, isBack) => {
+          const page = new Page(paper).at('sang.');
+          const comeBack = () => isBack.next().value && page.drawn();
+          for (const line of [...lines, 'Rest.']) {
+            page.enter();
+            comeBack();
+            for (const key of line) {
+              page.type(key);
+              comeBack();
+            }
+          }
+          expect(page.text).toBe(withLines(paper, [...lines, 'Rest.']));
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+
+  it('its last line is text while the cursor is in it, and is code once it is not', () => {
+    const page = typeLines(new Page(TEXT).at('sang.'), QUOTE);
+    const last = () => page.state.doc.child(3).type.name;
+    expect(page.state.selection.$head.parent.textContent).toBe('\\end{quote}');
+    expect(page.drawn().drawn().state.selection.$head.parentOffset).toBe('\\end{quote}'.length);
+    // Others change the paper above it and below it.
+    const theirs = page.text.replace('One', 'Some').replace('Two', 'Six');
+    expect(page.drawn(theirs).state.selection.$head.parent.textContent).toBe('\\end{quote}');
+    expect(page.backspace().drawn().text).toBe(theirs.replace('\\end{quote}', '\\end{quote'));
+    expect(page.type('}').drawn().text).toBe(theirs);
+    expect(last()).toBe('paragraph');
+    page.at('cups').drawn();
+    expect(last()).toBe('raw_latex_block');
+    expect(page.text).toBe(theirs);
+  });
+
+  it('the same signs that end nothing above them are read at once, as before', () => {
+    const page = typeLines(new Page(TEXT).at('sang.'), ['\\textbf{Now} \\] \\end{quote}']);
+    const typed = page.state.doc.child(1);
+    expect(typed.firstChild!.marks.map(({ type }) => type.name)).toEqual(['bold']);
+    expect(typed.lastChild!.type.name).toBe('protected_macro');
+  });
+});
+
 describe('KF-D145: what Backspace or Delete beside a formula chose stays chosen when drawn anew', () => {
   const UNITS = [
     '$t = 4$',

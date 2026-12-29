@@ -22,6 +22,7 @@ import {
 import type { BulkReviewConfirm } from './bulk-review.js';
 import { inApp } from './agent-launch.js';
 import { triggerOsDictation } from './dictation.js';
+import { asOwnDoing } from './own-changes.js';
 import { asShown } from './shown.js';
 import { decidedTogether } from './sidebar/model.js';
 
@@ -146,9 +147,11 @@ export async function acceptRevisionsFromView(
   const { resolve, ...rest } = opts;
   await saveFilesOfSuggestions(projectRoot, revisionIds);
   try {
-    if (resolve) return acceptAndSettle(projectRoot, actor, revisionIds, rest);
-    const { reason, replaceChanged } = rest;
-    return acceptRevisions(projectRoot, actor, revisionIds, { reason, replaceChanged });
+    return asOwnDoing(projectRoot, () => {
+      if (resolve) return acceptAndSettle(projectRoot, actor, revisionIds, rest);
+      const { reason, replaceChanged } = rest;
+      return acceptRevisions(projectRoot, actor, revisionIds, { reason, replaceChanged });
+    });
   } catch (error) {
     throw sayWhatDoesNotFit(projectRoot, error, revisionIds);
   }
@@ -201,7 +204,9 @@ export async function acceptBatchFromView(
       revisions.flatMap((revision) => revision.sourceOps.map((op) => toPosix(op.relPath))),
     );
     await saveUnsavedFiles(projectRoot, files);
-    const accepted = acceptBatch(projectRoot, actor, batchId, { reason: opts.reason });
+    const accepted = asOwnDoing(projectRoot, () =>
+      acceptBatch(projectRoot, actor, batchId, { reason: opts.reason }),
+    );
     if (opts.resolve) finishAnsweredComments(projectRoot, actor, accepted.acceptedRevisionIds);
     const applied = accepted.alreadyAppliedRevisionIds;
     if (applied.length > 0) {

@@ -10,6 +10,7 @@ import {
   putKeptTextBack,
   readCurrentState,
 } from '@palimtex/core';
+import { asOwnDoing } from './own-changes.js';
 import { asShown } from './shown.js';
 import { inPlainWords } from './review-prompts.js';
 
@@ -51,7 +52,8 @@ async function offerToPutBack(
   const said = asShown(projectRoot, `PalimTeX: ${message}`);
   if ((await vscode.window.showInformationMessage(said, PUT_BACK)) !== PUT_BACK) return false;
   try {
-    await putKeptTextBack(projectRoot, await actor(), checkpointId);
+    const person = await actor();
+    await asOwnDoing(projectRoot, () => putKeptTextBack(projectRoot, person, checkpointId));
     return true;
   } catch (error) {
     const why = asShown(projectRoot, `PalimTeX: ${inPlainWords(error)}`);

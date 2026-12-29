@@ -7,10 +7,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { vi } from 'vitest';
 import {
+  type Comment,
   type EventActor,
   type EventDraft,
   type PalimtexEvent,
   type ProjectedState,
+  type Revision,
+  anchorSpan,
   computeEventHash,
   HistoryReader,
   historyReader,
@@ -214,10 +217,7 @@ export function asMadeBy01(root: string, mode: HistoryMode): (id: string) => str
   fs.mkdirSync(path.join(store, 'history', ...(mode === 'per-user' ? ['users'] : [])), {
     recursive: true,
   });
-  for (const [name, entries] of lines) {
-    const text = entries.map((entry) => `${JSON.stringify(entry)}\n`).join('');
-    fs.writeFileSync(path.join(historyDir(root), ...name.split('/')), text);
-  }
+  for (const [name, entries] of lines) addAs01(root, name, entries);
   fs.rmSync(fileAboutFolder(root, 'writers', '.json'), { force: true });
   const config = path.join(store, 'config.json');
   const settings = JSON.parse(fs.readFileSync(config, 'utf8')) as Record<string, unknown>;
@@ -312,10 +312,56 @@ export function writeAs01(
     prevHash = event.hash;
     return event;
   });
-  const file = path.join(historyDir(root), streamId ? `users/${streamId}.jsonl` : 'events.jsonl');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, written.map((event) => `${JSON.stringify(event)}\n`).join(''));
+  addAs01(root, streamId ? `users/${streamId}.jsonl` : 'events.jsonl', written);
   return written;
+}
+
+/** Adds entries to a file of 0.1 and, where each person has one, to the readable copy beside it. */
+function addAs01(root: string, name: string, entries: readonly PalimtexEvent[]): void {
+  const file = path.join(historyDir(root), ...name.split('/'));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, entries.map((event) => `${JSON.stringify(event)}\n`).join(''));
+  if (name.startsWith('users/')) fs.appendFileSync(readableCopyOf(file), inWordsAs01(entries));
+}
+
+/** The copy for people that 0.1 kept beside each person's file (`human-ann.diff.md`). */
+export const readableCopyOf = (file: string): string => file.replace(/\.jsonl$/, '.diff.md');
+
+/** What 0.1 wrote there for its entries (`formatEventsAsDiffMarkdown`). */
+function inWordsAs01(entries: readonly PalimtexEvent[]): string {
+  return entries
+    .map(({ at, type, actor, payload, eventId }) => {
+      const { comment, revision } = payload as { comment?: Comment; revision?: Revision };
+      const about =
+        payload.commentId ??
+        comment?.commentId ??
+        payload.revisionId ??
+        revision?.revisionId ??
+        payload.roundId ??
+        eventId;
+      const lines = [`## ${at} · ${type} · ${actor.kind}:${actor.name} · ${String(about)}`];
+      if (actor.onBehalfOf) {
+        lines.push(`- On behalf of: ${actor.onBehalfOf}: "${actor.instruction ?? ''}"`);
+      }
+      if (type === 'comment.created' && comment?.anchor) {
+        lines.push(`- File: \`${anchorSpan(comment.anchor).relPath ?? 'pdf_only'}\``);
+        const { quote } = comment.anchor.historical;
+        if (quote) lines.push(`- Quote: \`${quote.replace(/\r?\n/g, ' ')}\``);
+        lines.push(`- Body: ${comment.body}`);
+      } else if (type === 'comment.edited' || type === 'comment.reply_edited') {
+        lines.push(`- Updated body: ${String(payload.body ?? '')}`);
+      } else if (type === 'revision.proposed' && revision) {
+        if (revision.explanation) lines.push(`- Explanation: ${revision.explanation}`);
+        for (const { relPath, expectedOriginal, replacement } of revision.sourceOps ?? []) {
+          const marked = (text: string, mark: string) =>
+            text ? text.split(/\r?\n/).map((line) => `${mark} ${line}`) : [];
+          lines.push('```diff', `--- ${relPath}`, `+++ ${relPath} (${revision.revisionId})`);
+          lines.push(...marked(expectedOriginal, '-'), ...marked(replacement, '+'), '```');
+        }
+      } else if (payload.reason) lines.push(`- Reason: ${String(payload.reason)}`);
+      return [...lines, ''].join('\n');
+    })
+    .join('\n');
 }
 
 /** An entry after the last one of its file; of the shared file with an empty `streamId`. */

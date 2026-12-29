@@ -21,6 +21,7 @@
     <script type="module">
       import {
         START,
+        accepted,
         clipboard,
         compose,
         editor,
@@ -136,21 +137,20 @@
       );
 
       scenario(
-        'KF-D133 v41: ⌘Z pressed after an accept, before its text has come, is kept and stops at the accept load',
+        'KF-D133 v41: ⌘Z pressed after an accept, before its text has come, is kept',
         async () => {
           await open();
           await select('noon', { after: true });
           await type(' sharp');
           await settled();
           // Accepted in the review list: the file has it, this view has not heard yet.
-          const accepted = (text) => text.replace('The slow', 'The very slow');
-          host.text = accepted(host.text);
+          const very = (text) => text.replace('The slow', 'The very slow');
+          await accepted(very, false);
           await press('z');
           load();
-          await isText(accepted(START), 'both are in');
-          // Under Proposal C, load() bringing accepted text resets undo history.
+          await isText(very(START), 'both are in');
           await press('y');
-          await isText(accepted(START), '⌘Y stops at outside load');
+          await isText(very(START.replace('noon', 'noon sharp')), '⌘Y');
         },
       );
 
@@ -221,6 +221,52 @@
           await press('z');
           await isText(both, 'after ⌘Z');
           check(editor().querySelectorAll('p').length === 2, 'the page has other paragraphs');
+        },
+      );
+
+      scenario(
+        'KF-D195 v9 (Editing): words typed or made bold, then an Accept in another paragraph or their own: ⌘Z takes them back, never what was accepted',
+        async () => {
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          for (const change of [
+            (text) => text.replace('Every station', 'Each station'),
+            (text) => text.replace('The slow', 'One very slow'),
+          ])
+            for (const act of ['typed', 'made bold']) {
+              await open();
+              await select('noon', { after: act === 'typed' });
+              if (act === 'typed') await type(' sharp');
+              else await press('b');
+              await settled();
+              const now = act === 'typed' ? 'noon sharp' : '\\textbf{noon}';
+              await accepted(change);
+              await isText(change(START).replace('noon', now), `${act}, then accepted`);
+              await press('z');
+              await isText(change(START), `${act}, ⌘Z`);
+              await press('z');
+              await isText(change(START), `${act}, a ⌘Z too many`);
+              await press('y');
+              await isText(change(START).replace('noon', now), `${act}, ⌘Y`);
+              check(getComputedStyle(banner).display === 'none', banner.textContent);
+            }
+        },
+      );
+
+      scenario(
+        'KF-D195 v10 (Editing): a word being composed while an Accept changes its paragraph stays, and ⌘Z takes it back',
+        async () => {
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          await open();
+          await select('kettle', { after: true });
+          const composing = compose([['shuben', '\u4e66\u672c']], 60);
+          await wait(150);
+          const change = (text) => text.replace('The slow', 'One very slow');
+          await accepted(change);
+          await composing;
+          await isText(change(START).replace('kettle', 'kettle\u4e66\u672c'), 'both');
+          check(getComputedStyle(banner).display === 'none', banner.textContent);
+          await press('z');
+          await isText(change(START), '⌘Z');
         },
       );
 

@@ -6171,3 +6171,92 @@ describe('KF-D190 (250): an agent proposing half of a pair is warned, not refuse
     },
   );
 });
+
+describe('KF-D197 a paper of 0.1 converted by `palimtex history convert`', () => {
+  interface Cleanup {
+    note?: string;
+    noteIsNew?: boolean;
+    notChecked?: unknown[];
+  }
+  const cleanup = (dir: string) =>
+    data<Cleanup>(cli(dir, 'pdf', 'archive', 'cleanup', '--dry-run'));
+  const listed = (dir: string) =>
+    data<{ comments: Array<{ commentId: string; body: string; replies?: unknown[] }> }>(
+      cli(dir, 'comments', 'list', '--all'),
+    ).comments.map(({ commentId, body, replies }) => [commentId, body, replies?.length]);
+
+  /** Three people's comments and a PDF, as 0.1 kept them: a file for each, or one for all. */
+  async function paperOf01(mode: 'per-user' | 'single'): Promise<string> {
+    const dir = project({ init: true });
+    const anchor = { relPath: MAIN, from: 0, to: 9 };
+    const [ann, ben] = (['Ann', 'Ben'] as const).map((name) => ({ kind: 'human' as const, name }));
+    const { commentId } = createComment(dir, ann!, { body: 'Is this the right class?', anchor });
+    createComment(dir, ben!, { body: 'And the font?', anchor });
+    replyComment(dir, ben!, commentId, 'It is.');
+    await renderPdfAsync(dir, { rootTex: MAIN });
+    asMadeBy01(dir, mode);
+    return dir;
+  }
+
+  it('v10: with a file for each person, no cleanup or render says that a part is missing', async () => {
+    const dir = await paperOf01('per-user');
+    const users = path.join(dir, 'palimtex', 'history', 'users');
+    const copies = fs.readdirSync(users).filter((name) => name.endsWith('.diff.md'));
+    expect(copies).toContain('human-ben.diff.md');
+    const before = listed(dir);
+    expect(cleanup(dir)).not.toHaveProperty('note');
+
+    const { backupDir } = data<{ backupDir: string }>(cli(dir, 'history', 'convert'));
+    expect(listed(dir)).toEqual(before);
+    expect(cleanup(dir)).not.toHaveProperty('note');
+    expect(cleanup(dir)).not.toHaveProperty('notChecked');
+    const rendered = data<{ recorded: boolean; archiveCleanup?: Cleanup }>(
+      cli(dir, 'render', '--root', MAIN),
+    );
+    expect(rendered.recorded).toBe(true);
+    expect(rendered.archiveCleanup?.note).toBeUndefined();
+    expect(fs.readdirSync(path.join(dir, ...backupDir.split('/'), 'users'))).toEqual(
+      expect.arrayContaining([...copies, 'human-ann.jsonl', 'human-ben.jsonl']),
+    );
+
+    // One that was converted before, its readable copies left where they were.
+    for (const name of copies) {
+      fs.copyFileSync(
+        path.join(dir, ...backupDir.split('/'), 'users', name),
+        path.join(users, name),
+      );
+    }
+    expect(cleanup(dir)).not.toHaveProperty('note');
+    // Of somebody whose file is really away, it is still said.
+    fs.writeFileSync(
+      path.join(users, 'human-cara.diff.md'),
+      '## 2026-06-01T10:00:00.000Z · comment.created · human:Cara · C-cara-001\n- Body: Not here.\n',
+    );
+    expect(cleanup(dir).note).toContain("a person's part is missing");
+  }, 120_000);
+
+  it.each([
+    ['single', 'events.jsonl'],
+    ['per-user', 'users/human-ben.jsonl'],
+  ] as const)(
+    'v11: an older copy of its file comes back (%s): listed once, and converted again it goes',
+    async (mode, name) => {
+      const dir = await paperOf01(mode);
+      const file = path.join(dir, 'palimtex', 'history', ...name.split('/'));
+      const text = fs.readFileSync(file, 'utf8');
+      data(cli(dir, 'history', 'convert'));
+      const before = listed(dir);
+      for (const back of [text, `${text.split('\n')[0]}\n`]) {
+        fs.writeFileSync(file, back);
+        expect(listed(dir)).toEqual(before);
+        expect(cli(dir, 'history', 'convert').json).toMatchObject({
+          ok: true,
+          data: { converted: true, legacyFiles: [name], eventCount: 0, chainValid: true },
+        });
+        expect(fs.existsSync(file)).toBe(false);
+        expect(listed(dir)).toEqual(before);
+      }
+    },
+    120_000,
+  );
+});

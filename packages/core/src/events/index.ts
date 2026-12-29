@@ -32,11 +32,7 @@ import { isProcessAlive } from '../util/program.js';
 import { computerName } from '../util/this-computer.js';
 // Called only at run time, so this import cycle with the project's settings is safe.
 import { statedDecisionRule } from '../project/index.js';
-import {
-  LEGACY_STREAM_PREFIX,
-  is02HistoryFileName,
-  withoutAlreadyConvertedLegacy,
-} from './convert-01.js';
+import { eachOnce, is02HistoryFileName, isConverted } from './convert-01.js';
 import {
   type DamagedLine,
   damagedLine,
@@ -519,10 +515,7 @@ export const isSharedCopy = ({ name }: HistoryFile): boolean =>
  * It is read as on this computer: with what its person is called now, also in a paper where that
  * is not recorded yet. `isForAll`: as every computer reads it.
  */
-export function readEvents(
-  root: string,
-  { isForAll = false, includeConvertedLegacy = false } = {},
-): EventLogRead {
+export function readEvents(root: string, { isForAll = false } = {}): EventLogRead {
   const files: HistoryFile[] = [];
   const read = (name: string) => {
     const file = path.join(historyDir(root), ...name.split('/'));
@@ -543,8 +536,7 @@ export function readEvents(
     }
   }
   for (const name of namesIn(path.join(historyDir(root), 'users'))) read(`users/${name}`);
-  const effective = includeConvertedLegacy ? files : withoutAlreadyConvertedLegacy(files, root);
-  return logOf(effective, isForAll ? undefined : root);
+  return logOf(files, isForAll ? undefined : root);
 }
 
 /**
@@ -569,31 +561,33 @@ export function logOf(
   return log;
 }
 
-/** The history that files make together: each entry once, things with one number told apart. */
+/**
+ * The history that files make together: each entry once, one that was converted from 0.1 too
+ * (`eachOnce`), things with one number told apart.
+ */
 function asRead(
   files: readonly HistoryFile[],
   root?: string,
   { withNames = true } = {},
 ): Pick<EventLogRead, 'events' | 'twice' | 'here'> {
-  const isAll02 = files.every((file) => is02HistoryFileName(file.name));
+  const lost = eachOnce(lostLines(files));
+  const isWhole = !lost.some(({ damaged }) => damaged);
+  const isAll02 = lost.every((file) => is02HistoryFileName(file.name));
   const known = new Set<string>();
   const isNew = ({ hash, eventId }: PalimtexEvent) => {
     const key = hash || eventId;
     return !known.has(key) && known.add(key);
   };
-  if (isAll02 && !files.some(isConflictCopy) && !files.some((file) => file.damaged)) {
-    const inTurn = files.map((file) => ({
-      name: file.name,
-      entries: file.entries.filter(isNew),
+  const { read, here } = withNames
+    ? readAsNamedNow(lost, root)
+    : { read: (entry: PalimtexEvent) => entry, here: undefined };
+  if (isAll02 && isWhole && !lost.some(isConflictCopy)) {
+    const told = lost.map(({ name, entries }) => ({
+      name,
+      entries: entries.filter(isNew).map(read),
     }));
-    const { read, here } = withNames
-      ? readAsNamedNow(files, root)
-      : { read: (entry: PalimtexEvent) => entry, here: undefined };
-    const told = inTurn.map(({ name, entries }) => ({ name, entries: entries.map(read) }));
     return { events: inOrder(told, false), twice: new Map(), here };
   }
-  const lost = lostLines(files);
-  const isWhole = !lost.some(({ damaged }) => damaged);
   const all = new Set(
     isWhole ? [] : files.flatMap(({ entries }) => entries.map(({ hash }) => hash)),
   );
@@ -610,9 +604,6 @@ function asRead(
         inTurn.map(({ entries }) => entries),
         files,
       );
-  const { read, here } = withNames
-    ? readAsNamedNow(files, root)
-    : { read: (entry: PalimtexEvent) => entry, here: undefined };
   const told = inTurn.map(({ name }, index) => ({
     name,
     entries: (isWhole ? lines[index]! : lines[index]!.filter((entry) => !isLost(entry))).map(read),
@@ -621,14 +612,18 @@ function asRead(
   return { events: isWhole ? events : withStandIns(events, lost), twice, here };
 }
 
-/** Every entry once, as it was written. */
-export function asWritten({ files }: Pick<EventLogRead, 'files'>): PalimtexEvent[] {
+/** Every entry of the files, as it was written, the first of those with one hash. */
+function everyEntry(files: readonly HistoryFile[]): PalimtexEvent[] {
   const entries = new Map<string, PalimtexEvent>();
   for (const file of files) {
     for (const entry of file.entries) if (!entries.has(entry.hash)) entries.set(entry.hash, entry);
   }
   return [...entries.values()];
 }
+
+/** Every entry once, as it was written. */
+export const asWritten = ({ files }: Pick<EventLogRead, 'files'>): PalimtexEvent[] =>
+  everyEntry(eachOnce(files));
 
 /**
  * Verify that each entry is as it was written and follows one that is there, with the number after
@@ -640,7 +635,7 @@ export function asWritten({ files }: Pick<EventLogRead, 'files'>): PalimtexEvent
 export function verifyChain(
   log: Pick<EventLogRead, 'files'>,
 ): { ok: true } | { ok: false; badSeq: number; isAtDamagedLines?: true } {
-  const entries = asWritten(log);
+  const entries = everyEntry(log.files);
   const afterDamaged = new Set(
     log.files.flatMap(({ entries: its, damaged = [] }) => damaged.map(({ after }) => its[after])),
   );
@@ -1645,7 +1640,7 @@ function countOnFrom(
 ): void {
   const before: NumbersGiven = {};
   for (const event of events) {
-    if (event.step !== undefined && !event.streamId?.startsWith(LEGACY_STREAM_PREFIX)) continue;
+    if (event.step !== undefined && !isConverted(event)) continue;
     for (const id of given(event)) {
       const kind = idKindOf(id);
       if (kind) before[kind] = Math.max(before[kind] ?? 0, idNumberOf(id));

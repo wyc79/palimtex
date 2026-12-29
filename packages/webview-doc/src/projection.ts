@@ -68,7 +68,7 @@ const MATH_ENVS = new Set([
   'displaymath',
 ]);
 
-const TABLE_ENVS = new Set([
+export const TABLE_ENVS = new Set([
   'table',
   'table*',
   'sidewaystable',

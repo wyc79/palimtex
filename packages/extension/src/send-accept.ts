@@ -27,6 +27,7 @@ import {
   sha256,
 } from '@palimtex/core';
 import { cleanUpAfterRender } from './archive-settings.js';
+import { asOwnDoing } from './own-changes.js';
 import { projectFiles } from './project-updates.js';
 import { palimtexOutputChannel } from './render-progress.js';
 import { tellKeptFiles } from './replaced-files.js';
@@ -159,7 +160,9 @@ function acceptAll(
   revisionIds: string[],
 ): AcceptRevisionsResult {
   try {
-    return acceptRevisions(projectRoot, actor, revisionIds, { reason: REASON });
+    return asOwnDoing(projectRoot, () =>
+      acceptRevisions(projectRoot, actor, revisionIds, { reason: REASON }),
+    );
   } catch (error) {
     const { syscall, code, path: file = '' } = error as NodeJS.ErrnoException;
     if (syscall === undefined) throw error;

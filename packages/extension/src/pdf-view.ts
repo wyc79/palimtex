@@ -115,6 +115,7 @@ import {
 } from './compile-manager.js';
 import { askAgentAbout } from './ask-agent.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
+import { asOwnDoing } from './own-changes.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
 import {
   acceptRevisionsFromView,
@@ -2465,7 +2466,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     // The check before accepting reads what PDF View's banner reads; it may wait for a file, and
     // nothing is accepted before it is done.
     const result = await projectFiles(root).run((readFile) =>
-      makeProposedPdfOriginal(root, actor, buildId, { readFile, withoutCleanup: true }),
+      asOwnDoing(root, () =>
+        makeProposedPdfOriginal(root, actor, buildId, { readFile, withoutCleanup: true }),
+      ),
     );
     await this.callbacks.onStateMutated(root, { resyncDocs: true });
     const accepted = plural(result.acceptedRevisionIds.length, 'suggestion');

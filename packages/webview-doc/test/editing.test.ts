@@ -1,8 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Fragment, Slice } from 'prosemirror-model';
 import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { Revision } from '@palimtex/core';
 import { applyOps, type SourceOp } from '@palimtex/core/browser';
@@ -793,5 +795,140 @@ describe('KF-D189 (207): &, #, _, ^ typed among words in Editing are written as 
     expect(cite.getSource()).toContain(
       '\\cite{smith_2020} \\ref{sec_1} \\foo[opt_1]{arg_1#2} \\^o',
     );
+  });
+});
+
+describe('KF-D196: a sign typed in LaTeX written by hand stays as typed, however often it is drawn', () => {
+  const PAPER = 'One pot here.\n\nTwo cups.\n';
+  /** What is typed; with what the file has, where that is not the same. */
+  const AS_TYPED: Array<string | [string, string]> = [
+    // Code.
+    '\\verb|a_b|',
+    '\\verb*+a&b+',
+    '\\verb_a#b_',
+    '\\lstinline|a_b|',
+    '\\lstinline[language=C]|a_b|',
+    '\\lstinline[language=C]{a_b}',
+    '\\mintinline{c}|a_b|',
+    // Names and files.
+    '\\includegraphics{fig_one.png}',
+    '\\includegraphics[width=0.5\\textwidth]{fig_one.png}',
+    '\\input{sec_two}',
+    '\\label{sec:a_b}',
+    '\\ref{fig:a_b}',
+    '\\cite{amber_2020}',
+    '\\cite[p.~5]{amber_2020}',
+    '\\url{http://a.b/c_d#e}',
+    '\\href{http://a.b/c_d}{the site}',
+    ['\\href{http://a.b/c_d}{A&B}', '\\href{http://a.b/c_d}{A\\&B}'],
+    '\\newcommand{\\x}[2]{#1_#2}',
+    '\\renewcommand{\\vec}[1]{\\mathbf{#1}}',
+    '\\def\\y#1#2{#1_#2}',
+    '\\foo[opt_1]{arg_1}{arg#2}',
+    // Formulas.
+    '$x_i^2$',
+    '\\(a_b\\)',
+    '\\[a^2\\]',
+    '\\begin{equation} a_b = c^2 \\end{equation}',
+    '\\begin{align} a &= b_1 \\\\ c &= d^2 \\end{align}',
+    '\\begin{gather*} a_b \\end{gather*}',
+    '\\begin{verbatim} a_b & c \\end{verbatim}',
+    // Between cells an & is LaTeX's own; in them there are words.
+    '\\begin{tabular}{ll} a & b \\\\ c & d \\end{tabular}',
+    [
+      '\\begin{tabular}{l} a_b & #1 \\end{tabular}',
+      '\\begin{tabular}{l} a\\_b & \\#1 \\end{tabular}',
+    ],
+    ['\\begin{quote} A&B \\end{quote}', '\\begin{quote} A\\&B \\end{quote}'],
+    // A sign that is one already.
+    'A\\&B',
+    'r\\^{o}le',
+  ];
+  const CASES = AS_TYPED.map((one) => (typeof one === 'string' ? ([one, one] as const) : one));
+  /**
+   * The file once `keys` are typed, the page drawn anew after those that `isDrawn` says; not in the
+   * middle of a command's name, which is in the text once it is whole (KF-D167).
+   */
+  const typed = (page: Page, keys: string, isDrawn: () => boolean) => {
+    [...keys].forEach((key, i) => {
+      page.typeKeys(key);
+      if (!/(?<!\\)\\[A-Za-z]*$/.test(keys.slice(0, i + 1)) && isDrawn()) page.drawn();
+    });
+    return page.text;
+  };
+
+  it.each(CASES)('%s among words, and words after it', (keys, latex) => {
+    const file = PAPER.replace('pot', () => `pot ${latex} R\\&D x\\_1`);
+    for (const isDrawn of [() => true, () => false]) {
+      const page = new Page(PAPER, { nativePlugins: true }).at('pot');
+      expect(typed(page, ` ${keys} R&D x_1`, isDrawn)).toBe(file);
+    }
+  });
+
+  it.each(CASES)('%s in a paragraph of its own', (keys, latex) => {
+    for (const isDrawn of [() => true, () => false]) {
+      const page = new Page(PAPER, { nativePlugins: true }).at('here.').enter().drawn();
+      expect(typed(page, keys, isDrawn)).toBe(PAPER.replace('here.', () => `here.\n\n${latex}`));
+    }
+  });
+
+  it('whichever keys it is drawn anew between', () => {
+    fc.assert(
+      fc.property(fc.constantFrom(...CASES), fc.infiniteStream(fc.boolean()), (one, draws) => {
+        const page = new Page(PAPER, { nativePlugins: true }).at('pot');
+        const file = typed(page, ` ${one[0]} x_1`, () => draws.next().value);
+        expect(file).toBe(PAPER.replace('pot', () => `pot ${one[1]} x\\_1`));
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it.each([
+    ['\\begin{align}', 'a_1 &= b', 'a_1 &= b', '\\end{align}'],
+    ['\\begin{tabular}{ll}', 'a_1 & b', 'a\\_1 & b', '\\end{tabular}'],
+    ['\\[', 'a_1 = b', 'a_1 = b', '\\]'],
+    ['\\begin{quote}', 'A&B', 'A\\&B', '\\end{quote}'],
+  ])('%s, and Enter before what is in it', (begin, keys, latex, end) => {
+    const page = new Page(PAPER, { nativePlugins: true }).at('here.').enter().drawn();
+    for (const line of [begin, keys, end]) {
+      typed(page, line, () => true);
+      if (line !== end) page.enter().drawn();
+    }
+    expect(page.text).toBe(PAPER.replace('here.', () => ['here.', begin, latex, end].join('\n\n')));
+    page.at('Two');
+    expect(typed(page, ' x_1', () => true)).toContain('Two x\\_1 cups.');
+  });
+
+  it.each([
+    ['\\verb|a_b|', '|a_b'],
+    ['\\lstinline[language=C]|c_d|', '|c_d'],
+  ])('in %s that the paper has', (code, place) => {
+    const page = new Page(`Use ${code} here.\n`, { nativePlugins: true }).at(place);
+    expect(typed(page, '_x', () => true)).toBe(`Use ${code.slice(0, -1)}_x| here.\n`);
+    page.at('here');
+    expect(typed(page, ' R&D', () => true)).toContain('| here R\\&D.');
+  });
+
+  it.each([
+    '\\texttt{a\\_b}',
+    '\\texttt{50\\%}',
+    '\\texttt{Fig.~1}',
+    '\\cite{a\\_b}',
+    '\\underline{R\\&D}',
+    '\\underline{see \\cite{amber_2020}}',
+  ])('%s: what is a unit already when the command ends is still in it', (keys) => {
+    for (const isDrawn of [() => true, () => false]) {
+      const page = new Page(PAPER, { nativePlugins: true }).at('pot');
+      expect(typed(page, ` ${keys}`, isDrawn)).toBe(PAPER.replace('pot', () => `pot ${keys}`));
+    }
+  });
+
+  it('a # that begins a paragraph and was pasted, or is the paper’s, stays as it is', () => {
+    const pasted = new Page(PAPER, { nativePlugins: true }).at('here.').enter().drawn();
+    const words = palimtexSchema.nodes.paragraph.create(null, palimtexSchema.text('#tag'));
+    pasted.pasteSlice(new Slice(Fragment.from(words), 1, 1)).drawn();
+    expect(typed(pasted, 's on', () => true)).toBe(PAPER.replace('here.', 'here.\n\n#tags on'));
+    const paper = new Page('#tag here.\n', { nativePlugins: true }).at('here');
+    expect(typed(paper, ' now', () => true)).toBe('#tag here now.\n');
   });
 });

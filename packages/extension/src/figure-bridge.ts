@@ -28,6 +28,7 @@ import {
   toPosix,
   type UnsavedTexts,
 } from '@palimtex/core';
+import { asOwnDoing } from './own-changes.js';
 import {
   type EditorMode,
   makeInsertFigureOp,
@@ -206,7 +207,7 @@ export function insertFigureTransaction(
 
   const rev = proposed.revisions[0]!;
   if (mode === 'editing') {
-    acceptRevisions(absRoot, actor, [rev.revisionId]);
+    asOwnDoing(absRoot, () => acceptRevisions(absRoot, actor, [rev.revisionId]));
     return {
       batch: proposed.batch,
       revision: { ...rev, status: 'accepted' },

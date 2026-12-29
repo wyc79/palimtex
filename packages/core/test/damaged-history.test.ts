@@ -213,52 +213,30 @@ describe('KF-D154 one damaged line does not lock the history', () => {
           const damaged = fs.readFileSync(file);
           expect(bodies(root)).toEqual(all.filter((body) => !lost.includes(`"${body}"`)));
           expect(told(root)).toContain(`Line ${number} of palimtex/history/${name} cannot be read`);
-          // 0.2 writes to its own stream and never mutates the damaged 0.1 file; explicit conversion backs it up verbatim and keeps the damaged line.
+          // 0.2 never writes to it.
+          comment(ann, `After ${number} ${how}`);
+          expect(bodies(root)).toContain(`After ${number} ${how}`);
+          expect(fs.readFileSync(file).equals(damaged)).toBe(true);
+
+          // Converted while it is damaged: the file as it was is in the backup, and the line stays.
           const probe = tempDir();
           fs.cpSync(root, probe, { recursive: true });
-          const anchor = {
-            relPath: 'main.tex',
-            from: TEXT.indexOf('ferry'),
-            to: TEXT.indexOf('ferry') + 5,
-          };
-          createComment(probe, ann, { body: `After ${number} ${how}`, anchor });
-          expect([...readCurrentState(probe).comments.values()].map(({ body }) => body)).toContain(
-            `After ${number} ${how}`,
-          );
-          expect(fs.readFileSync(historyFile(probe, name)).equals(damaged)).toBe(true);
-          expect(told(probe)).toContain(
-            `Line ${number} of palimtex/history/${name} cannot be read`,
-          );
-
           convertLegacyHistory(probe);
+          expect(bodies(probe)).toEqual(bodies(root));
           expect(fs.existsSync(historyFile(probe, name))).toBe(false);
-          const backups = fs.readdirSync(
-            path.join(probe, 'palimtex', 'state', 'history-0.1-backup'),
-          );
-          expect(backups).toHaveLength(1);
-          expect(
-            fs
-              .readFileSync(
-                path.join(
-                  probe,
-                  'palimtex',
-                  'state',
-                  'history-0.1-backup',
-                  backups[0]!,
-                  ...name.split('/'),
-                ),
-              )
-              .equals(damaged),
-          ).toBe(true);
+          const backups = path.join(probe, 'palimtex', 'state', 'history-0.1-backup');
+          const [backup, ...more] = fs.readdirSync(backups);
+          expect(more).toEqual([]);
+          const kept = path.join(backups, backup!, ...name.split('/'));
+          expect(fs.readFileSync(kept).equals(damaged)).toBe(true);
           expect(told(probe)).toMatch(
             /Line \d+ of palimtex\/history\/users\/legacy-[a-f0-9]+\.jsonl cannot be read/,
           );
+
           fs.writeFileSync(file, whole);
+          all.push(`After ${number} ${how}`);
         }
       }
-      comment(ann, 'After all');
-      expect(bodies(root)).toContain('After all');
-      expect(fs.existsSync(file)).toBe(true);
     },
   );
 
@@ -309,20 +287,16 @@ describe('KF-D154 one damaged line does not lock the history', () => {
     fs.writeFileSync(file, `${before.join('\n')}\n${cut.slice(0, 200)}${next}\n`);
     expect(bodies(root)).toEqual(['Ann 1', 'Ben 1', 'Ann 2', 'Ben 2', 'Ann 3', 'The next one']);
     expect(told(root)).toContain(`Line ${lines.length} of palimtex/history/events.jsonl`);
-    // Writing while damaged keeps the 0.1 file untouched; explicit conversion backs up verbatim and keeps the damaged line.
+    comment(ann, 'Written since');
+    expect(told(root)).toContain(`Line ${lines.length} of palimtex/history/events.jsonl`);
+    // Converted while it is damaged, the line stays.
     const probe = tempDir();
     fs.cpSync(root, probe, { recursive: true });
-    createComment(probe, ann, {
-      body: 'Written on damaged',
-      anchor: { relPath: 'main.tex', from: TEXT.indexOf('ferry'), to: TEXT.indexOf('ferry') + 5 },
-    });
-    expect(bodies(probe)).toContain('Written on damaged');
-    expect(told(probe)).toContain(`Line ${lines.length} of palimtex/history/events.jsonl`);
     convertLegacyHistory(probe);
+    expect(bodies(probe)).toEqual(bodies(root));
     expect(told(probe)).toMatch(/users\/legacy-[a-f0-9]+\.jsonl cannot be read/);
-    // Two whole ones on one line, its line end lost: nothing is missing after repair and conversion.
+    // Two whole ones on one line, its line end lost: nothing is missing.
     fs.writeFileSync(file, `${before.join('\n')}\n${cut}`.replace(`\n${cut}`, `${cut}\n`));
-    comment(ann, 'Written since');
     expect(bodies(root)).toHaveLength(7);
     expect(describeDamagedLines(readEvents(root).files)).toBeUndefined();
   });

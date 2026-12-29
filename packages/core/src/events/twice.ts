@@ -1,5 +1,6 @@
 import type { RevisionBatch } from '../revisions/types.js';
 import type { HistoryFile, PalimtexEvent } from './index.js';
+import { isConverted } from './convert-01.js';
 import { isLost, mayBeNone } from './damaged-lines.js';
 import {
   type IdKind,
@@ -11,7 +12,7 @@ import {
   renameIds,
 } from './ids.js';
 import { MAKES, madeBy } from './order.js';
-import { lastRead, markedCount } from './seen.js';
+import { lastRead, markedCount, markedHash } from './seen.js';
 
 /**
  * Two things with one number, told apart. Versions before 0.2 gave a number twice when a clock was
@@ -27,6 +28,9 @@ import { lastRead, markedCount } from './seen.js';
  *   one that kept the number among those its writer had read. Otherwise the one that kept it.
  * - 0.1 added the entries of an inner folder after the latest one of each person, whatever their
  *   times: those follow an entry of the project around it, and mean things that were added so too.
+ *
+ * What was converted from 0.1 (`convert-01.ts`) was told apart then: beside a file of 0.1 that comes
+ * later it keeps its numbers, whatever the times, and its entries mean what they say.
  *
  * Where that leaves more than one, the entry says so (`unsure`): it goes with the likeliest, and
  * nobody is told that it is certain, nor does it decide anything (`projectState`).
@@ -123,7 +127,7 @@ export function tellApart(
 
 /** What stood on a damaged line of a file of 0.1: what 0.2 numbers has a number of its own. */
 const isLostOf01 = (event: PalimtexEvent): boolean =>
-  isLost(event) && !/^(w|merged)-/.test(event.streamId ?? '');
+  isLost(event) && !isConverted(event) && !/^(w|merged)-/.test(event.streamId ?? '');
 
 /**
  * Whether an entry was lost that the next one in its file does not follow: the two were written
@@ -486,6 +490,7 @@ class Twice {
     const read = new Map<string, PalimtexEvent>();
     this.alongChains((event, near) => {
       const made = this.madeIn.get(event.hash) ?? [];
+      if (isConverted(event)) return made;
       const unsure: Record<string, string[]> = {};
       const payload = renameIds(event.payload, (id) => {
         const meant = this.certainly(this.meantBy(event, id, made, near), id);
@@ -553,10 +558,12 @@ class Twice {
 
   /**
    * Whether an entry is dated before the one it follows, as those of an inner folder are. 0.1 added
-   * them to each person's file; in the shared one the chain alone says what is meant.
+   * them to each person's file; in the shared one the chain alone says what is meant, and in a
+   * converted one that is said already.
    */
-  private isAdded({ streamId, prevHash, at }: PalimtexEvent): boolean {
-    return streamId !== undefined && (this.byHash.get(prevHash)?.at ?? '') > at;
+  private isAdded(event: PalimtexEvent): boolean {
+    if (event.streamId === undefined || isConverted(event)) return false;
+    return (this.byHash.get(event.prevHash)?.at ?? '') > event.at;
   }
 
   /** The thing whose number and code `id` has: `C-9c1e-003`, also where it is `C003` by now. */
@@ -595,7 +602,13 @@ class Twice {
         return mark !== undefined && line !== undefined && markedCount(mark) > line.after;
       });
     }
+    const marks = Object.values(read).flatMap((mark) => markedHash(mark) ?? []);
+    /** Read in the file of 0.1 it was converted from: that one, or a later entry there. */
+    const isReadBefore = ({ actor, legacyHash }: PalimtexEvent) =>
+      actor.fromComputer === other.actor.fromComputer &&
+      marks.some((mark) => legacyHash?.startsWith(mark));
     return this.placesOf(other).some(([{ name, entries, damaged }, at]) => {
+      if (isConverted(other) && entries.slice(at).some(isReadBefore)) return true;
       const last = read[name] && lastRead(read[name], entries, damaged);
       if (!last) return false;
       // With more before it than there were, the lines of another git branch are among them.
@@ -625,15 +638,18 @@ class Twice {
   }
 }
 
+/** As they were made; what was converted has its number for good. */
 const inOrderMade = (things: readonly Thing[]): Thing[] =>
-  [...things].sort((a, b) =>
-    a.entry.at === b.entry.at
-      ? a.entry.hash < b.entry.hash
-        ? -1
-        : 1
-      : a.entry.at < b.entry.at
-        ? -1
-        : 1,
+  [...things].sort(
+    (a, b) =>
+      Number(isConverted(b.entry)) - Number(isConverted(a.entry)) ||
+      (a.entry.at === b.entry.at
+        ? a.entry.hash < b.entry.hash
+          ? -1
+          : 1
+        : a.entry.at < b.entry.at
+          ? -1
+          : 1),
   );
 
 function codedNumber(

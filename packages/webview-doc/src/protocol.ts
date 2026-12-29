@@ -82,6 +82,13 @@ export type HostToWebviewMessage =
        * text from before a later one is on its way back, and is not shown over it (KF D133).
        */
       editId?: number;
+      /**
+       * How often anybody but the person at this window has changed the file since the view was
+       * opened. The same as with the text before: what differs is the person's own doing (a
+       * suggestion they accepted, words typed in Source), and no change from outside (KF D195).
+       * Without it, every difference is taken for one.
+       */
+      changesByOthers?: number;
       baseSha256: string;
       /**
        * The file can be read and commented on and not changed (it is not UTF-8): why, and what the

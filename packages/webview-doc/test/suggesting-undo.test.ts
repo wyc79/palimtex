@@ -106,7 +106,7 @@ describe('KF-D133 undo and redo in Suggesting', () => {
     expect(view.redo().stored().open()).toEqual(['slow > old', ' >  here']);
   });
 
-  it('stops ⌘Z at an accepted suggestion, keeping stored suggestions in other paragraphs', () => {
+  it('takes back one’s own after another of them was accepted, never the accepted one', () => {
     for (const [words, by] of [
       ['slow', 'old'],
       ['slow', 'rather old and dented'],
@@ -119,13 +119,15 @@ describe('KF-D133 undo and redo in Suggesting', () => {
         expect(view.text).toBe(PLAIN.replace('twice', '[-twice-]{+once+}'));
       });
       expect(view.text).toBe(accepted.replace('twice', '[-twice-]{+once+}'));
-      // ⌘Z stops at the accept (.source change).
-      expect(view.undo().stored().text).toBe(accepted.replace('twice', '[-twice-]{+once+}'));
+      expect(view.undo().stored().text).toBe(accepted);
+      expect(view.undo().text).toBe(accepted);
+      expect(view.redo().text).toBe(accepted.replace('twice', '[-twice-]{+once+}'));
       expect(view.stored().open()).toEqual(['twice > once']);
+      expect(view.settled).toEqual(['taken back: once']);
     }
   });
 
-  it('stores what is typed between an accept and its text, and stops ⌘Z at the reload', () => {
+  it('stores and takes back what is typed between an accept and its text', () => {
     const view = new Suggesting().arrives(['The slow', 'One']).select('twice').type('once');
     view.decide('One', 'accepted', () => {
       view.stored();
@@ -139,10 +141,8 @@ describe('KF-D133 undo and redo in Suggesting', () => {
     expect(view.text).toBe(both);
     expect(view.stored().open()).toEqual(['twice > once', ' >  here']);
     expect(view.refused).toBe(0);
-    // ⌘Z stops at the .source change delivered by reload; typing after reload can still be undone.
-    expect(view.undo().stored().text).toBe(both);
-    view.after('person').type(' else').stored();
-    expect(view.undo().stored().text).toBe(both);
+    expect(view.undo().undo().stored().text).toBe(accepted);
+    expect(view.open()).toEqual([]);
   });
 
   it('keeps one’s own stored suggestion in its place when a pull changes the words right beside it (I1b)', () => {
