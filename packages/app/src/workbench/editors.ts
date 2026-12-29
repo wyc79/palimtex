@@ -57,6 +57,8 @@ export interface EditorAreaDeps {
   noteOf(uri: UriDto): MarkdownDeps | undefined;
   /** The host could not save a file. */
   notSaved(label: string): void;
+  /** ⌘S or Save All is done, and every file is saved; also when nothing was unsaved. */
+  savedAsAsked?(): void;
   /** A picture of the folder as a data URL. */
   picture(uri: UriDto): Promise<string | undefined>;
   focusState(): TabsStateDto['focus'];
@@ -433,25 +435,41 @@ export class EditorArea {
    * so when a file could not be saved; whether all were.
    */
   async save(uri?: UriDto): Promise<boolean> {
-    if (!uri && this.dirtyUris().length > 0) return this.saveAll();
-    const target = uri ?? this.shown?.uri;
-    if (!target) return false;
-    const key = uriKey(target);
-    const saved = await this.deps
-      .host()
-      ?.request<boolean>(HostMethods.docSave, { uri: target })
-      .catch(() => false);
-    const holdsText = (view: OpenView) =>
-      (view.kind === 'text' || view.dirty) && view.uri && uriKey(view.uri) === key;
-    if (saved === false && this.views.some(holdsText))
-      this.deps.notSaved(target.path.split('/').pop() ?? target.path);
-    return saved === true;
+    if (uri) return (await this.saveFile(uri)) === 'saved';
+    if (this.dirtyUris().length > 0) return this.saveAll();
+    const done = this.shown?.uri ? await this.saveFile(this.shown.uri) : 'nothing to save';
+    if (done !== 'not saved') this.answer();
+    return done === 'saved';
   }
 
+  /** ⌘S with something unsaved, and Save All. */
   async saveAll(): Promise<boolean> {
     let all = true;
     for (const uri of this.dirtyUris()) all = (await this.save(uri)) && all;
+    if (all) this.answer();
     return all;
+  }
+
+  /** Nothing to save: the file has no text here, as a picture. */
+  private async saveFile(uri: UriDto): Promise<'saved' | 'not saved' | 'nothing to save'> {
+    const key = uriKey(uri);
+    const saved = await this.deps
+      .host()
+      ?.request<boolean>(HostMethods.docSave, { uri })
+      .catch(() => false);
+    if (saved) return 'saved';
+    const holdsText = (view: OpenView) =>
+      (view.kind === 'text' || view.dirty) && view.uri && uriKey(view.uri) === key;
+    // Otherwise the person was told why, or left it as it is.
+    if (saved !== false) return 'not saved';
+    if (!this.views.some(holdsText)) return 'nothing to save';
+    this.deps.notSaved(uri.path.split('/').pop() ?? uri.path);
+    return 'not saved';
+  }
+
+  /** Typed on meanwhile, there is something unsaved again. */
+  private answer(): void {
+    if (this.dirtyUris().length === 0) this.deps.savedAsAsked?.();
   }
 
   // -------------------------------------------------------------------------------------------

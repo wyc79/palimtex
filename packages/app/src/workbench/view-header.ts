@@ -1,17 +1,18 @@
 /**
- * The middle's header: the Document, PDF and Source switch, what is shown (a dot while it has
- * unsaved changes; a close button on anything that is not a view of the paper; Add to the paper
- * on a .tex file no document reads, KF D83), and the window's actions: Refresh, which says what it
+ * The middle's header: the Document, PDF and Source switch, what is shown and whether it is saved
+ * (KF D199; a close button on anything that is not a view of the paper; Add to the paper on a .tex
+ * file no document reads, KF D83), and the window's actions: Refresh, which says what it
  * found (KF D130), Settings and Send to Agent (KF D55), with how much waits to be sent (KF D87).
  */
 import type { Contributions } from '../shared/contributions.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
-import type { PaperDto, RefreshSaysDto } from '../shared/protocol.js';
+import type { PaperDto, RefreshSaysDto, UriDto } from '../shared/protocol.js';
 import type { CommandService, ContextKeys } from './commands.js';
 import { h, iconButton } from './dom.js';
 import type { OpenView } from './editors.js';
 import { baseName } from './labels.js';
 import { RefreshButton } from './refresh-button.js';
+import { SavedMark } from './saved-mark.js';
 import {
   buttonLabel,
   headerCommands,
@@ -21,7 +22,7 @@ import {
   sendTitle,
   waitingCount,
 } from './title-actions.js';
-import { paperViewOf, viewName } from './views.js';
+import { paperViewOf, savedState, unsavedElsewhere, viewName } from './views.js';
 
 /** Set by the extension: the comments and replies the next Send to Agent takes. */
 const UNSENT_KEY = 'palimtex.unsent';
@@ -46,7 +47,7 @@ export class ViewHeader {
   private readonly switchButtons = new Map<PaperView, HTMLButtonElement>();
   private readonly switchElement: HTMLDivElement;
   private readonly name: HTMLSpanElement;
-  private readonly unsaved: HTMLSpanElement;
+  private readonly mark: SavedMark;
   private readonly unsavedBehind: HTMLSpanElement;
   private readonly closeButton: HTMLButtonElement;
   private readonly addButton: HTMLButtonElement;
@@ -76,7 +77,7 @@ export class ViewHeader {
       this.switchElement.append(button);
     }
     this.name = h('span', { class: 'view-name' });
-    this.unsaved = h('span', { class: 'unsaved-dot hidden', title: 'Unsaved changes' });
+    this.mark = new SavedMark(deps.shortcut('cmdorctrl+s'));
     this.unsavedBehind = h('span', {
       class: 'unsaved-behind hidden',
       title: `Save with ${deps.shortcut('cmdorctrl+s')}`,
@@ -93,7 +94,7 @@ export class ViewHeader {
     });
     title.append(
       this.switchElement,
-      h('div', { class: 'view-label' }, this.name, this.unsaved, this.closeButton),
+      h('div', { class: 'view-label' }, this.name, this.mark.element, this.closeButton),
       this.unsavedBehind,
       this.addButton,
     );
@@ -102,22 +103,22 @@ export class ViewHeader {
       () => void deps.commands.run(REFRESH_COMMAND),
       deps.shortcut('cmdorctrl+r'),
     );
-    actions.append(this.refresh.said, this.actions);
+    actions.append(this.refresh.said, this.mark.said, this.actions);
     deps.context.onChange((key) => {
       if (key === UNSENT_KEY || key === TO_CHECK_KEY) this.renderActions();
     });
   }
 
   /**
-   * `unused`: what is shown, when it is a .tex file no document reads. `unsavedBehind`: the
-   * unsaved text not shown, in words.
+   * `unused`: what is shown, when it is a .tex file no document reads. `files`: this window's that
+   * are not saved, and whether a save takes long.
    */
   update(
     active: OpenView | undefined,
     unseen: readonly PaperView[],
     hasPaper: boolean,
-    unused?: UnusedFile,
-    unsavedBehind = '',
+    unused: UnusedFile | undefined,
+    files: { unsaved: readonly UriDto[]; isSaving: boolean },
   ): void {
     const shown = paperViewOf(active);
     this.switchElement.classList.toggle('hidden', !hasPaper);
@@ -127,7 +128,10 @@ export class ViewHeader {
     }
     this.name.textContent = active ? viewName(active.label) : '';
     this.name.title = active?.uri?.path ?? '';
-    this.unsaved.classList.toggle('hidden', !active?.dirty);
+    this.mark.element.classList.toggle('hidden', !hasPaper);
+    const state = savedState({ hasPaper, shown: active?.uri, unsaved: files.unsaved });
+    this.mark.show(state, files.isSaving);
+    const unsavedBehind = unsavedElsewhere(active?.uri, files.unsaved);
     this.unsavedBehind.textContent = unsavedBehind;
     this.unsavedBehind.classList.toggle('hidden', !unsavedBehind);
     this.closeButton.classList.toggle('hidden', !active || shown !== undefined);
@@ -143,6 +147,11 @@ export class ViewHeader {
         : `The paper does not read ${name} yet. This suggests the line that puts it in.`;
     }
     this.renderActions();
+  }
+
+  /** ⌘S is done: the check answers it. */
+  savedAsAsked(): void {
+    this.mark.answer();
   }
 
   /** What Refresh does, or found. */
