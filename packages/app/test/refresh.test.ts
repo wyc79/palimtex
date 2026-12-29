@@ -743,37 +743,44 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
       isReplaced: fc.boolean(),
     });
     const plain = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
-    await fc.assert(
-      fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 5 }), async (steps) => {
-        for (const { name, size, isReplaced } of steps) {
-          what[name](size, isReplaced);
-          await refresh();
-          const log = readEvents(folder);
-          // Opening it checks what is in the history against the files, as a look does unrecorded.
-          const { state } = stateAsFilesAre(folder, log);
-          const afresh = buildSidebarSnapshot(folder, {
-            ...{ log, state, includeVerify: false, sections: true, me: me().name },
-          });
-          expect(plain({ ...cards(), verifyReport: null })).toEqual(
-            plain({ ...afresh, verifyReport: null }),
-          );
-          const inView = postedTo(view)
-            .filter(({ type }) => type === 'state.update' || type === 'document.load')
-            .at(-1)!;
-          const inMain = [...state.comments.values()].filter(
-            ({ anchor }) => anchor.current.relPath === 'main.tex',
-          );
-          const marks = (comments: Comment[]) =>
-            comments
-              .filter(({ anchor }) => anchor.current.relPath === 'main.tex')
-              .map(({ body, status, anchor }) => ({ body, status, current: anchor.current }));
-          expect(plain(marks(inView.comments as Comment[]))).toEqual(
-            plain(marks(placeComments(folder, inMain))),
-          );
-        }
-      }),
-      { numRuns: 25 },
-    );
+    try {
+      await fc.assert(
+        fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 5 }), async (steps) => {
+          for (const { name, size, isReplaced } of steps) {
+            what[name](size, isReplaced);
+            await refresh();
+            const log = readEvents(folder);
+            // Opening it checks what is in the history against the files, as a look does unrecorded.
+            const { state } = stateAsFilesAre(folder, log);
+            const afresh = buildSidebarSnapshot(folder, {
+              ...{ log, state, includeVerify: false, sections: true, me: me().name },
+            });
+            expect(plain({ ...cards(), verifyReport: null })).toEqual(
+              plain({ ...afresh, verifyReport: null }),
+            );
+            const inView = postedTo(view)
+              .filter(({ type }) => type === 'state.update' || type === 'document.load')
+              .at(-1)!;
+            const inMain = [...state.comments.values()].filter(
+              ({ anchor }) => anchor.current.relPath === 'main.tex',
+            );
+            const marks = (comments: Comment[]) =>
+              comments
+                .filter(({ anchor }) => anchor.current.relPath === 'main.tex')
+                .map(({ body, status, anchor }) => ({ body, status, current: anchor.current }));
+            expect(plain(marks(inView.comments as Comment[]))).toEqual(
+              plain(marks(placeComments(folder, inMain))),
+            );
+          }
+        }),
+        { numRuns: 25 },
+      );
+    } finally {
+      put(his, latest, false);
+      fs.rmSync(copy, { force: true });
+      fs.writeFileSync(main, TEXT);
+      await refresh();
+    }
   }, 60_000);
 
   it('Proposal D: Refresh never converts a 0.1 history, while explicit open converts once and shows one notice', async () => {

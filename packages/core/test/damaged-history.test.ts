@@ -1061,13 +1061,13 @@ describe('KF-D194 quiet history corruption guard', () => {
       const id = p.suggest('noon', 'dawn');
       choose(p.root, 'allowed');
       const older = fs.readFileSync(settings(p.root));
-      const offEntry = entryAfter(undefined, 'ben-first', {
+      const offEntry = entryAfter(undefined, 'w-benfirst', {
         seq: 1,
         type: 'settings.agent_decisions_set',
         actor: ben,
         payload: { delegatedDecisions: 'off' },
       });
-      const followEntry = entryAfter(offEntry, 'ben-first', {
+      const followEntry = entryAfter(offEntry, 'w-benfirst', {
         seq: 2,
         type: 'comment.created',
         actor: ben,
@@ -1086,7 +1086,7 @@ describe('KF-D194 quiet history corruption guard', () => {
           },
         },
       });
-      const benFirstFile = path.join(p.root, 'palimtex', 'history', 'users', 'ben-first.jsonl');
+      const benFirstFile = path.join(p.root, 'palimtex', 'history', 'users', 'w-benfirst.jsonl');
       const wholeFirst = `${JSON.stringify(offEntry)}\n${JSON.stringify(followEntry)}\n`;
       fs.writeFileSync(benFirstFile, wholeFirst);
       fs.writeFileSync(settings(p.root), older);
