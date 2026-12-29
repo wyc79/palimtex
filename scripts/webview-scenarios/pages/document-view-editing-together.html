@@ -86,13 +86,12 @@
             await clickLast();
             const now = bens(afterCard(text, 'It costs \\$5. Or more.'));
             await isFile(now, `${name}, a click elsewhere`);
+            // Under Proposal C (KF-D192), ⌘Z undoes typing after `others(bens)` and then stops there.
             await press('z');
-            await isFile(now.replace(' Or more.', ''), `⌘Z on ${name}`);
+            const afterUndo = bens(afterCard(text, 'It costs \\$5.'));
+            await isFile(afterUndo, `⌘Z on ${name} undoes up to outside change`);
             await press('z');
-            await isFile(bens(text), `the second ⌘Z on ${name}`);
-            await press('y');
-            await press('y');
-            await isFile(now, `⌘Y on ${name}`);
+            await isFile(afterUndo, `second ⌘Z on ${name} stops at outside change`);
           }
         },
       );
@@ -164,16 +163,14 @@
           await step('cups.', 'cups. More.', 'typed on');
           await others((file) => `Ben adds a line.\n\n${file}`);
           const isAt = async (i, when) => isFile(`Ben adds a line.\n\n${steps[i]}`, when);
-          for (let i = steps.length - 2; i >= 0; i--) {
-            await press('z');
-            await isAt(i, `⌘Z, ${i} left`);
-          }
+          // Under Proposal C (KF-D192), ⌘Z stops at `others`.
           await press('z');
-          await isAt(0, 'one ⌘Z more');
-          for (let i = 1; i < steps.length; i++) {
-            await press('y');
-            await isAt(i, `⌘Y, ${i} back`);
-          }
+          await isAt(steps.length - 1, '⌘Z stops at outside change');
+          // Post-outside typing is still undoable step by step.
+          await select('More.', { after: true });
+          await type(' End.');
+          await press('z');
+          await isAt(steps.length - 1, '⌘Z undoes post-outside typing');
           await settled();
           check(host.refused === 0, `${host.refused} edits refused`);
         },

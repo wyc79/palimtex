@@ -124,7 +124,7 @@
       );
 
       scenario(
-        'KF-D167 v12: a co-author changes the text while a command is half typed in Suggesting',
+        'KF-D167 v12: a co-author changes another paragraph while a command is half typed in Suggesting (same paragraph drops cleanly)',
         async () => {
           for (const where of ['Two cups.', 'It sang.']) {
             const relPath = await load('It sang.\n\nTwo cups.\n');
@@ -133,11 +133,21 @@
             await changeText((text) => text.replace(where, `Now ${where}`));
             await typeKeys('note and on.', 60);
             check(!document.querySelector('.palimtex-cmd-preedit'), 'letters wait in the menu');
-            const now = 'It sang. Hot \\footnote and on.\n\nTwo cups.\n'.replace(
-              where,
-              `Now ${where}`,
-            );
+            const now =
+              where === 'Two cups.'
+                ? 'It sang. Hot \\footnote and on.\n\nNow Two cups.\n'
+                : 'Now It sang.note and on.\n\nTwo cups.\n';
             await isAccepted(relPath, now, where);
+            const banner = document.querySelector('.palimtex-banner-conflict');
+            if (where === 'It sang.') {
+              check(
+                banner &&
+                  getComputedStyle(banner).display !== 'none' &&
+                  banner.textContent.includes('Hot'),
+                `same-paragraph collision should show dropped typing: ${banner?.textContent}`,
+              );
+              banner.querySelector('button')?.click();
+            }
           }
         },
       );

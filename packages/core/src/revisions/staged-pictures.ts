@@ -7,7 +7,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { hasLostLines } from '../events/damaged-lines.js';
+import { hasHistoryGap } from '../events/seen.js';
 import { type EventLogRead, type ProjectedState, withEventLock } from '../events/index.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { stagedAssetPath, toPosix } from '../util/paths.js';
@@ -61,7 +61,7 @@ export function removeStagedPictures(
       }
     }
   };
-  const isHeld = hasLostLines(log.files);
+  const isHeld = hasHistoryGap(log.files);
   if (!isHeld && !isNoted) return remove(free);
   try {
     withEventLock(root, () => {

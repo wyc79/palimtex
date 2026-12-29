@@ -143,12 +143,13 @@ import {
   asInFile,
   blocksAfter,
   changesMade,
+  collisionBannerMessage,
   drawnAnew,
   endOfChanges,
   formatsAfter,
   formatsChosen,
   hadLoneDollar,
-  othersText,
+  resolveEditingOutsideChange,
   selectionAfter,
   selectionOver,
   textOfPage,
@@ -1303,10 +1304,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   conflictBanner.className = 'palimtex-banner-conflict';
   conflictBanner.style.display = 'none';
   const conflictBannerMsg = document.createElement('span');
+  let hasConflictNote = false;
   const conflictDismiss = document.createElement('button');
   conflictDismiss.type = 'button';
   conflictDismiss.textContent = 'Dismiss';
   conflictDismiss.addEventListener('click', () => {
+    hasConflictNote = false;
     conflictBanner.style.display = 'none';
   });
   conflictBanner.append(conflictBannerMsg, conflictDismiss);
@@ -2440,6 +2443,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   /** Told over the text, until it is dismissed. */
   const say = (words: string) => {
+    notStored = null;
+    hasConflictNote = true;
     conflictBannerMsg.textContent = words;
     conflictBanner.style.display = 'flex';
   };
@@ -3008,6 +3013,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (offset !== undefined)
       cursor ??= resolveSourceRangeToPmRange(currentProj, offset, offset, doc)?.from;
     showDoc(doc, cursor, offset !== undefined);
+    if (currentMode === 'suggesting') showSuggestingCollision();
   };
 
   const suggested = new SuggestedText();
@@ -3040,10 +3046,26 @@ export function mountDocumentWebview(container: HTMLElement): void {
     isOwn: (op) => suggestedHere.has(op.opId),
   });
 
+  const showSuggestingCollision = (): boolean => {
+    const dropped = suggested.consumeCollision();
+    if (dropped === null) return false;
+    modeToCome = null;
+    modeSelect.value = currentMode;
+    if (!suggested.isHeld && notStored && notStored !== UNREADABLE) sayNotStored(null);
+    say(collisionBannerMessage('suggesting', dropped));
+    if (suggestFlushTimer && !suggested.heldIn(view.state.doc)) {
+      clearTimeout(suggestFlushTimer);
+      suggestFlushTimer = null;
+      draftBadge.style.display = 'none';
+    }
+    return true;
+  };
+
   /** The host's text or suggestions changed: draw what is not shown yet, and keep what is typed. */
-  const readSuggested = (reply?: SuggestSyncReply) => {
+  const readSuggested = (reply?: SuggestSyncReply): boolean => {
     const created = reply && new Set(reply.created.map((rev) => rev.revisionId));
     const now = { ...hostText(), ...(created ? { created, refused: reply.refused } : {}) };
+    let collided = false;
     readable(() => {
       const doc = suggested.read(now, view.state.doc);
       currentProj = suggested.proj;
@@ -3052,7 +3074,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const patch = patchRevisionIdsOnMarks(view.state, currentProj, currentRelPath, marked);
       if (patch)
         view.updateState(view.state.apply(patch.setStoredMarks(formatsChosen(view.state))));
+      collided = showSuggestingCollision();
     });
+    return collided;
   };
 
   const initSuggestingController = () => {
@@ -3089,6 +3113,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
     if (why === notStored && !stays) return;
     notStored = why;
+    if (!why && hasConflictNote) return;
+    if (why) hasConflictNote = false;
     conflictBannerMsg.textContent = `${why ?? ''}${stays ? STAYS : ''}`;
     conflictBanner.style.display = why ? 'flex' : 'none';
   };
@@ -4313,21 +4339,38 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const theirs = sameFile ? textChanges(sentText ?? currentSource, msg.text) : [];
         // LaTeX typed in an equation's box is sent as it was typed: the text with both comes back.
         if (theirs.length > 0 && currentMode === 'editing' && sendLatexTyped()) return;
-        // A word that was being composed when the text changed: in its place in the new one.
+        // Proposal C (KF-D192): keep unsent typing in untouched paragraphs, drop colliding
+        // typing in changed paragraphs with a calm banner, and stop ⌘Z at outside changes.
         const typed = sameFile && currentMode === 'editing' ? unsentChanges() : [];
-        const typedAfter = changesAfter(typed, theirs);
-        if (!typedAfter) {
-          sendTypedEdits('');
-          return;
-        }
+        const resolved = sameFile
+          ? resolveEditingOutsideChange({
+              currentSource,
+              sentText,
+              nextSource: msg.text,
+              typed,
+              editHistory,
+              textOfOthers,
+            })
+          : {
+              theirs,
+              keptTyped: [],
+              hasCollision: false,
+              droppedWords: null,
+              nextEditHistory: new EditHistory(),
+              nextTextOfOthers: msg.text,
+            };
+        const typedAfter = resolved.keptTyped;
+        editHistory = resolved.nextEditHistory;
+        textOfOthers = resolved.nextTextOfOthers;
         if (!sameFile) {
-          editHistory = new EditHistory();
-          textOfOthers = msg.text;
-        } else if (theirs.length > 0) {
-          editHistory = editHistory.follow(theirs);
-          textOfOthers = othersText(textOfOthers, sentText ?? currentSource, theirs);
+          hasConflictNote = false;
+          conflictBanner.style.display = 'none';
         }
         sentText = null;
+        if (resolved.hasCollision) {
+          editedHere = null;
+          say(collisionBannerMessage('editing', resolved.droppedWords ?? ''));
+        }
         const wordsBefore = currentSelection?.exactText;
         if (sameFile) setSource(msg.text);
         // The box stays as it is while its words do, wherever the person is by now: a look brings
@@ -4384,8 +4427,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
         if (!sameFile) syncTracker.documentReloaded();
         initSuggestingController();
+        let collidedInSuggesting = false;
         if (currentMode === 'suggesting' && wasSuggesting && sameFile) {
-          readSuggested();
+          collidedInSuggesting = readSuggested();
           keepHeld();
           view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         } else rebuildEditorView(sameFile ? undefined : 0);
@@ -4393,7 +4437,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
           makeEdit(typedAfter, true);
           drawSentText(typedAfter);
         }
-        if (sameFile && currentMode !== 'reviewing') goOnWithCommand?.();
+        if (
+          sameFile &&
+          currentMode !== 'reviewing' &&
+          !resolved.hasCollision &&
+          !collidedInSuggesting
+        )
+          goOnWithCommand?.();
         if (stillOn && stillOn.from < stillOn.to) {
           const place = `[${stillOn.from}:${stillOn.to}]`;
           popPreview.textContent = popPreview.textContent.replace(/\[\d+:\d+\]/, place);
@@ -4492,8 +4542,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       } else if (msg.type === 'asset.picked') {
         figCustomPath.value = msg.assetOp.targetRelPath;
       } else if (msg.type === 'external.conflict') {
-        conflictBannerMsg.textContent = msg.message;
-        conflictBanner.style.display = 'flex';
+        say(msg.message);
       } else if (msg.type === 'pdf.rendered') {
         renderPdfBtn.disabled = false;
         renderPdfBtn.textContent = 'Render PDF';
@@ -4501,8 +4550,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;
         }
         if (!msg.ok) {
-          conflictBannerMsg.textContent = msg.message;
-          conflictBanner.style.display = 'flex';
+          say(msg.message);
         }
       } else if (msg.type === 'pdf.outputDir') {
         outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;

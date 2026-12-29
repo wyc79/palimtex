@@ -809,12 +809,14 @@ describe('an inner PalimTeX folder and numbers given twice', () => {
     shared(other, 9, ann).resolve(b);
     vi.setSystemTime(START + 10 * MINUTE);
     expect(consolidateNestedPalimtex(other).refused).toEqual([]);
+    // Git merges the 0.1 shared history before `other` converts on its 0.2 write.
+    join(outer, other);
     const now2 = now(other, 11, ann);
     now2.comment('after the merge on two');
 
-    join(outer, other);
     const users = path.join(other, 'palimtex', 'history', 'users');
     for (const name of fs.readdirSync(users).filter((each) => each.endsWith('.jsonl'))) {
+      if (name.startsWith('legacy-')) continue;
       const file = `users/${name}`;
       if (fs.existsSync(historyFile(outer, file))) join(outer, other, file);
       else fs.copyFileSync(historyFile(other, file), historyFile(outer, file));

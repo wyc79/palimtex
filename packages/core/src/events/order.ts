@@ -99,7 +99,8 @@ interface Limit {
 }
 
 /** An inner folder's own file (`consolidate/history.ts`): nothing but merges writes it. */
-const isMerged = ({ name }: HistoryFile): boolean => name.startsWith('users/merged-');
+export const isMerged = ({ name }: Pick<HistoryFile, 'name'>): boolean =>
+  name.startsWith('users/merged-');
 
 /**
  * What a merge says of files that are not written on after it, where no later entry can show that a
@@ -356,9 +357,11 @@ function placesRead(
   const places = new Map<string, Place>();
   if (wanted.size === 0) return places;
   for (const line of lines) {
-    for (const [at, { hash }] of line.entries.entries()) {
-      const start = hashStart(hash);
-      if (wanted.has(start)) places.set(start, { line, at });
+    for (const [at, { hash, legacyHash }] of line.entries.entries()) {
+      for (const candidate of legacyHash ? [hash, legacyHash] : [hash]) {
+        const start = hashStart(candidate);
+        if (wanted.has(start)) places.set(start, { line, at });
+      }
     }
   }
   return places;

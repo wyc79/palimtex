@@ -26,6 +26,7 @@ import {
   NameError,
   changeDisplayName,
   chooseNameHere,
+  convertLegacyHistory,
   describeNameProblem,
   displayName,
   idKindOf,
@@ -1094,6 +1095,11 @@ export function createProgram(): Command {
       refused = { error };
       return;
     }
+    const isDryRunConvert =
+      command.name() === 'convert' &&
+      command.parent?.name() === 'history' &&
+      command.opts().dryRun === true;
+    if (isDryRunConvert) return;
     try {
       const taken = takeAutomaticCheckpoint(root);
       if (!taken) return;
@@ -2599,6 +2605,20 @@ export function createProgram(): Command {
           throw new ReviewError('HISTORY_ITEM_NOT_FOUND', `No entity found for ID: ${id}`);
         }
         return found;
+      }),
+    );
+
+  historyCmd
+    .command('convert')
+    .description('Back up and convert legacy 0.1 history files once into 0.2 format')
+    .option(
+      '--dry-run',
+      'Preview conversion, backup path, and uncertain items without mutating disk',
+    )
+    .action((opts: { dryRun?: boolean }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return convertLegacyHistory(root, { dryRun: Boolean(opts.dryRun) });
       }),
     );
 

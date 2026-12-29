@@ -6085,10 +6085,17 @@ describe('KF-D154 one damaged line in the history locks all of it', () => {
     const old = path.join(dir, 'palimtex', 'history', 'events.jsonl');
     damageLine(old, 1);
     expect(bodiesIn(dir)).toEqual(['First.']);
+    expect(data<Record<string, unknown>>(cli(dir, 'status')).historyProblem).toMatch(
+      /^Line 1 of palimtex\/history\/events\.jsonl cannot be read/,
+    );
     add(dir, 'Second.');
     expect(bodiesIn(dir)).toEqual(['First.', 'Second.']);
     expect(data<Record<string, unknown>>(cli(dir, 'status')).historyProblem).toMatch(
       /^Line 1 of palimtex\/history\/events\.jsonl cannot be read/,
+    );
+    cli(dir, 'history', 'convert');
+    expect(data<Record<string, unknown>>(cli(dir, 'status')).historyProblem).toMatch(
+      /^Line 1 of palimtex\/history\/users\/legacy-[a-f0-9]+\.jsonl cannot be read/,
     );
   });
 });

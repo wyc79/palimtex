@@ -71,12 +71,12 @@
         check(blocks()[1] === 'Three cups.', `the page has ${visible(blocks())}`);
         await others((text) => text.replace('Three', 'Two'));
         await wait(550);
+        // Under Proposal C (KF-D192), ⌘Z stops at the outside change; edits after it are undoable.
         await press('z');
-        await isFile(now, '⌘Z of what was typed');
+        await isFile(now.replace(SHU, `${SHU}ben`), '⌘Z stops at outside change');
+        await type('!');
         await press('z');
-        await isFile(paper, '⌘Z of the word');
-        await press('y');
-        await isFile(now, '⌘Y');
+        await isFile(now.replace(SHU, `${SHU}ben`), '⌘Z undoes post-outside typing');
       });
 
       scenario('KF-D148 v1: over every unit, at once and after a pause', async () => {

@@ -89,13 +89,19 @@
           await join('d133-v85-typed.tex');
           await suggestedByAgent(['twice', 'once']);
           await settleHost();
-          isOnce('Every station', 'an agent’s in the second, before the join is stored');
-          isStored('d133-v85-typed.tex', ['\n\n > ', 'twice > once'], 'an agent’s in the second');
-          await press('z');
-          await settleHost();
-          isOnce('Every station', '⌘Z');
-          isStored('d133-v85-typed.tex', ['twice > once'], '⌘Z');
-          check(editor().children.length === 3, `⌘Z left ${editor().children.length} paragraphs`);
+          isOnce('Every station', 'after the colliding agent suggestion');
+          isStored('d133-v85-typed.tex', ['twice > once'], 'colliding unstored join dropped');
+          check(
+            editor().children.length === 3,
+            `collision left ${editor().children.length} paragraphs`,
+          );
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          check(
+            banner &&
+              getComputedStyle(banner).display !== 'none' &&
+              banner.textContent.includes('a deleted paragraph break'),
+            `banner missing deleted paragraph break notice: ${banner?.textContent}`,
+          );
         },
       );
 

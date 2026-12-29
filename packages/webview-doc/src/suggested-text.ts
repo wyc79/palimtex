@@ -42,6 +42,7 @@ import {
   withBlocksOf,
 } from './projection.js';
 import type { SuggestSyncAction } from './protocol.js';
+import { type SourceEditSpan, editsCollide, formatDroppedTyping } from './redrawn.js';
 import {
   type ExtractedTrackedRun,
   type HalfAlone,
@@ -251,8 +252,17 @@ export class SuggestedText {
   private unread = false;
   /** What is typed and not stored: it leaves half of a pair without the other (KF D144). */
   private held: readonly HeldEdit[] = [];
+  /** Dropped colliding unstored typing from the last `read` (Proposal C, KF-D192). */
+  private collisionDropped: string | null = null;
   /** Who types here: what is suggested and not stored yet is theirs (KF D132). */
   me: Writer = { kind: 'human', name: '' };
+
+  /** Returns and clears the dropped words if the last external update collided with unstored typing. */
+  consumeCollision(): string | null {
+    const dropped = this.collisionDropped;
+    this.collisionDropped = null;
+    return dropped;
+  }
 
   get isHeld(): boolean {
     return this.held.length > 0;
@@ -1006,14 +1016,13 @@ export class SuggestedText {
         ];
     }
 
-    const theirs = textChanges(this.source, now.source);
+    const wasSource = this.source;
+    const theirs = textChanges(wasSource, now.source);
+    const wasProj = doc && wasSource === wasShown ? this.proj : projectLatexToDoc(wasSource);
+    const prePlacedOps = new Map(this.stored().map((rev) => [rev.revisionId, this.opsOf(rev)]));
     const before = new Set(this.revisions.map((rev) => rev.revisionId));
+    const wasInText = new Set(this.inText);
     const renewed: SuggestedEdit[] = [];
-    const inNewText = (edits: SuggestedEdit[], again: SuggestedEdit[]) =>
-      isNewText ? edits.flatMap((edit) => this.moved(edit, theirs, now.source, again)) : edits;
-    const mine = inNewText(unstored, renewed);
-    const typed = inNewText(inDoc, []);
-    const stillOnPage = inNewText(onPage, []);
     this.source = wasShown;
     if (now.refused) this.sent = this.sent.filter((_ops, i) => !now.refused!.includes(i));
     if (isNewText)
@@ -1026,6 +1035,142 @@ export class SuggestedText {
     this.source = now.source;
     this.revisions = placed;
     this.apart.clear();
+
+    // Mark own beside edits and superseded own revisions before classifying incoming external ones.
+    const beside = this.open().filter(
+      (rev) =>
+        !before.has(rev.revisionId) &&
+        now.isOwn !== undefined &&
+        this.opsOf(rev).every((op) => now.isOwn!(op)),
+    );
+    for (const { revisionId, assetOps, sourceOps } of beside) {
+      this.own.add(revisionId);
+      if (assetOps.some((asset) => asset.stagedRelPath))
+        this.withPicture.add(sourceOps[0]!.replacement);
+    }
+    const sentOps = this.sent.flat().flat();
+    if (sentOps.length > 0) {
+      for (const rev of this.open()) {
+        if (before.has(rev.revisionId) || this.own.has(rev.revisionId) || !this.isOwnWriter(rev))
+          continue;
+        if (this.opsOf(rev).some((op) => sentOps.some((s) => SuggestedText.sameSourceOp(op, s)))) {
+          this.own.add(rev.revisionId);
+        }
+      }
+    }
+    for (const { revisionId, status, decision } of this.revisions) {
+      if (status !== 'superseded' || !this.own.has(revisionId)) continue;
+      for (const id of decision?.supersededBy ?? []) {
+        const next = this.open().find((rev) => rev.revisionId === id);
+        const was = this.revisions.find((rev) => rev.revisionId === revisionId)!;
+        if (next && this.isIn(next, this.opsOf(was))) this.own.add(id);
+      }
+    }
+
+    const incoming = doc
+      ? this.open().filter(
+          (rev) =>
+            !before.has(rev.revisionId) &&
+            !now.created?.has(rev.revisionId) &&
+            !this.own.has(rev.revisionId),
+        )
+      : [];
+    const hasExternalChange = isNewText || incoming.length > 0;
+    const nowProj = isNewText || !doc ? projectLatexToDoc(now.source) : wasProj;
+    const incomingSpans: SourceEditSpan[] = incoming.flatMap((rev) =>
+      this.opsOf(rev).map((op) => ({
+        from: op.from,
+        to: op.to,
+        inserted: op.replacement,
+      })),
+    );
+
+    const droppedFromUnstored: SuggestedEdit[] = [];
+    const mine: SuggestedEdit[] = [];
+    const ownNewlyPlaced = this.open().filter(
+      (rev) =>
+        this.own.has(rev.revisionId) &&
+        (!before.has(rev.revisionId) || !wasInText.has(rev.revisionId)),
+    );
+    const theirPairs = (() => {
+      let shift = 0;
+      return theirs.map((t) => {
+        const wasSpan: SourceEditSpan = {
+          from: t.from,
+          to: t.from + t.removed.length,
+          inserted: t.inserted,
+        };
+        const nowSpan: SourceEditSpan = {
+          from: t.from + shift,
+          to: t.from + shift + t.inserted.length,
+          inserted: t.removed,
+        };
+        shift += t.inserted.length - t.removed.length;
+        return { wasSpan, nowSpan };
+      });
+    })();
+    for (const edit of unstored) {
+      const span: SourceEditSpan = { from: edit.from, to: edit.to, inserted: edit.replacement };
+      const hitTheirs = theirPairs.filter(({ wasSpan }) => editsCollide(wasProj, span, wasSpan));
+      if (hitTheirs.length > 0) {
+        const storedInOwn =
+          edit.replacement !== '' &&
+          ownNewlyPlaced.some((rev) =>
+            this.opsOf(rev).some(
+              (op) =>
+                op.replacement.includes(edit.replacement) &&
+                hitTheirs.some(({ nowSpan }) =>
+                  editsCollide(
+                    nowProj,
+                    { from: op.from, to: op.to, inserted: op.replacement },
+                    nowSpan,
+                  ),
+                ),
+            ),
+          );
+        if (!storedInOwn) droppedFromUnstored.push(edit);
+        continue;
+      }
+      let mapped = edit;
+      if (isNewText) {
+        const [after] =
+          changesAfter(
+            [
+              {
+                from: edit.from,
+                removed: wasSource.slice(edit.from, edit.to),
+                inserted: edit.replacement,
+              },
+            ],
+            theirs,
+          ) ?? [];
+        if (!after) {
+          droppedFromUnstored.push(edit);
+          continue;
+        }
+        mapped = {
+          from: after.from,
+          to: after.from + after.removed.length,
+          replacement: after.inserted,
+        };
+      }
+      const mappedSpan: SourceEditSpan = {
+        from: mapped.from,
+        to: mapped.to,
+        inserted: mapped.replacement,
+      };
+      if (incomingSpans.some((inc) => editsCollide(nowProj, mappedSpan, inc))) {
+        droppedFromUnstored.push(edit);
+        continue;
+      }
+      mine.push(mapped);
+    }
+
+    const inNewText = (edits: SuggestedEdit[]) =>
+      isNewText ? edits.flatMap((edit) => this.moved(edit, theirs, now.source, [])) : edits;
+    const typed = inNewText(inDoc);
+    const stillOnPage = inNewText(onPage);
+
     const stored = this.stored();
     const isStored = (id: string) => stored.some((rev) => rev.revisionId === id);
     // One accepted stays until its words are in the text: then what was typed since is told apart.
@@ -1044,34 +1189,65 @@ export class SuggestedText {
       if (now.created?.has(rev.revisionId) && !this.isIn(rev, typed))
         this.dropped.set(rev.revisionId, this.undoneSince ? 'undone' : 'edited');
 
+    if (droppedFromUnstored.length > 0) {
+      for (const rev of stored) {
+        const how = this.dropped.get(rev.revisionId);
+        if (!how || how === 'undone') continue;
+        const wasOps = prePlacedOps.get(rev.revisionId) ?? [];
+        const collides = wasOps.some((op) =>
+          droppedFromUnstored.some((d) =>
+            editsCollide(
+              wasProj,
+              { from: op.from, to: op.to, inserted: op.replacement },
+              { from: d.from, to: d.to, inserted: d.replacement },
+            ),
+          ),
+        );
+        if (collides) this.dropped.delete(rev.revisionId);
+      }
+      this.drafts = this.drafts.filter((rev) =>
+        this.opsOf(rev).every((op) => mine.some((kept) => isSameEdit(kept, op))),
+      );
+      this.held = this.held.filter(({ op }) =>
+        mine.some((kept) =>
+          editsCollide(
+            nowProj,
+            { from: op.from, to: op.to, inserted: op.replacement },
+            { from: kept.from, to: kept.to, inserted: kept.replacement },
+          ),
+        ),
+      );
+      this.collisionDropped = formatDroppedTyping(
+        droppedFromUnstored.map((d) => ({
+          removed: wasSource.slice(d.from, d.to),
+          inserted: d.replacement,
+        })),
+      );
+    } else {
+      this.collisionDropped = null;
+    }
+    if (hasExternalChange) this.unread = false;
+
     // One's own stays in the text when another's on the same words comes in, or it is stored.
     const edits = together([...mine, ...this.editsOf(this.openOwnFirst())]);
     const same = isNewText ? undefined : doc;
     const drawn = this.shows(edits, same) ? undefined : this.draw(edits, same);
     const redline = this.redline(drawn ?? doc!);
-    // Others' first: what was suggested here beside the text is the newest change.
-    const beside = this.open().filter(
-      (rev) =>
-        !before.has(rev.revisionId) &&
-        now.isOwn !== undefined &&
-        this.opsOf(rev).every((op) => now.isOwn!(op)),
-    );
-    for (const { revisionId, assetOps, sourceOps } of beside) {
-      this.own.add(revisionId);
-      if (assetOps.some((asset) => asset.stagedRelPath))
-        this.withPicture.add(sourceOps[0]!.replacement);
-    }
-    // One's own under a new number: a note was put on it.
-    for (const { revisionId, status, decision } of this.revisions) {
-      if (status !== 'superseded' || !this.own.has(revisionId)) continue;
-      for (const id of decision?.supersededBy ?? []) {
-        const next = this.open().find((rev) => rev.revisionId === id);
-        const was = this.revisions.find((rev) => rev.revisionId === revisionId)!;
-        if (next && this.isIn(next, this.opsOf(was))) this.own.add(id);
-      }
-    }
     const own = [...this.editsOf(beside), ...renewed];
-    if (own.length > 0) {
+    if (hasExternalChange) {
+      // Proposal C (KF-D192): ⌘Z stops at external changes (.source or incoming suggestions).
+      this.history = new EditHistory();
+      if (own.length > 0) {
+        const all = readRedline(redline)!.edits;
+        const others = all.filter((edit) => !own.some((op) => isSameEdit(op, edit)));
+        this.shown = redlineOf(this.source, others);
+        this.history = this.history.record(textChanges(this.shown, redline), {
+          typing: false,
+          at: Date.now(),
+        });
+      }
+      this.shown = redline;
+    } else if (own.length > 0) {
       const all = readRedline(redline)!.edits;
       const others = all.filter((edit) => !own.some((op) => isSameEdit(op, edit)));
       this.follow(redlineOf(this.source, others));
@@ -1082,6 +1258,22 @@ export class SuggestedText {
       this.shown = redline;
     } else this.follow(redline);
     return drawn;
+  }
+
+  private static sameSourceOp(a: SourceOp, b: SourceOp): boolean {
+    return (
+      a.from === b.from &&
+      a.to === b.to &&
+      a.replacement === b.replacement &&
+      a.expectedOriginal === b.expectedOriginal
+    );
+  }
+
+  private isOwnWriter(rev: Revision): boolean {
+    const writers = writersOf(rev);
+    return this.me.name
+      ? writers.some((w) => isSameWriter(w, this.me))
+      : writers.every((w) => w.kind !== 'agent');
   }
 
   /**
@@ -1102,12 +1294,6 @@ export class SuggestedText {
     const candidates = (afterIdx >= 0 ? now.revisions.slice(afterIdx + 1) : now.revisions).filter(
       (rev) => !knownIds.has(rev.revisionId) && (afterIdx >= 0 || isChangingRevision(rev)),
     );
-    const isOwnWriter = (rev: Revision) => {
-      const writers = writersOf(rev);
-      return this.me.name
-        ? writers.some((w) => isSameWriter(w, this.me))
-        : writers.every((w) => w.kind !== 'agent');
-    };
     const pool = (held.inFlight ?? []).map((edit) => {
       const op = makeOp(
         this.source,
@@ -1122,16 +1308,14 @@ export class SuggestedText {
     });
     const matchesOp = (op: SourceOp, entry: (typeof pool)[number]): boolean => {
       if (entry.used) return false;
-      const same = (a: SourceOp, b: SourceOp) =>
-        a.from === b.from &&
-        a.to === b.to &&
-        a.replacement === b.replacement &&
-        a.expectedOriginal === b.expectedOriginal;
-      return same(op, entry.op) || (entry.moved !== undefined && same(op, entry.moved));
+      return (
+        SuggestedText.sameSourceOp(op, entry.op) ||
+        (entry.moved !== undefined && SuggestedText.sameSourceOp(op, entry.moved))
+      );
     };
     for (const rev of [...candidates].reverse()) {
       const ops = rev.sourceOps.filter((op) => op.relPath === this.relPath);
-      if (ops.length === 0 || !isOwnWriter(rev)) continue;
+      if (ops.length === 0 || !this.isOwnWriter(rev)) continue;
       const matched: (typeof pool)[number][] = [];
       for (const op of ops) {
         const hit = pool.find((entry) => !matched.includes(entry) && matchesOp(op, entry));

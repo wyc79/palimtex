@@ -2520,4 +2520,87 @@ describe('another format of the paper, for an agent in a terminal (0.2 plan)', (
       'One more sentence.',
     );
   });
+
+  it('palimtex history convert --dry-run previews without mutating disk, and convert migrates 0.1 history once', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cli-convert01-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'main.tex' });
+
+    const ann = { kind: 'human' as const, name: 'Ann' };
+    const at = '2026-06-01T10:00:00.000Z';
+    const eventsPath = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const makeComment = (body: string) => ({
+      type: 'comment.created' as const,
+      at,
+      payload: {
+        comment: {
+          commentId: 'C001',
+          body,
+          author: ann,
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          anchor: { anchorId: 'ANC-0001', kind: 'pdf_only', historical: {}, current: {} },
+          createdAt: at,
+          updatedAt: at,
+        },
+      },
+    });
+    writeAs01(dir, ann, () => [makeComment('Legacy branch one')], 'single');
+    const firstRaw = fs.readFileSync(eventsPath, 'utf8');
+    fs.rmSync(eventsPath);
+    writeAs01(dir, ann, () => [makeComment('Legacy branch two')], 'single');
+    fs.appendFileSync(eventsPath, firstRaw);
+    const rawBefore = fs.readFileSync(eventsPath);
+
+    const dry = runCli(['--project', dir, 'history', 'convert', '--dry-run']);
+    expect(dry.status).toBe(0);
+    expect(dry.json.ok).toBe(true);
+    expect(dry.json.data).toMatchObject({
+      converted: true,
+      dryRun: true,
+      legacyFiles: ['events.jsonl'],
+      eventCount: 2,
+      chainValid: true,
+    });
+    // Disk untouched by --dry-run
+    expect(fs.readFileSync(eventsPath)).toEqual(rawBefore);
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'state', 'history-0.1-backup'))).toBe(false);
+
+    const live = runCli(['--project', dir, 'history', 'convert']);
+    expect(live.status).toBe(0);
+    expect(live.json.ok).toBe(true);
+    const data = live.json.data as {
+      converted: boolean;
+      dryRun: boolean;
+      convertedFile: string;
+      backupDir: string;
+      eventCount: number;
+      chainValid: boolean;
+    };
+    expect(data).toMatchObject({
+      converted: true,
+      dryRun: false,
+      eventCount: 2,
+      chainValid: true,
+    });
+    expect(data.convertedFile).toMatch(/^palimtex\/history\/users\/legacy-[0-9a-f]{8}\.jsonl$/);
+    expect(fs.existsSync(eventsPath)).toBe(false);
+    expect(fs.readFileSync(path.join(dir, ...data.backupDir.split('/'), 'events.jsonl'))).toEqual(
+      rawBefore,
+    );
+
+    // Second run is a clean idempotent no-op
+    const again = runCli(['--project', dir, 'history', 'convert']);
+    expect(again.status).toBe(0);
+    expect(again.json.data).toMatchObject({
+      converted: false,
+      dryRun: false,
+      legacyFiles: [],
+      eventCount: 0,
+      chainValid: true,
+    });
+  });
 });

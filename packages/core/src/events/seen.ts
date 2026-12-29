@@ -1,7 +1,8 @@
+import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
-// Called only at run time, so this import cycle is safe.
+// Called only at run time, so these import cycles are safe.
 import { lostLines } from './damaged-lines.js';
-import type { HistoryFile, PalimtexEvent } from './index.js';
+import { type HistoryFile, type PalimtexEvent, computeEventHash } from './index.js';
 
 /**
  * What a writer had read of another history file when it wrote an entry (`seen` in it): how many
@@ -83,11 +84,67 @@ const gapAt = ({ name, entries, damaged = [] }: HistoryFile, after: number): Gap
   };
 };
 
-/** Where something may be missing because lines cannot be read. */
-export const gapsIn = (files: readonly HistoryFile[]): Gap[] =>
-  lostLines(files).flatMap((file) =>
-    [...new Set((file.damaged ?? []).map(({ after }) => after))].map((after) => gapAt(file, after)),
-  );
+const isValidEntry = (entry: PalimtexEvent): boolean => {
+  const { hash, ...withoutHash } = entry;
+  return typeof hash === 'string' && computeEventHash(withoutHash) === hash;
+};
+
+/**
+ * Where something may be missing because lines cannot be read, or because valid-JSON lines were
+ * tampered with, blanked, or deleted quietly.
+ */
+export const gapsIn = (files: readonly HistoryFile[]): Gap[] => {
+  const allValidHashes = new Set<string>();
+  for (const file of files) {
+    for (const entry of file.entries) {
+      if (isValidEntry(entry)) allValidHashes.add(entry.hash);
+    }
+  }
+  return lostLines(files).flatMap((file) => {
+    const damaged = file.damaged ?? [];
+    const gaps: Gap[] = [...new Set(damaged.map(({ after }) => after))].map((after) =>
+      gapAt(file, after),
+    );
+    const damagedAfter = new Set(damaged.map(({ after }) => after));
+    let prevWasTampered = false;
+    for (let i = 0; i < file.entries.length; i += 1) {
+      const entry = file.entries[i]!;
+      const before = file.entries[i - 1];
+      const after = file.entries[i + 1];
+      const tampered = !isValidEntry(entry) && !allValidHashes.has(entry.hash);
+      if (tampered) {
+        gaps.push({
+          from: before ? hashStart(before.hash) : '-',
+          to: after ? hashStart(after.hash) : '-',
+          lines: 1,
+          text: hashStart(sha256(`tampered:${canonicalJson(entry)}`)),
+          file: file.name,
+        });
+      }
+      const missingLink =
+        (entry.prevHash !== '' && !allValidHashes.has(entry.prevHash)) ||
+        (entry.prevHash === '' && entry.seq !== 1);
+      if (
+        !damagedAfter.has(i) &&
+        missingLink &&
+        !(prevWasTampered && before !== undefined && entry.seq === before.seq + 1)
+      ) {
+        gaps.push({
+          from: before ? hashStart(before.hash) : '-',
+          to: hashStart(entry.hash),
+          lines: Math.max(1, entry.seq - (before?.seq ?? 0) - 1),
+          text: hashStart(sha256(`missing:${entry.prevHash || String(entry.seq)}`)),
+          file: file.name,
+        });
+      }
+      prevWasTampered = tampered;
+    }
+    return gaps;
+  });
+};
+
+/** Whether any line in the history is damaged, tampered, blanked, or missing from its chain. */
+export const hasHistoryGap = (files: readonly HistoryFile[]): boolean => gapsIn(files).length > 0;
 
 /** The same lines after the same entry, whatever has been written after them since. */
 export const isSameGap = (a: Gap, b: Gap): boolean =>
@@ -178,7 +235,12 @@ export function missingParts(files: readonly HistoryFile[]): MissingPart[] {
   }
   if (marks.size === 0) return [];
   const here = new Set<string>();
-  for (const { entries } of files) for (const { hash } of entries) here.add(hashStart(hash));
+  for (const { entries } of files) {
+    for (const { hash, legacyHash } of entries) {
+      here.add(hashStart(hash));
+      if (legacyHash) here.add(hashStart(legacyHash));
+    }
+  }
   return [...marks].flatMap(([file, read]) => {
     const missing = [...read].flatMap((mark) => {
       const named = parseMark(mark);

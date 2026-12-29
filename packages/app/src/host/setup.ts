@@ -12,7 +12,13 @@ import {
   isBackupLikeDir,
   toPosix,
   pictureAddress,
+  convertLegacyHistory,
+  errorMessage,
+  hasLegacy01History,
+  markLegacyConversionNoticeSeen,
+  readLegacyConversionNotice,
   type AsyncProjectFileReader,
+  type LegacyConversionNotice,
   type PictureKind,
 } from '@palimtex/core';
 import { currentPlatform, texMissing } from '../platform/index.js';
@@ -60,7 +66,7 @@ import {
 import { FileMemento } from './vscode/memento.js';
 import { cancelProgress, showMessage } from './vscode/notifications.js';
 import { routeQuickInputEvent } from './vscode/quick-input.js';
-import { setRuntime } from './vscode/runtime.js';
+import { hostLog, setRuntime } from './vscode/runtime.js';
 import { TerminalService } from './vscode/terminals.js';
 import { withoutMark } from './vscode/text-file.js';
 import {
@@ -484,4 +490,57 @@ export function watchFolder(folder: string, workbench: RpcEndpoint): void {
   } catch {
     // Not watchable: the paper is read again only when it is opened, or changes are undone.
   }
+}
+
+/**
+ * Back up and convert a 0.1 paper's history once when the desktop app explicitly opens it
+ * (never during `Refresh` / `isLook`). Returns any unseen one-time conversion notice.
+ */
+export function prepareLegacyHistoryOnOpen(folder: string): LegacyConversionNotice | undefined {
+  try {
+    if (hasLegacy01History(folder)) convertLegacyHistory(folder);
+  } catch (error) {
+    hostLog(`could not convert 0.1 history in ${folder}: ${errorMessage(error)}`);
+  }
+  const notice = readLegacyConversionNotice(folder);
+  return notice && !notice.seen ? notice : undefined;
+}
+
+/** Show the one-time 0.1 conversion notice once (with backup path and uncertain items) and mark it seen. */
+export async function showLegacyConversionNoticeOnce(
+  folder: string,
+  workbench: RpcEndpoint,
+  notice = readLegacyConversionNotice(folder),
+): Promise<void> {
+  if (!notice || notice.seen) return;
+  const hasUncertain = notice.uncertain.length > 0;
+  const items = notice.uncertain
+    .slice(0, 5)
+    .map((u) => `• ${u.message}`)
+    .join('\n');
+  const more = notice.uncertain.length > 5 ? `\n…and ${notice.uncertain.length - 5} more.` : '';
+  const message = hasUncertain
+    ? 'Updated this paper’s review history from PalimTeX 0.1 (some items need a look)'
+    : 'Updated this paper’s review history from PalimTeX 0.1';
+  const detail = hasUncertain
+    ? `Saved a verbatim backup in ${notice.backupDir} and converted into ${notice.convertedFile}.\n\nUncertain placements (${notice.uncertain.length}):\n${items}${more}`
+    : `Saved a verbatim backup in ${notice.backupDir} and carried all entries over into ${notice.convertedFile}.`;
+  try {
+    await workbench.request(WorkbenchMethods.showMessage, {
+      severity: hasUncertain ? 'warning' : 'info',
+      message,
+      detail,
+      items: ['OK'],
+      modal: false,
+    });
+    markLegacyConversionNoticeSeen(folder);
+  } catch {
+    // Workbench unreachable or closed before dismissal; keep unseen for next open.
+  }
+}
+
+/** Explicitly open a paper on the host: convert 0.1 history once and show the one-time notice. */
+export async function openLegacyHistoryOnce(folder: string, workbench: RpcEndpoint): Promise<void> {
+  const notice = prepareLegacyHistoryOnOpen(folder);
+  if (notice) await showLegacyConversionNoticeOnce(folder, workbench, notice);
 }

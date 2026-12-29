@@ -4,7 +4,7 @@
  * here first and leaves those out (KF D163). Nothing is written or kept.
  */
 import * as fs from 'node:fs';
-import { hasLostLines } from '../events/damaged-lines.js';
+import { hasHistoryGap } from '../events/seen.js';
 import type { EventLogRead, ProjectedState } from '../events/index.js';
 import type { AssetOp, Revision } from '../revisions/types.js';
 import { fromProjectRel, toPosix } from '../util/paths.js';
@@ -43,7 +43,7 @@ export class FilesNow {
     log: Pick<EventLogRead, 'files'>,
     private readonly state: ProjectedState,
   ) {
-    this.isUnsure = hasLostLines(log.files);
+    this.isUnsure = hasHistoryGap(log.files);
   }
 
   private readonly placeOf = once((relPath) => placeOf(this.root, relPath));
