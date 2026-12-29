@@ -64,9 +64,12 @@
             await isFile(bens(put(WORD)).replace(WORD, `${WORD}s`), `${name}, typed after it`);
             await others((file) => file.replace('mugs', 'jars'));
             check(blocks().at(-1) === 'Two jars.', `the page has ${visible(blocks())}`);
+            // Under Proposal C (KF-D192), ⌘Z stops at the last outside change.
             await press('z');
-            await press('z');
-            await isFile(bens(text).replace('mugs', 'jars'), `${name}, ⌘Z twice`);
+            await isFile(
+              bens(put(WORD)).replace(WORD, `${WORD}s`).replace('mugs', 'jars'),
+              `${name}, ⌘Z stops at outside change`,
+            );
           }
         },
       );

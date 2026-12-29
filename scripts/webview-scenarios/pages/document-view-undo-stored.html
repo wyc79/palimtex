@@ -99,33 +99,48 @@
       });
 
       scenario(
-        'KF-D133 v79: words sent just as the file changes are stored by themselves, with nothing said',
+        'KF-D133 v79: words sent just as another paragraph changes are stored by themselves with nothing said; a change on the same words drops them with a banner',
         async () => {
+          // Untouched paragraph change: stored cleanly with nothing said.
+          await loadDoc('d133-v79-ok.tex', text);
+          await select('timed');
+          await type('watched');
+          await wait(1100);
+          const [syncOk] = takeSyncs();
+          changeSaved((all) => all.replace('The first', 'One'));
+          for (const msg of answer(syncOk)) deliver(msg);
+          await wait(100);
+          await reload();
+          await settleHost();
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          check(getComputedStyle(banner).display === 'none', `said: ${banner.textContent}`);
+          check(stored('d133-v79-ok.tex').join() === 'watched', stored('d133-v79-ok.tex').join());
+          const cleanOther = PLAIN.replace('The first', 'One');
+          isDrawn(cleanOther.replace('timed', '[-timed-]{+watched+}'), 'other paragraph changed');
+
+          // Same-paragraph collision on the edited words: dropped cleanly with banner.
           await loadDoc('d133-v79.tex', text);
           await select('timed');
           await type('watched');
           await wait(1100);
-          // Sent, and by the time the host reads it the file has other words there and before.
           const [sync] = takeSyncs();
           changeSaved((all) => all.replace('The first', 'One').replace('timed', 'clocked'));
           for (const msg of answer(sync)) deliver(msg);
           await wait(100);
           await reload();
           await settleHost();
-          const banner = document.querySelector('.palimtex-banner-conflict');
-          check(getComputedStyle(banner).display === 'none', `said: ${banner.textContent}`);
-          check(stored('d133-v79.tex').join() === 'watched', stored('d133-v79.tex').join());
-          const plain = PLAIN.replace('The first', 'One').replace('timed', 'clocked');
-          isDrawn(plain.replace('clocked', 'clocked{+watched+}'), 'at the end');
-          await press('z');
-          await settleHost();
-          isDrawn(plain, '⌘Z');
+          check(
+            getComputedStyle(banner).display !== 'none' && banner.textContent.includes('watched'),
+            `expected banner with watched, got: ${banner.textContent}`,
+          );
           check(stored('d133-v79.tex').length === 0, stored('d133-v79.tex').join());
+          const plain = PLAIN.replace('The first', 'One').replace('timed', 'clocked');
+          isDrawn(plain, 'same words changed cleanly');
         },
       );
 
       scenario(
-        'KF-D133 v80: an agent’s suggestion of the same words is not taken back with one’s own',
+        'KF-D133 v80: ⌘Z stops at an agent’s suggestion of the same words, leaving both pending',
         async () => {
           await loadDoc('d133-v80.tex', text);
           await select('timed');
@@ -135,9 +150,12 @@
           const agents = await suggestedByAgent(['timed', 'watched']);
           await press('z');
           await settleHost();
-          check(mine.status === 'rejected' && mine.takenBack, `one’s own: ${mine.status}`);
+          check(mine.status === 'pending', `one’s own: ${mine.status}`);
           check(agents.status === 'pending', `the agent’s: ${agents.status}`);
-          isDrawn(PLAIN.replace('timed', '[-timed-]{+watched+}'), 'after ⌘Z');
+          isDrawn(
+            PLAIN.replace('timed', '[-timed-]{+watched+}'),
+            '⌘Z stops at the agent’s suggestion',
+          );
         },
       );
 

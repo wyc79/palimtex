@@ -24,6 +24,7 @@
         clipboard,
         compose,
         editor,
+        holdAnswers,
         host,
         isText,
         load,
@@ -85,7 +86,7 @@
       });
 
       scenario(
-        'KF-D133 v40: changes by others in several places at once leave one’s own undoable around them',
+        'KF-D133 v40: changes by others in several places at once stop ⌘Z there, and edits after them are undoable',
         async () => {
           await open();
           await select('slow');
@@ -104,18 +105,22 @@
           const theirs = (text) =>
             text.replace('The', 'One').replace('noon', 'midnight').replace('person', 'two people');
           await isText(theirs(mine), 'the pull is shown');
+          // Under Proposal C (KF-D192), ⌘Z and ⌘Y stop at the pull.
           await press('y');
-          await isText(theirs(mine).replace('timed', '\\emph{timed}'), '⌘Y after the pull');
+          await isText(theirs(mine), '⌘Y does not cross the pull');
           await press('z');
+          await isText(theirs(mine), '⌘Z stops at the pull');
+          // Edits made after the pull can still be undone back to it.
+          await select('timed');
+          await press('i');
+          await settled();
           await press('z');
-          await isText(theirs(START), '⌘Z twice');
-          await press('z');
-          await isText(theirs(START), 'a ⌘Z too many');
+          await isText(theirs(mine), '⌘Z undoes post-pull edit');
         },
       );
 
       scenario(
-        'KF-D133 v93: two words taken out at once come back in order when the one between them is gone',
+        'KF-D133 v93: outside change clears undo cleanly when words between earlier deletions are gone',
         async () => {
           await open();
           await select('slow kettle boiled');
@@ -123,12 +128,15 @@
           await isText(START.replace('slow kettle boiled', 'kettle'), 'pasted');
           await others((text) => text.replace('kettle', ''));
           await press('z');
-          await isText(START.replace('kettle', ''), '⌘Z');
+          await isText(
+            START.replace('slow kettle boiled', 'kettle').replace('kettle', ''),
+            '⌘Z stops at pull',
+          );
         },
       );
 
       scenario(
-        'KF-D133 v41: ⌘Z pressed after an accept, before its text has come, is kept',
+        'KF-D133 v41: ⌘Z pressed after an accept, before its text has come, is kept and stops at the accept load',
         async () => {
           await open();
           await select('noon', { after: true });
@@ -140,8 +148,9 @@
           await press('z');
           load();
           await isText(accepted(START), 'both are in');
+          // Under Proposal C, load() bringing accepted text resets undo history.
           await press('y');
-          await isText(accepted(START.replace('noon', 'noon sharp')), '⌘Y');
+          await isText(accepted(START), '⌘Y stops at outside load');
         },
       );
 
@@ -193,18 +202,70 @@
       });
 
       scenario(
-        'KF-D133 v45: what others write while a word is being composed does not cut into it',
+        'KF-D133 v45: what others write in another paragraph while a word is being composed does not cut into it',
         async () => {
           await open();
           await select('kettle', { after: true });
           const composing = compose([['shuben', '\u4e66\u672c']], 60);
           await wait(150);
-          await others((text) => text.replace('The', 'One'));
+          await others((text) => text.replace('person', 'two people'));
           await composing;
-          await isText(START.replace('kettle', 'kettle\u4e66\u672c').replace('The', 'One'), 'both');
+          const both = START.replace('kettle', 'kettle\u4e66\u672c').replace(
+            'person',
+            'two people',
+          );
+          await isText(both, 'both');
+          // ⌘Z stops at the outside change; typing after it is undoable.
+          await select('noon', { after: true });
+          await type(' sharp');
           await press('z');
-          await isText(START.replace('The', 'One'), 'after ⌘Z');
+          await isText(both, 'after ⌘Z');
           check(editor().querySelectorAll('p').length === 2, 'the page has other paragraphs');
+        },
+      );
+
+      scenario(
+        'KF-D192 (Editing): same-paragraph collision drops unsent typing and shows dismissible banner with dropped words',
+        async () => {
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          await open();
+          await select('kettle', { after: true });
+          const composing = compose([['shuben', '\u4e66\u672c']], 60);
+          await wait(150);
+          // Co-author edits the SAME paragraph while composition is unsent.
+          await others((text) => text.replace('The slow', 'One fast'));
+          await composing;
+          await settled();
+          await isText(START.replace('The slow', 'One fast'), 'colliding composed word dropped');
+          check(getComputedStyle(banner).display === 'flex', 'conflict banner hidden');
+          check(banner.textContent.includes('You had written: \u4e66\u672c'), banner.textContent);
+          button(banner, 'Dismiss').click();
+          check(getComputedStyle(banner).display === 'none', 'banner did not dismiss');
+        },
+      );
+
+      scenario(
+        'KF-D192 (Editing): refused in-flight edit colliding with outside change shows dropped text in banner',
+        async () => {
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          await open();
+          const release = holdAnswers();
+          await select('kettle');
+          await type('copper');
+          // Co-author changes the same words and host refuses the colliding in-flight edit.
+          host.refuse = true;
+          host.text = START.replace('slow kettle boiled over', 'fast pot cooled down');
+          release();
+          await settled();
+          const expected = START.replace('slow kettle boiled over', 'fast pot cooled down');
+          host.refuse = false;
+          check(host.refused >= 1, `expected refused edit, got ${host.refused}`);
+          check(host.text === expected, `host.text mismatch: ${visible(host.text)}`);
+          check(shownText().includes('fast pot cooled down'), shownText());
+          check(getComputedStyle(banner).display === 'flex', 'conflict banner hidden');
+          check(banner.textContent.includes('You had written:'), banner.textContent);
+          check(banner.textContent.includes('copper'), banner.textContent);
+          button(banner, 'Dismiss').click();
         },
       );
 

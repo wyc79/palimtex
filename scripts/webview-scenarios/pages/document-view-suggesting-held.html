@@ -155,20 +155,20 @@
       );
 
       scenario(
-        'KF-D144 v30: “ $5” typed before a formula in Suggesting, and an agent’s suggestion comes in: the formula stays, and the $ is a dollar sign once the paragraph is left',
+        'KF-D144 v30: “ $5” typed before a formula in Suggesting, and an agent’s suggestion comes in another paragraph: the formula stays, and the $ is a dollar sign once the paragraph is left',
         async () => {
           const paper = 'Some words of $t = 4$ pots.\n\nTwo cups of $x$ here.\n';
           await loadDoc('d144-v30.tex', paper);
           await caretIn('Some words', 'Some words'.length);
           await type(' $5');
-          await suggestedByAgent(['pots', 'pans']);
+          await suggestedByAgent(['cups', 'mugs']);
           await type(' and');
           const formulas = () => editor().querySelectorAll('.katex').length;
           check(formulas() === 2, `${formulas()} formulas on the page`);
-          await caretIn('Two cups', 0);
+          await caretIn('Two', 0);
           await settleHost();
           const mine = 'me: > \\$5 and';
-          isStored('d144-v30.tex', ['agent: pots>pans', mine], 'left');
+          isStored('d144-v30.tex', ['agent: cups>mugs', mine], 'left');
           check(formulas() === 2, `then ${formulas()} formulas on the page`);
         },
       );

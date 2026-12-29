@@ -103,18 +103,24 @@
       );
 
       scenario(
-        'KF-D144 v7: Enter in words another program makes a format of ends the format, and it goes on in the next paragraph',
+        'KF-D144 v7: an unstored Enter collides cleanly when another program edits the same words',
         async () => {
           await loadDoc('d144-v7.tex', PAPER);
           await caretIn('cut the wait', 'cut'.length);
           await enter();
           await changeText((all) => all.replace('cut the wait', '\\emph{cut the wait}'));
           await settleHost();
+          const banner = document.querySelector('.palimtex-banner-conflict');
+          check(
+            banner &&
+              getComputedStyle(banner).display !== 'none' &&
+              banner.textContent.includes('a paragraph break'),
+            `banner should explain dropped Enter: ${banner?.textContent}`,
+          );
           await caretIn('The first', 0);
           await type('Now ');
           await settleHost();
-          isStored('d144-v7.tex', ['me: >Now ', 'me: >}\n\n\\emph{'], 'stored');
-          await press('z');
+          isStored('d144-v7.tex', ['me: >Now '], 'stored without split-format collision');
           await press('z');
           await settleHost();
           isStored('d144-v7.tex', [], 'after ⌘Z');
