@@ -144,9 +144,15 @@ export function historyProblemIn(
     if (!entries.every(isAsWritten)) return 'damaged';
     for (const { hash } of entries) here.add(hash);
   }
-  // Somebody had read them, or this very window had: an older copy came back.
+  // Somebody had read them, this very window had, or an entry's predecessor is gone.
   const isGone = before?.files.some(({ entries }) => entries.some(({ hash }) => !here.has(hash)));
-  if (isGone || missingParts(files).length > 0) return 'missing';
+  const isBrokenLink = files.some(({ entries }) =>
+    entries.some(
+      ({ prevHash, seq }) =>
+        (prevHash !== '' && !here.has(prevHash)) || (prevHash === '' && seq !== 1),
+    ),
+  );
+  if (isGone || isBrokenLink || missingParts(files).length > 0) return 'missing';
   return truncatedTail ? 'arriving' : undefined;
 }
 

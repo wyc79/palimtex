@@ -9,8 +9,7 @@ import {
   transact,
 } from './index.js';
 import { type KeepRules, type SeenRules } from './memory.js';
-import { hasLostLines } from './damaged-lines.js';
-import { type WasRead, saidGaps, whatWasRead } from './seen.js';
+import { type WasRead, hasHistoryGap, saidGaps, whatWasRead } from './seen.js';
 import { writeNote } from './writer.js';
 // Called only at run time, so this import cycle is safe.
 import {
@@ -198,7 +197,7 @@ export function lastKeepRules(
   const chosen = log ? chosenIn(log) : {};
   const changes = log?.events.filter(isChange) ?? [];
   const known = new Set<unknown>(changes.flatMap((entry) => [entry.hash, ...inPlaceOf(entry)]));
-  const isUnsure = log !== undefined && hasLostLines(log.files);
+  const isUnsure = log !== undefined && hasHistoryGap(log.files);
   // Without any entry it is a new paper, whatever was in this folder before.
   const note = log?.events.length === 0 && !isUnsure ? {} : noteOf(root, projectId);
   const last: LastRules = {};

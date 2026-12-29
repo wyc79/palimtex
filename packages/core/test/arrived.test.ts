@@ -181,6 +181,36 @@ describe('what of the history may not show', () => {
     expect(historyProblemIn(readEvents(root), before)).toBe('damaged');
   });
 
+  it('KF-D194: reports missing for deleted or blanked first/middle line and damaged for 1-char valid-JSON tamper', () => {
+    const { root, comment, atBens } = paper();
+    atBens(() => [comment(ben, 'One.'), comment(ben, 'Two.'), comment(ben, 'Three.')]);
+    const file = filesOfComputers(root).find((name) =>
+      fs.readFileSync(name, 'utf8').includes('Two.'),
+    )!;
+    const whole = fs.readFileSync(file, 'utf8');
+    const lines = whole.trimEnd().split('\n');
+    const idxOne = lines.findIndex((l) => l.includes('"One."'));
+    const idxTwo = lines.findIndex((l) => l.includes('"Two."'));
+    expect(historyProblemIn(readEvents(root))).toBeUndefined();
+
+    // Deleted first line (writer.started) or middle line ("One." / "Two.")
+    for (const drop of [0, idxOne, idxTwo]) {
+      fs.writeFileSync(file, `${lines.filter((_, i) => i !== drop).join('\n')}\n`);
+      expect(historyProblemIn(readEvents(root))).toBe('missing');
+      // Blanked line
+      fs.writeFileSync(file, `${lines.map((l, i) => (i === drop ? '' : l)).join('\n')}\n`);
+      expect(historyProblemIn(readEvents(root))).toBe('missing');
+    }
+
+    // Deleting the last line still leaves a valid prefix chain without `before`
+    fs.writeFileSync(file, `${lines.slice(0, -1).join('\n')}\n`);
+    expect(historyProblemIn(readEvents(root))).toBeUndefined();
+
+    // 1-char valid-JSON tamper without `before`
+    fs.writeFileSync(file, whole.replace('Two.', 'Twx.'));
+    expect(historyProblemIn(readEvents(root))).toBe('damaged');
+  });
+
   it('is said in sentences, after what did come', () => {
     expect(describeArrived({ problem: 'silent' }).short).toBe('The drive does not answer');
     expect(describeArrived({ texts: ['main.tex'], problem: 'arriving' })).toEqual({

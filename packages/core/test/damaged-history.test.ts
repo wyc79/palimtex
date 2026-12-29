@@ -22,6 +22,7 @@ import {
   readCurrentState,
   readDecisionRule,
   readEvents,
+  readProjectConfig,
   rejectRevision,
   replyComment,
   resolveComment,
@@ -31,6 +32,10 @@ import {
   verifyProject,
 } from '@palimtex/core';
 import { checkHistory } from '../src/events/whole.js';
+import { lastKeepRules, keepRulesOf, recordKeepRules } from '../src/events/keep-rules.js';
+import { gapsIn, hasHistoryGap } from '../src/events/seen.js';
+import { removeStagedPictures } from '../src/revisions/staged-pictures.js';
+import { FilesNow } from '../src/transactions/files-now.js';
 import { makePng } from './support/images.js';
 import {
   type HistoryMode,
@@ -38,6 +43,7 @@ import {
   asMadeBy01,
   atComputer,
   damageLine,
+  entryAfter,
   filesOfComputers,
   nextIdAs01,
   person,
@@ -952,5 +958,356 @@ describe('KF-D154 any line of any history', () => {
       }),
       { numRuns: 60 },
     );
+  });
+});
+
+describe('KF-D194 quiet history corruption guard', () => {
+  const settings = (root: string) => path.join(root, 'palimtex', 'config.json');
+  const choose = (root: string, rule: 'allowed' | 'off', by = ann) =>
+    updateReviewSettings(root, { delegatedDecisions: rule }, { by });
+
+  /** Sets up a paper where Ann allows agents, then Ben sets Off and writes a comment after it. */
+  function quietPaper() {
+    const { root, comment, suggest, atBens, files } = paper();
+    const id1 = suggest('noon', 'dawn');
+    const id2 = suggest('dusk', 'night');
+    choose(root, 'allowed');
+    const olderSettings = fs.readFileSync(settings(root));
+    atBens(() => {
+      choose(root, 'off', ben);
+      comment(ben, 'Ben after off');
+    });
+    // Ann's computer gets an older copy of settings alongside Ben's file.
+    fs.writeFileSync(settings(root), olderSettings);
+    const wholeBen = fs.readFileSync(files.ben, 'utf8');
+    return { root, comment, suggest, atBens, files, id1, id2, olderSettings, wholeBen };
+  }
+
+  it.each(['blank', 'delete'] as const)(
+    'v1: %s removing Off (middle or first line) blocks agents but never blocks human actions',
+    (mode) => {
+      for (const target of ['middle', 'first'] as const) {
+        const { root, comment, suggest, files, id1, id2, wholeBen } = quietPaper();
+        const lines = wholeBen.trimEnd().split('\n');
+        const idxOff = lines.findIndex((l) => l.includes('"off"'));
+        const idxDrop = target === 'middle' ? idxOff : 0;
+        const corrupted =
+          mode === 'blank'
+            ? `${lines.map((l, i) => (i === idxDrop ? '' : l)).join('\n')}\n`
+            : `${lines.filter((_, i) => i !== idxDrop).join('\n')}\n`;
+        fs.writeFileSync(files.ben, corrupted);
+
+        // Agent delegated decision is blocked.
+        expect(readDecisionRule(root).rule).toBe(target === 'middle' ? 'history-away' : 'last-off');
+        expect(() => acceptRevisions(root, ON_REQUEST, [id1])).toThrow();
+        try {
+          acceptRevisions(root, ON_REQUEST, [id1]);
+        } catch (error) {
+          expect((error as { code?: string }).code).toBe('DELEGATED_DECISIONS_UNKNOWN');
+        }
+        expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toBe(TEXT);
+
+        // Human actions remain completely unblocked, and Ben's corrupted file stays untouched.
+        const cId = comment(ann, 'Human still comments');
+        const rId = suggest('ferry', 'boat', [cId], ann);
+        expect(acceptRevisions(root, ann, [id1]).acceptedRevisionIds).toEqual([id1]);
+        expect(rejectRevision(root, ann, id2).status).toBe('rejected');
+        expect(readCurrentState(root).revisions.get(rId)?.status).toBe('pending');
+        expect(fs.readFileSync(files.ben, 'utf8')).toBe(corrupted);
+      }
+    },
+  );
+
+  it('v2: 1-char valid-JSON tamper ("off" -> "ofg" and non-setting entry) blocks agents and leaves human unblocked', () => {
+    for (const kind of ['setting', 'comment'] as const) {
+      const { root, comment, suggest, files, id1, id2, wholeBen } = quietPaper();
+      const corrupted =
+        kind === 'setting'
+          ? wholeBen.replace('"off"', '"ofg"')
+          : wholeBen.replace('Ben after off', 'Ben xfter off');
+      expect(corrupted).not.toBe(wholeBen);
+      fs.writeFileSync(files.ben, corrupted);
+
+      expect(readDecisionRule(root).rule).toBe(kind === 'setting' ? 'history-away' : 'last-off');
+      expect(hasHistoryGap(readEvents(root).files)).toBe(true);
+      expect(historyProblemIn(readEvents(root))).toBe('damaged');
+      try {
+        acceptRevisions(root, ON_REQUEST, [id1]);
+        throw new Error('expected throw');
+      } catch (error) {
+        expect((error as { code?: string }).code).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      }
+
+      // Human editing/suggesting, commenting, and Accept/Reject succeed.
+      const cId = comment(ann, 'Human comment');
+      const rId = suggest('ferry', 'boat', [cId], ann);
+      expect(acceptRevisions(root, ann, [id1]).acceptedRevisionIds).toEqual([id1]);
+      expect(rejectRevision(root, ann, id2).status).toBe('rejected');
+      expect(readCurrentState(root).revisions.get(rId)?.status).toBe('pending');
+      expect(fs.readFileSync(files.ben, 'utf8')).toBe(corrupted);
+    }
+
+    // Mutating a non-setting entry when Allowed is active (no Off present) also gives history-away.
+    const allowedPaper = paper();
+    choose(allowedPaper.root, 'allowed');
+    const wholeBenAllowed = fs.readFileSync(allowedPaper.files.ben, 'utf8');
+    fs.writeFileSync(allowedPaper.files.ben, wholeBenAllowed.replace('Ben 2', 'Ben X'));
+    expect(readDecisionRule(allowedPaper.root).rule).toBe('history-away');
+
+    // First line itself being Off (seq 1): blanking, deleting, or tampering it blocks agents,
+    // and restoring it after explicit Allowed makes Off win (overlooked-off).
+    for (const how of ['blank', 'delete', 'tamper'] as const) {
+      const p = paper();
+      const id = p.suggest('noon', 'dawn');
+      choose(p.root, 'allowed');
+      const older = fs.readFileSync(settings(p.root));
+      const offEntry = entryAfter(undefined, 'ben-first', {
+        seq: 1,
+        type: 'settings.agent_decisions_set',
+        actor: ben,
+        payload: { delegatedDecisions: 'off' },
+      });
+      const followEntry = entryAfter(offEntry, 'ben-first', {
+        seq: 2,
+        type: 'comment.created',
+        actor: ben,
+        payload: {
+          comment: {
+            commentId: 'C-ben-099',
+            body: 'After first-line off',
+            author: ben,
+            status: 'open',
+            replies: [],
+            linkedRevisionIds: [],
+            conflictsWithCommentIds: [],
+            anchor: { anchorId: 'ANC-ben-099', historical: {}, current: {} },
+            createdAt: offEntry.at,
+            updatedAt: offEntry.at,
+          },
+        },
+      });
+      const benFirstFile = path.join(p.root, 'palimtex', 'history', 'users', 'ben-first.jsonl');
+      const wholeFirst = `${JSON.stringify(offEntry)}\n${JSON.stringify(followEntry)}\n`;
+      fs.writeFileSync(benFirstFile, wholeFirst);
+      fs.writeFileSync(settings(p.root), older);
+      expect(atComputer(tempDir(), () => readDecisionRule(p.root).rule)).toBe('last-off');
+
+      const lines = wholeFirst.trimEnd().split('\n');
+      const corrupted =
+        how === 'blank'
+          ? `\n${lines[1]}\n`
+          : how === 'delete'
+            ? `${lines[1]}\n`
+            : wholeFirst.replace('"off"', '"ofg"');
+      fs.writeFileSync(benFirstFile, corrupted);
+      expect(readDecisionRule(p.root).rule).toBe('history-away');
+      choose(p.root, 'allowed');
+      expect(readDecisionRule(p.root).rule).toBe('allowed');
+      expect(acceptRevisions(p.root, ON_REQUEST, [id]).acceptedRevisionIds).toEqual([id]);
+
+      fs.writeFileSync(benFirstFile, wholeFirst);
+      const restored = readDecisionRule(p.root);
+      expect(restored.rule).toBe('last-off');
+      expect(restored.last).toMatchObject({ rule: 'off', by: 'Ben', isOverlooked: true });
+    }
+  });
+
+  it('v3: corrupting this computer’s own file never blocks human transact (writes to fresh w-<code>.jsonl, leaves corrupted file untouched)', () => {
+    for (const mode of ['blank', 'delete', 'tamper'] as const) {
+      const { root, comment, suggest, files, id1, id2 } = quietPaper();
+      const wholeAnn = fs.readFileSync(files.ann, 'utf8');
+      const lines = wholeAnn.trimEnd().split('\n');
+      const mid = Math.floor(lines.length / 2);
+      const corrupted =
+        mode === 'blank'
+          ? `${lines.map((l, i) => (i === mid ? '' : l)).join('\n')}\n`
+          : mode === 'delete'
+            ? `${lines.filter((_, i) => i !== mid).join('\n')}\n`
+            : wholeAnn.replace('Ann 2', 'Ann X');
+      fs.writeFileSync(files.ann, corrupted);
+
+      const beforeUsers = fs.readdirSync(path.join(root, 'palimtex', 'history', 'users'));
+      const cId = comment(ann, 'New human comment');
+      const rId = suggest('ferry', 'boat', [cId], ann);
+      expect(acceptRevisions(root, ann, [id1]).acceptedRevisionIds).toEqual([id1]);
+      expect(rejectRevision(root, ann, id2).status).toBe('rejected');
+      expect(readCurrentState(root).revisions.get(rId)?.status).toBe('pending');
+      if (mode !== 'tamper') {
+        expect(fs.readFileSync(files.ann, 'utf8')).toBe(corrupted);
+        const afterUsers = fs.readdirSync(path.join(root, 'palimtex', 'history', 'users'));
+        expect(afterUsers.length).toBeGreaterThan(beforeUsers.length);
+      } else {
+        expect(fs.readFileSync(files.ann, 'utf8').startsWith(corrupted)).toBe(true);
+      }
+    }
+  });
+
+  it('v4: explicit Allowed unblocks that break, a new break blocks again, and restoring Off makes Off win', () => {
+    for (const kind of ['tamper', 'delete', 'blank'] as const) {
+      const { root, comment, atBens, files, id1, id2, wholeBen } = quietPaper();
+      const lines = wholeBen.trimEnd().split('\n');
+      const idxOff = lines.findIndex((l) => l.includes('"off"'));
+      const corrupted =
+        kind === 'tamper'
+          ? wholeBen.replace('"off"', '"ofg"')
+          : kind === 'delete'
+            ? `${lines.filter((_, i) => i !== idxOff).join('\n')}\n`
+            : `${lines.map((l, i) => (i === idxOff ? '' : l)).join('\n')}\n`;
+      fs.writeFileSync(files.ben, corrupted);
+
+      expect(readDecisionRule(root).rule).toBe('history-away');
+      choose(root, 'allowed');
+      expect(readDecisionRule(root).rule).toBe('allowed');
+      expect(acceptRevisions(root, ON_REQUEST, [id1]).acceptedRevisionIds).toEqual([id1]);
+
+      // Appending clean entries does not re-block agents.
+      atBens(() => comment(ben, 'Ben clean follow-up'));
+      expect(readDecisionRule(root).rule).toBe('allowed');
+
+      // A second new corruption blocks agents again.
+      const followFile = fileWith(root, '"Ben clean follow-up"');
+      const followWhole = fs.readFileSync(followFile, 'utf8');
+      fs.writeFileSync(
+        followFile,
+        followWhole.replace('Ben clean follow-up', 'Ben xlean follow-up'),
+      );
+      expect(readDecisionRule(root).rule).toBe('history-away');
+
+      // Restoring the original files (including the original Off) makes Off win (overlooked-off).
+      if (followFile !== files.ben) fs.writeFileSync(followFile, followWhole);
+      fs.writeFileSync(files.ben, wholeBen);
+      const rule = readDecisionRule(root);
+      expect(rule.rule).toBe('last-off');
+      expect(rule.last).toMatchObject({ rule: 'off', by: 'Ben', isOverlooked: true });
+      expect(() => acceptRevisions(root, ON_REQUEST, [id2])).toThrow(
+        /turned off on a line of its history/,
+      );
+    }
+  });
+
+  it('v5: quiet corruption holds back keep-rules, staged pictures, and replaced-asset protection without blocking human actions', () => {
+    const { root, files } = paper();
+    const drawn = path.join(tempDir(), 'plot.png');
+    fs.writeFileSync(drawn, makePng({ width: 4, height: 4 }));
+    const asset = stageAsset(root, drawn, 'figures/plot.png');
+    const from = TEXT.indexOf('noon');
+    const op = makeOp(TEXT, 'main.tex', from, from + 4, 'dawn', 'replace');
+    const rev1 = proposeRevisions(root, helper, {
+      revisions: [{ explanation: 'with pic', sourceOps: [op], assetOps: [asset] }],
+    }).revisions[0]!.revisionId;
+    const rev2 = proposeRevisions(root, helper, {
+      revisions: [
+        {
+          explanation: 'other',
+          sourceOps: [
+            makeOp(
+              TEXT,
+              'main.tex',
+              TEXT.indexOf('dusk'),
+              TEXT.indexOf('dusk') + 4,
+              'night',
+              'replace',
+            ),
+          ],
+          assetOps: [asset],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+
+    const config = readProjectConfig(root)!;
+    const baseRules = keepRulesOf(config);
+    recordKeepRules(
+      root,
+      ann,
+      { now: baseRules, next: { ...baseRules, dailyTextVersionDays: 60 } },
+      ['dailyTextVersionDays'],
+      { projectId: config.projectId },
+    );
+
+    const wholeBen = fs.readFileSync(files.ben, 'utf8');
+    fs.writeFileSync(files.ben, wholeBen.replace('Ben 2', 'Ben X'));
+
+    const log = readEvents(root);
+    expect(hasHistoryGap(log.files)).toBe(true);
+    expect(
+      lastKeepRules(root, log, { projectId: config.projectId }).dailyTextVersionDays?.isUnsure,
+    ).toBe(true);
+
+    // Staged picture stays while quiet gap exists, even after rev2 is rejected.
+    const staged = path.join(root, ...asset.stagedRelPath!.split('/'));
+    rejectRevision(root, ann, rev2);
+    expect(fs.existsSync(staged)).toBe(true);
+    expect(fs.existsSync(path.join(root, 'palimtex', 'state', 'pictures-left.json'))).toBe(true);
+
+    // FilesNow sees isUnsure = true when checking replaced assets.
+    const targetRel = 'figures/plot.png';
+    fs.mkdirSync(path.join(root, 'figures'), { recursive: true });
+    fs.writeFileSync(path.join(root, targetRel), makePng({ width: 2, height: 2 }));
+    const replaceAsset = stageAsset(root, drawn, targetRel);
+    const revReplace = proposeRevisions(root, helper, {
+      revisions: [{ explanation: 'replace pic', sourceOps: [], assetOps: [replaceAsset] }],
+    }).revisions[0]!.revisionId;
+    const state = readCurrentState(root);
+    // Once history is restored and another decision runs, staged picture left from rev1 goes when rev1 is rejected.
+    fs.writeFileSync(files.ben, wholeBen);
+    expect(hasHistoryGap(readEvents(root).files)).toBe(false);
+    expect(
+      new FilesNow(root, readEvents(root), state).notToBeKept(state.revisions.get(revReplace)!),
+    ).toEqual([]);
+    rejectRevision(root, ann, rev1);
+    removeStagedPictures(root, [], readEvents(root), readCurrentState(root));
+    expect(fs.existsSync(staged)).toBe(false);
+  });
+
+  it('v6: zero false positives on clean 0.2 papers, valid 0.1 forked chains, and conflict copies holding the intact entry', () => {
+    // Clean 0.2 paper
+    const { root, files } = paper();
+    choose(root, 'allowed');
+    expect(gapsIn(readEvents(root).files)).toEqual([]);
+    expect(hasHistoryGap(readEvents(root).files)).toBe(false);
+
+    // Conflict copy holding the intact entry alongside tampered original (and vice versa)
+    const wholeBen = fs.readFileSync(files.ben, 'utf8');
+    const copyBen = files.ben.replace('.jsonl', ' (conflicted copy).jsonl');
+    fs.writeFileSync(copyBen, wholeBen);
+    fs.writeFileSync(files.ben, wholeBen.replace('Ben 2', 'Ben X'));
+    expect(gapsIn(readEvents(root).files)).toEqual([]);
+    expect(hasHistoryGap(readEvents(root).files)).toBe(false);
+    expect(readDecisionRule(root).rule).toBe('allowed');
+
+    fs.writeFileSync(files.ben, wholeBen);
+    fs.writeFileSync(copyBen, wholeBen.replace('Ben 2', 'Ben X'));
+    expect(gapsIn(readEvents(root).files)).toEqual([]);
+    expect(hasHistoryGap(readEvents(root).files)).toBe(false);
+    fs.rmSync(copyBen);
+
+    // Valid 0.1 forked chain (two entries following the same prevHash)
+    asMadeBy01(root, 'single');
+    const shared = historyFile(root);
+    const sharedLines = linesOf(shared).map((l) => JSON.parse(l) as ReturnType<typeof entryAfter>);
+    const forkBase = sharedLines[0]!;
+    const forkEntry = entryAfter(forkBase, '', {
+      seq: forkBase.seq + 1,
+      type: 'comment.created',
+      payload: {
+        comment: {
+          commentId: 'C099',
+          body: 'Forked branch comment',
+          author: ben,
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          anchor: { anchorId: 'ANC-0099', historical: {}, current: {} },
+          createdAt: forkBase.at,
+          updatedAt: forkBase.at,
+        },
+      },
+    });
+    fs.appendFileSync(shared, `${JSON.stringify(forkEntry)}\n`);
+    const log = readEvents(root);
+    expect(gapsIn(log.files)).toEqual([]);
+    expect(hasHistoryGap(log.files)).toBe(false);
+    expect(readDecisionRule(root).rule).toBe('allowed');
   });
 });
