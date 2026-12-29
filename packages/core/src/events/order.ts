@@ -99,7 +99,8 @@ interface Limit {
 }
 
 /** An inner folder's own file (`consolidate/history.ts`): nothing but merges writes it. */
-const isMerged = ({ name }: HistoryFile): boolean => name.startsWith('users/merged-');
+export const isMerged = ({ name }: Pick<HistoryFile, 'name'>): boolean =>
+  name.startsWith('users/merged-');
 
 /**
  * What a merge says of files that are not written on after it, where no later entry can show that a

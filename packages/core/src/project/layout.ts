@@ -20,6 +20,9 @@ export const MERGED_FOLDERS_DIR = 'palimtex/merged-folders';
 /** Where a project keeps the one backup of a PDF in it from before each save of notes. */
 export const NOTES_BACKUPS_DIR = 'palimtex/state/pdf-backups';
 
+/** Where a 0.1 paper's history is backed up verbatim once before converting to 0.2 format. */
+export const HISTORY_01_BACKUP_DIR = 'palimtex/state/history-0.1-backup';
+
 /**
  * The folder versions before 2026-12-08 kept those backups in for PDFs outside a project (at the
  * workspace root or beside the PDF). Now such a PDF's versions are in its record on this computer

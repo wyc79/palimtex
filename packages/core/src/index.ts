@@ -146,6 +146,21 @@ export {
   historyReader,
 } from './events/reader.js';
 export {
+  LEGACY_STREAM_PREFIX,
+  convertLegacyHistory,
+  hasLegacy01History,
+  is02HistoryFileName,
+  isLegacy01FileName,
+  legacyConversionNoticePath,
+  markLegacyConversionNoticeSeen,
+  readLegacyConversionNotice,
+  type ConvertLegacyHistoryOptions,
+  type ConvertLegacyHistoryResult,
+  type ConvertedUncertainItem,
+  type ConvertedUncertainKind,
+  type LegacyConversionNotice,
+} from './events/convert-01.js';
+export {
   NameError,
   displayName,
   earlierNames,
@@ -203,6 +218,7 @@ export {
 export {
   ATTACHMENTS_DIR,
   BIB_PDFS_DIR,
+  HISTORY_01_BACKUP_DIR,
   LAYOUT_TIDY_VALUES,
   LEGACY_FILES_DIR,
   OLDER_DEFAULT_RENDER_DIR,

@@ -21,6 +21,7 @@ import {
   shownNamesNow,
 } from '@palimtex/core';
 import { ownCodes } from '../../src/events/writer.js';
+import { withoutComputer } from '../../src/events/names.js';
 import { type IdKind, formatId, idKindOf, idNamePartOf, idNumberOf } from '../../src/events/ids.js';
 import { given } from '../../src/events/twice.js';
 import { readingOnce } from '../../src/util/reading-once.js';
@@ -176,7 +177,8 @@ export function asMadeBy01(root: string, mode: HistoryMode): (id: string) => str
   for (const { hash } of log.events) {
     const { type, at, actor, payload, origin } = written.get(hash)!;
     if (type.startsWith('writer.')) continue;
-    const streamId = mode === 'single' ? undefined : slugOf(actor);
+    const cleanActor = withoutComputer(actor);
+    const streamId = mode === 'single' ? undefined : slugOf(cleanActor);
     const name = streamId ? `users/${streamId}.jsonl` : 'events.jsonl';
     const before = lines.get(name) ?? [];
     const seq = before.length + 1;
@@ -185,7 +187,7 @@ export function asMadeBy01(root: string, mode: HistoryMode): (id: string) => str
       ...{ schemaVersion: 2, seq },
       eventId: streamId ? `EVT-${streamId}-${number}` : `EVT-${number}`,
       ...(streamId ? { streamId } : {}),
-      ...{ type, at, actor },
+      ...{ type, at, actor: cleanActor },
       payload: JSON.parse(renamed(JSON.stringify(payload))) as Record<string, unknown>,
       ...(origin ? { origin } : {}),
       prevHash: before.at(-1)?.hash ?? '',
