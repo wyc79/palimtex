@@ -7105,6 +7105,35 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     }
   });
 
+  it('KF-D195 v12: accepted here on a card, as a batch or all at once, the text is not said to be changed by others; accepted by an agent in a terminal, it is', async () => {
+    const dir = project();
+    const [card, ...all] = suggest(dir, [
+      ['The second layout', 'Layout two'],
+      ['the slowest station', 'the longest station'],
+      ['are reported in', 'are in'],
+    ]) as [string, ...string[]];
+    const { doc, sidebar, shown } = await open(dir);
+    const once = async (words: string) => {
+      await vi.waitFor(() => expect(shown().text).toContain(words));
+      return (lastPosted(doc.posted, 'document.load') as { changesByOthers?: number })
+        .changesByOthers;
+    };
+    await sidebar.send({ type: 'revision.accept', revisionIds: [card] } as never);
+    expect(await once('Layout two')).toBe(0);
+    vscodeState.warningAnswers.push('Accept');
+    await sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids: all } as never);
+    expect(await once('the longest station')).toBe(0);
+    const [batched] = suggest(dir, [['Layout two', 'Our second layout']]);
+    const { batchId } = readCurrentState(dir).revisions.get(batched!)!;
+    await sidebar.send({ type: 'batch.accept', batchId } as never);
+    expect(await once('Our second layout')).toBe(0);
+    const [other] = suggest(dir, [['Our second layout', 'The other layout']]);
+    const onRequest = { ...agent, onBehalfOf: HUMAN.name, instruction: 'Take it' };
+    acceptRevisions(dir, onRequest, [other!]);
+    await doc.send({ type: 'ready' } as never);
+    expect(await once('The other layout')).toBe(1);
+  });
+
   it('KF-D188: in VS Code, a suggestion and comment on a pasted 20-word paragraph copy never saved or deleted do not move to paragraph 1', async () => {
     const dir = project();
     const para =

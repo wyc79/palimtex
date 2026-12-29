@@ -14,6 +14,7 @@ import {
   rebaseOp,
   recordWriters,
   sha256Pure,
+  validateOp,
   writersOf,
   writtenEdits,
 } from '@palimtex/core/browser';
@@ -69,6 +70,8 @@ export class Suggesting {
   settled: string[] = [];
   /** Dropped colliding unstored words captured for the conflict banner (KF-D192). */
   droppedBanner: string | null = null;
+  /** The words of every banner there was. */
+  banners: string[] = [];
   shown = new SuggestedText();
   state: EditorState;
   private clock = 0;
@@ -90,10 +93,14 @@ export class Suggesting {
 
   /** Numbers of edits made from the view beside the text, which the host stores for it. */
   private readonly here = new Set<string>();
+  /** How often others have changed the file as it is saved, and as the view has been told. */
+  private savedByOthers = 0;
+  private changesByOthers = 0;
   private host = () => ({
     relPath: FILE,
     source: this.source,
     revisions: this.revisions,
+    changesByOthers: this.changesByOthers,
     isOwn: (op: SourceOp) => this.here.has(op.opId),
   });
   private newState = (doc: PMNode) =>
@@ -343,8 +350,8 @@ export class Suggesting {
       rev.revisionId === id ? { ...rev, status } : rev,
     );
   }
-  private supersede(id: string, supersededBy: string[]): void {
-    const decision = { outcome: 'superseded' as const, actor: ANA, at: NOW, supersededBy };
+  private supersede(id: string, supersededBy: string[], actor = ANA): void {
+    const decision = { outcome: 'superseded' as const, actor, at: NOW, supersededBy };
     this.revisions = this.revisions.map((rev) =>
       rev.revisionId === id ? { ...rev, status: 'superseded', decision } : rev,
     );
@@ -359,11 +366,17 @@ export class Suggesting {
     this.shown = new SuggestedText();
     this.shown.me = ANA;
     this.source = this.saved;
+    this.changesByOthers = this.savedByOthers;
     this.texts.set(sha256Pure(this.source), this.source);
     this.state = this.newState(this.shown.read({ ...this.host(), held: kept[0] })!);
-    const dropped = this.shown.consumeCollision();
-    if (dropped !== null) this.droppedBanner = dropped;
+    this.hearCollision();
     return this;
+  }
+  private hearCollision(): void {
+    const dropped = this.shown.consumeCollision();
+    if (dropped === null) return;
+    this.droppedBanner = dropped;
+    this.banners.push(dropped);
   }
   private isAway = false;
   /** The view is told what the host has now. */
@@ -371,8 +384,7 @@ export class Suggesting {
     if (this.isAway) return this;
     const prev = this.state;
     const doc = this.shown.read({ ...this.host(), ...reply }, prev.doc);
-    const dropped = this.shown.consumeCollision();
-    if (dropped !== null) this.droppedBanner = dropped;
+    this.hearCollision();
     if (doc) {
       if (this.preserveSelection) {
         const selection = selectionAfter(prev, doc);
@@ -468,6 +480,18 @@ export class Suggesting {
     );
     return this.told();
   }
+  /** An agent suggests another last word for what a suggestion that is still open puts in. */
+  arrivesOn(replacement: string, by: string): this {
+    const [first] = this.pending().filter((op) => op.replacement === replacement);
+    const word = replacement.split(' ').at(-1)!;
+    const at = first!.from + replacement.length - word.length;
+    const text = applyOps(this.saved, [first!]);
+    const op = makeOp(text, FILE, at, at + word.length, by, 'replace');
+    this.store([op], `AGENT-${this.revisions.length + 1}`, CLAUDE);
+    return this.told();
+  }
+  /** The person suggests from another place: Revert in History, Replace in PDF View. */
+  suggestedBeside = (...changes: [string, string][]): this => this.arrivesFrom(ANA, ...changes);
   /** An agent, or `writer`, suggests words after others. */
   arrivesAfter(words: string, put: string, writer = CLAUDE): this {
     const at = this.saved.indexOf(words) + words.length;
@@ -484,8 +508,8 @@ export class Suggesting {
     return this;
   }
   /**
-   * Decided in the review list. Accepted, the view is told of it with the text it has already;
-   * the new text comes a moment later, with `meanwhile` between them.
+   * Decided by the person in the review list. Accepted, the view is told of it with the text it has
+   * already; the new text comes a moment later, with `meanwhile` between them.
    */
   decide(replacement: string, status: 'accepted' | 'rejected', meanwhile = () => {}): this {
     const rev = this.revisions.find(
@@ -497,11 +521,30 @@ export class Suggesting {
     const after = applyOps(this.saved, rev.sourceOps);
     // One in conflict can have its old place past the file's end.
     const isIn = (op: SourceOp) => op.to <= this.saved.length;
-    this.move((op) => (isIn(op) ? opsAfter([op], this.saved, after)?.[0] : undefined));
+    this.move((op) => {
+      const moved = isIn(op) ? opsAfter([op], this.saved, after)?.[0] : undefined;
+      // One on words that only the accepted one puts in is where it is now.
+      return moved ?? (validateOp(after, op).ok ? op : undefined);
+    });
     this.saved = after;
     this.told();
     meanwhile();
     return this.reloaded();
+  }
+  /** The same by somebody else: an agent in a terminal, a co-author in the paper's folder. */
+  decideElsewhere(replacement: string, status: 'accepted' | 'rejected'): this {
+    this.savedByOthers += 1;
+    return this.decide(replacement, status);
+  }
+  /** Other words for a suggestion, given by `by` in the review list's Edit box. */
+  amended(replacement: string, words: string, by = ANA): this {
+    const rev = this.revisions.find(
+      (one) => isChangingRevision(one) && one.sourceOps[0]!.replacement === replacement,
+    )!;
+    const ops = rev.sourceOps.map((op) => ({ ...op, opId: `${op.opId}-b`, replacement: words }));
+    const { revisionId } = this.store(ops, undefined, by, [rev]);
+    this.supersede(rev.revisionId, [revisionId], by);
+    return this.told();
   }
   /** A note put on one's own suggestion in the review list: it is the same under a new number. */
   noted(replacement: string): this {
@@ -520,6 +563,7 @@ export class Suggesting {
       expect(text).toContain(words);
       return text.replace(words, by);
     }, this.saved);
+    this.savedByOthers += 1;
     this.move((op) => rebaseOp(this.saved, op).op);
     return this;
   }
@@ -533,10 +577,19 @@ export class Suggesting {
     });
   }
   /** The view is told the file as it is saved. */
-  reloaded(): this {
+  reloaded = (): this => this.retold().told();
+  /** The same while another mode is chosen: Suggesting hears of it when it is `reopened`. */
+  retold(): this {
     this.source = this.saved;
+    this.changesByOthers = this.savedByOthers;
     this.texts.set(sha256Pure(this.source), this.source);
-    return this.told();
+    return this;
+  }
+  /** The person changes the file in Editing, or in Source. */
+  editedHere(...changes: [string, string][]): this {
+    this.changed(...changes);
+    this.savedByOthers -= 1;
+    return this.retold();
   }
 
   /** The text with what is struck in `[-…-]` and what is put in in `{+…+}`. */

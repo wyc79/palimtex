@@ -105,6 +105,7 @@ import {
 import type { SettingsSection } from './settings/protocol.js';
 import { openTidiedPage } from './settings/tidied-page.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
+import { ChangesByOthers } from './own-changes.js';
 import { openKeptFile } from './replaced-files.js';
 import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
@@ -403,6 +404,8 @@ interface DocumentViewEntry {
   editId?: number;
   /** What its edits are made on. */
   texts: ViewTexts;
+  /** Which changes of the file are not the person's own doing here. */
+  byOthers: ChangesByOthers;
   /** Why letters it suggested cannot be stored, as last told: it sends them again and again. */
   toldWhy?: string;
 }
@@ -579,6 +582,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     knownState?: ProjectedState,
   ): Promise<HostToWebviewMessage> {
     const { projectRoot, document, mode, viewMode, editId } = entry;
+    const changesByOthers = entry.byOthers.count;
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const text = document.getText();
     entry.texts.add(text);
@@ -638,6 +642,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       relPath,
       text,
       ...(editId === undefined ? {} : { editId }),
+      changesByOthers,
       baseSha256: sha256(text),
       mode,
       viewMode,
@@ -731,6 +736,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       viewMode,
       posting: Promise.resolve(),
       texts: new ViewTexts(),
+      byOthers: new ChangesByOthers(document),
     };
     this.webviews.add(record);
 
@@ -848,6 +854,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.toString() === document.uri.toString()) {
         const nextText = e.document.getText();
+        record.byOthers.heard(applying !== undefined);
         if (applying !== undefined && nextText !== lastKnownText) record.editId = applying;
         // What a look at the files brought is shown; the person's next change records it.
         const isLook = this.updates.isReloading && !e.document.isDirty;
@@ -874,6 +881,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
         lastKnownText = nextText;
         void syncDocument();
       }
+    });
+
+    const saveDocSub = vscode.workspace.onDidSaveTextDocument((saved) => {
+      if (saved.uri.toString() === document.uri.toString()) record.byOthers.wasSaved();
     });
 
     const msgSub = webviewPanel.webview.onDidReceiveMessage((msg: WebviewToHostMessage) =>
@@ -1343,7 +1354,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       this.webviews.delete(record);
       // Closed before it loaded: what it was opened to show is not shown next time.
       if (!record.loaded) this.pendingReveals.delete(this.revealKey(projectRoot, relPath));
+      record.byOthers.dispose();
       changeDocSub.dispose();
+      saveDocSub.dispose();
       msgSub.dispose();
     });
 

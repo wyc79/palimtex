@@ -1,0 +1,174 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        accept,
+        activeOn,
+        answer,
+        caretIn,
+        deliver,
+        drawn,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        suggestedByAgent,
+        takeSyncs,
+        text,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // What a person accepts or changes beside Document View is their own doing, and no change
+      // from outside (KF D195): in Suggesting, ⌘Z goes back past it, and what was typed and is not
+      // stored yet stays. Real keys; each moment is set by the page. Invented content only.
+      await wait(300);
+      const PLAIN =
+        'The first layout cut the wait in half. / Each station was timed over one week.';
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const stored = (relPath) =>
+        activeOn(relPath)
+          .map((rev) => rev.sourceOps.map((op) => op.replacement).join(' | '))
+          .join();
+      const banner = document.querySelector('.palimtex-banner-conflict');
+      const said = () => (getComputedStyle(banner).display === 'none' ? '' : banner.textContent);
+      const isQuiet = (when) => check(said() === '', `${when} it says: ${said()}`);
+      /** The person replaces words, each stored as a suggestion of its own. */
+      const replace = async (...changes) => {
+        for (const [words, by] of changes) {
+          await select(words);
+          await type(by);
+        }
+        await settleHost();
+      };
+      const queue = (all) => all.replace('wait', 'queue');
+      const watched = (all) => all.replace('timed', '[-timed-]{+watched+}');
+      /** An agent's “queue” for “wait” is there already, in the first paragraph. */
+      const withAgents = async (relPath) => {
+        await loadDoc(relPath, text);
+        return suggestedByAgent(['wait', 'queue']);
+      };
+
+      scenario(
+        'KF-D195 original: of two of one’s suggestions one is accepted, and ⌘Z takes back the other',
+        async () => {
+          await loadDoc('d195.tex', text);
+          await replace(['layout', 'map'], ['timed', 'watched']);
+          const [mine] = activeOn('d195.tex');
+          await accept(mine);
+          const accepted = PLAIN.replace('layout', 'map');
+          isDrawn(watched(accepted), 'accepted');
+          check(await press('z'), '⌘Z was left to the window');
+          isDrawn(accepted, '⌘Z');
+          await press('z');
+          isDrawn(accepted, 'a ⌘Z too many');
+          await settleHost();
+          check(stored('d195.tex') === '', `stored: ${stored('d195.tex')}`);
+          await press('y');
+          await settleHost();
+          isDrawn(watched(accepted), '⌘Y');
+          isQuiet('at the end');
+        },
+      );
+
+      scenario(
+        'KF-D195 v1: an agent’s suggestion accepted, ⌘Z takes back one’s own in another paragraph',
+        async () => {
+          const agents = await withAgents('d195-v1.tex');
+          await replace(['timed', 'watched']);
+          await accept(agents);
+          isDrawn(watched(queue(PLAIN)), 'accepted');
+          await press('z');
+          await settleHost();
+          isDrawn(queue(PLAIN), '⌘Z');
+          check(stored('d195-v1.tex') === '', `stored: ${stored('d195-v1.tex')}`);
+          isQuiet('at the end');
+        },
+      );
+
+      scenario(
+        'KF-D195 v2: words typed in another paragraph right before an Accept are stored, and ⌘Z takes them back',
+        async () => {
+          const agents = await withAgents('d195-v2.tex');
+          await caretIn('one week.', 'one week.'.length);
+          await type(' Safely.');
+          await accept(agents);
+          await settleHost();
+          isDrawn(queue(PLAIN).replace('week.', 'week.{+ Safely.+}'), 'accepted');
+          check(stored('d195-v2.tex') === ' Safely.', `stored: ${stored('d195-v2.tex')}`);
+          await press('z');
+          await settleHost();
+          isDrawn(queue(PLAIN), '⌘Z');
+          isQuiet('at the end');
+        },
+      );
+
+      scenario(
+        'KF-D195 v3: words typed in the paragraph of an Accept, not sent yet or on their way, stay and are stored once',
+        async () => {
+          for (const isSent of [false, true]) {
+            const relPath = `d195-v3-${isSent}.tex`;
+            const agents = await withAgents(relPath);
+            await caretIn('in half.', 'in half.'.length);
+            await type(' Slowly.');
+            let syncs = takeSyncs();
+            check(syncs.length === 0, 'sent before the accept');
+            for (; isSent && syncs.length === 0; syncs = takeSyncs()) await wait(50);
+            await accept(agents);
+            const now = queue(PLAIN).replace('half.', 'half.{+ Slowly.+}');
+            isDrawn(now, `accepted, sent: ${isSent}`);
+            // Only now does the host read what was on its way.
+            for (const msg of syncs.flatMap(answer)) deliver(msg);
+            await settleHost();
+            isDrawn(now, `stored, sent: ${isSent}`);
+            check(stored(relPath) === ' Slowly.', `stored: ${stored(relPath)}`);
+            isQuiet(`sent: ${isSent},`);
+            await press('z');
+            await settleHost();
+            isDrawn(queue(PLAIN), `⌘Z, sent: ${isSent}`);
+            check(stored(relPath) === '', `after ⌘Z: ${stored(relPath)}`);
+          }
+        },
+      );
+
+      scenario(
+        'KF-D195 v4: half of a pair waits in the paragraph of an Accept: it stays on the page, and is stored with its other half',
+        async () => {
+          const agents = await withAgents('d195-v4.tex');
+          await caretIn('in half.', 'in half.'.length);
+          await type(' {5 or');
+          await settleHost();
+          await accept(agents);
+          await settleHost();
+          const now = (put) => queue(PLAIN).replace('half.', `half.{+${put}+}`);
+          isDrawn(now(' {5 or'), 'accepted');
+          check(!/You had written/.test(said()), `it says: ${said()}`);
+          check(/has no \}/.test(said()), `it does not say what it waits for: ${said()}`);
+          await type(' 6}');
+          await settleHost();
+          check(stored('d195-v4.tex') === ' {5 or 6}', `stored: ${stored('d195-v4.tex')}`);
+          isQuiet('with its other half');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

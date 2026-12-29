@@ -30,13 +30,23 @@ const keep = (text) => texts.set(hashOf(text), text);
 /** The text with this hash, which a message says its places are in. */
 export const textWith = (hash) => texts.get(hash);
 
+/** The file as the view's edits and the person's accepts left it: another text is by others. */
+let ours = '';
+let changesByOthers = 0;
+const countOthers = () => {
+  if (host.text !== ours) changesByOthers += 1;
+  ours = host.text;
+};
+
 export const load = () => {
+  countOthers();
   keep(host.text);
   window.postMessage(
     {
       type: 'document.load',
       relPath: FILE,
       text: host.text,
+      changesByOthers,
       baseSha256: hashOf(host.text),
       mode: posted('mode.changed').at(-1)?.mode ?? 'editing',
       viewMode: 'redline',
@@ -87,6 +97,7 @@ const serve = () => {
     queue = queue.then(async () => {
       await wait(host.delay);
       await held;
+      countOthers();
       const made = texts.get(ops[0].baseSha256) ?? host.text;
       keep(applyOps(made, ops));
       const now = host.refuse ? undefined : opsAfter(ops, made, host.text);
@@ -99,6 +110,7 @@ const serve = () => {
             op.replacement.replace(/\r?\n/g, eol) +
             host.text.slice(op.to);
       } else host.refused += 1;
+      ours = host.text;
       host.editId = editId;
       load();
     });
@@ -117,7 +129,19 @@ export const save = async () => {
   load();
   await wait(40);
 };
-/** A co-author's change, or an accepted suggestion: the file is another text now. */
+/**
+ * A suggestion the person accepts in the review list: its words are in the file. `isTold` false:
+ * the view has not heard of it yet.
+ */
+export const accepted = async (change, isTold = true) => {
+  countOthers();
+  host.text = change(host.text);
+  ours = host.text;
+  if (!isTold) return;
+  load();
+  await wait(80);
+};
+/** A co-author's change, or one an agent accepted in a terminal: the file is another text now. */
 export const others = async (change) => {
   host.text = change(host.text);
   load();

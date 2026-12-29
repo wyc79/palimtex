@@ -80,7 +80,7 @@
       );
 
       scenario(
-        'KF-D133 v57: ⌘Z stops at an accepted suggestion, and takes back only typing after it',
+        'KF-D133 v57: ⌘Z after one of one’s suggestions was accepted takes back the other, never the accepted one',
         async () => {
           for (const [i, by] of ['plan of the floor', 'map'].entries()) {
             const relPath = `d133-v57-${i}.tex`;
@@ -98,17 +98,11 @@
             );
             isDrawn(other(accepted), 'accepted');
             await press('z');
-            isDrawn(other(accepted), '⌘Z stops at the accepted change');
-            if (i === 0) {
-              await select('week');
-              await type('month');
-              await settleHost();
-              isDrawn(other(accepted).replace('week', '[-week-]{+month+}'), 'typed after accept');
-              check(await press('z'), '⌘Z takes back what was typed after accept');
-              isDrawn(other(accepted), 'back to accept');
-              await press('z');
-              isDrawn(other(accepted), '⌘Z stops again at accept');
-            }
+            isDrawn(accepted, '⌘Z');
+            await press('z');
+            isDrawn(accepted, 'a ⌘Z too many');
+            await press('y');
+            isDrawn(other(accepted), '⌘Y');
             await settleHost();
             check(stored(relPath).join() === 'watched', stored(relPath).join());
           }
