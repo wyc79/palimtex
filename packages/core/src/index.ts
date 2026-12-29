@@ -172,7 +172,7 @@ export {
   type ArrivedEntries,
   type HistoryProblem,
 } from './revisions/arrived.js';
-export { missingParts, type MissingPart } from './events/seen.js';
+export { hasHistoryGap, missingParts, type MissingPart } from './events/seen.js';
 export {
   assertNameIsFree,
   changeDisplayName,

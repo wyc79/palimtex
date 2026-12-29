@@ -13,7 +13,7 @@ import {
   withEventLock,
   withHistoryHeld,
 } from '../events/index.js';
-import { hasLostLines } from '../events/damaged-lines.js';
+import { hasHistoryGap } from '../events/seen.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
   type AssetOp,
@@ -866,7 +866,7 @@ function planAcceptance(
   }
   const log = readEvents(root);
   const state = readCurrentState(root, log);
-  const isUnsure = hasLostLines(log.files);
+  const isUnsure = hasHistoryGap(log.files);
   const asked = revisionsToAccept(state, revisionIds);
   const alreadyApplied = asked.filter(isAlreadyApplied);
   const expandedRevisions = asked.filter((rev) => !isAlreadyApplied(rev));
