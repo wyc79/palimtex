@@ -5,6 +5,7 @@ import {
   type EventLogRead,
   type HistoryFile,
   type PalimtexEvent,
+  asWritten,
   computeEventHash,
   historyDir,
   isConflictCopy,
@@ -112,7 +113,7 @@ function madeBy({ type, payload }: PalimtexEvent): unknown {
  * Files in the history folder that `readEvents` does not read, under a name or in a state it does
  * not know: an entry of one is taken as one more; a part that is named but not there is a problem.
  */
-function besides(root: string, files: readonly HistoryFile[], isPerPerson: boolean) {
+function besides(root: string, files: HistoryFile[], isPerPerson: boolean) {
   const problems: HistoryCheck['problems'] = [];
   // Setting a project up makes these folders, before there is anything to say in them.
   const dir = historyDir(root);
@@ -154,10 +155,7 @@ function besides(root: string, files: readonly HistoryFile[], isPerPerson: boole
   const isElsewhere = (copy: string) => {
     try {
       const text = fs.readFileSync(path.join(dir, 'users', copy), 'utf8');
-      return isAllHere(
-        text,
-        files.flatMap((file) => file.entries),
-      );
+      return isAllHere(text, asWritten({ files }));
     } catch {
       return false;
     }
