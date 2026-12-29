@@ -222,9 +222,10 @@ async function opened() {
 /** The middle's header, and what a person sees and hears of saving in it. */
 function headerOn() {
   const title = new FakeElement('div');
+  const actions = new FakeElement('div');
   const header = new ViewHeader(
     title as unknown as HTMLElement,
-    new FakeElement('div') as unknown as HTMLElement,
+    actions as unknown as HTMLElement,
     {
       context: { onChange: () => {}, get: () => undefined, lookup: () => undefined },
       contributions: () => undefined,
@@ -246,7 +247,8 @@ function headerOn() {
     behind: () => title.querySelector('.unsaved-behind')!.textContent,
     /** The check that is being drawn anew, a new one each time. */
     drawn: () => mark.querySelector('.drawn'),
-    readOut: () => title.querySelector('.only-read-out')!.textContent,
+    /** What is read out of saving; what Refresh found is the line before it. */
+    readOut: () => actions.querySelectorAll('.only-read-out').at(-1)!.textContent,
   };
 }
 

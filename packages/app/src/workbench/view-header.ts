@@ -95,7 +95,6 @@ export class ViewHeader {
     title.append(
       this.switchElement,
       h('div', { class: 'view-label' }, this.name, this.mark.element, this.closeButton),
-      this.mark.said,
       this.unsavedBehind,
       this.addButton,
     );
@@ -104,7 +103,7 @@ export class ViewHeader {
       () => void deps.commands.run(REFRESH_COMMAND),
       deps.shortcut('cmdorctrl+r'),
     );
-    actions.append(this.refresh.said, this.actions);
+    actions.append(this.refresh.said, this.mark.said, this.actions);
     deps.context.onChange((key) => {
       if (key === UNSENT_KEY || key === TO_CHECK_KEY) this.renderActions();
     });
