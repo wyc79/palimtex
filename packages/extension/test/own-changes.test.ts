@@ -54,15 +54,15 @@ describe('KF-D195 whose doing a change of an open file is', () => {
   it('an accept here is the person’s, also several read at once; the same words from outside are not', () => {
     accept('One', 'A');
     expect(reads()).toBe(0);
+    // Undone in the file by a co-author, and made again: theirs both times.
+    write('A', 'One');
+    expect(reads()).toBe(1);
+    write('One', 'A');
+    expect(reads()).toBe(2);
     accept('cup', 'mug');
     accept('Two', 'Three');
-    expect(reads()).toBe(0);
-    write('Three', 'Four');
-    expect(reads()).toBe(1);
-    // Undone in the file by a co-author, and made again: theirs both times.
-    write('A mug', 'One cup');
     expect(reads()).toBe(2);
-    write('One cup', 'A mug');
+    write('Three', 'Four');
     expect(reads()).toBe(3);
   });
 

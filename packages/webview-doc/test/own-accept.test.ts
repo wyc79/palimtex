@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { Revision } from '@palimtex/core';
 import { EditHistory, applyTextChanges, textChanges } from '@palimtex/core/browser';
 import { resolveEditingOutsideChange } from '@palimtex/webview-doc';
-import { ANA, CLAUDE, SRC, Suggesting } from './support/suggesting.js';
+import { CLAUDE, SRC, Suggesting } from './support/suggesting.js';
 
 const PLAIN =
   'The slow kettle boiled over at noon.Every station was timed twice by the same person.';
@@ -87,7 +87,7 @@ describe('KF-D195 one’s own accept in Suggesting', () => {
       .type('once')
       .stored();
     view.after('kettle').type(' here').decideElsewhere('One', 'accepted');
-    expect(view.banners).toEqual([' here'.trim()]);
+    expect(view.banners).toEqual(['here']);
     const now = PLAIN.replace('The slow', 'One').replace('twice', '[-twice-]{+once+}');
     expect(view.text).toBe(now);
     expect(view.undo().stored().text).toBe(now);
@@ -135,7 +135,6 @@ describe('KF-D195 one’s own suggestions made beside the text', () => {
     view.shown.me = { kind: 'human', name: '' };
     view.select('slow').type('old').stored().arrivesFrom(BO, ['twice', 'once']);
     expect(view.undo().stored().open()).toEqual(['slow > old', 'twice > once']);
-    expect(ANA.name).not.toBe(BO.name);
   });
 });
 
