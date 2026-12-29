@@ -441,7 +441,10 @@ describe('the history file of this computer', () => {
     expect(ids(['revision', 'comment'])).toEqual([3, 4]);
     // Nothing is added to an older file, and nothing in it is changed.
     expect(files01.map((file) => fs.readFileSync(file, 'utf8'))).toEqual(before);
-    expect(files(root).filter((name) => name.endsWith('.diff.md'))).toEqual([]);
+    // Nor is a readable copy kept beside this version's file, as 0.1 did for each of its own.
+    expect(files(root).filter((name) => name.endsWith('.diff.md'))).toEqual(
+      files01.map((file) => path.basename(file)).filter((name) => name.endsWith('.diff.md')),
+    );
     // 0.1 reads all of it.
     expect(readAs01(root).map(({ hash }) => hash)).toHaveLength(6);
   });

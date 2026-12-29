@@ -2,12 +2,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SCHEMA_VERSION } from '../index.js';
 import { HISTORY_01_BACKUP_DIR } from '../project/layout.js';
-import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { writeFileAtomicSync, writerOfTemporary } from '../util/atomic-file.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { listed, localClock } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { toPosix } from '../util/paths.js';
-import { entriesOnLine, lostLines } from './damaged-lines.js';
+import { type DamagedLine, entriesOnLine, lostLines } from './damaged-lines.js';
 import {
   EventLogError,
   type HistoryFile,
@@ -30,6 +30,8 @@ import {
 import { noteHistory, rememberForCleanup, splitHistories } from './memory.js';
 import { withoutComputer } from './names.js';
 import { isMerged } from './order.js';
+import { isAsWritten } from './reader.js';
+import { READABLE_COPY, isAllHere } from './whole.js';
 import { codeOfStream } from './writer.js';
 
 /** Prefix of converted 0.1 history files inside `palimtex/history/users/`. */
@@ -79,6 +81,8 @@ export interface LegacyConversionNotice {
   eventCount: number;
   uncertain: ConvertedUncertainItem[];
   seen: boolean;
+  /** The history could not be brought over yet, and nothing was changed; `backupDir`: the copy. */
+  failed?: true;
 }
 
 /**
@@ -104,10 +108,16 @@ export function is02HistoryFileName(relName: string): boolean {
 export const isLegacy01FileName = (relName: string): boolean =>
   relName.endsWith('.jsonl') && !is02HistoryFileName(relName);
 
-function listHistoryRelEntries(root: string): { jsonl: string[]; placeholders: string[] } {
+/** `copies`: the readable copies that 0.1 kept beside each person's file (`human-ann.diff.md`). */
+function listHistoryRelEntries(root: string): {
+  jsonl: string[];
+  placeholders: string[];
+  copies: string[];
+} {
   const dir = historyDir(path.resolve(root));
   const jsonl: string[] = [];
   const placeholders: string[] = [];
+  const copies: string[] = [];
   const scan = (folder: string, prefix: string) => {
     let entries: string[];
     try {
@@ -120,6 +130,8 @@ function listHistoryRelEntries(root: string): { jsonl: string[]; placeholders: s
       const rel = prefix ? `${prefix}/${name}` : name;
       if (name.endsWith('.jsonl')) {
         jsonl.push(rel);
+      } else if (prefix && READABLE_COPY.test(name)) {
+        copies.push(rel);
       } else {
         const match = NOT_HERE_YET.exec(name);
         if (match?.[1]) placeholders.push(prefix ? `${prefix}/${match[1]}` : match[1]);
@@ -128,7 +140,7 @@ function listHistoryRelEntries(root: string): { jsonl: string[]; placeholders: s
   };
   scan(dir, '');
   scan(path.join(dir, 'users'), 'users');
-  return { jsonl, placeholders };
+  return { jsonl, placeholders, copies };
 }
 
 /** Whether a non-0.2 `.jsonl` file is a legacy 0.1 history file rather than unrelated top-level debris. */
@@ -197,14 +209,53 @@ function formatEventId(seq: number, streamId: string): string {
   return `EVT-${streamId}-${String(seq).padStart(6, '0')}`;
 }
 
-function nextBackupDirRel(root: string, now = new Date()): string {
-  const { date, hours, minutes, seconds } = localClock(now);
+/** Files of the history by their name in `palimtex/history`, as they lie there. */
+type RawFiles = ReadonlyMap<string, Buffer>;
+
+/** Where these files are backed up: an earlier backup that has each as it is now, else a new one. */
+function backupFor(root: string, files: RawFiles): { dirRel: string; isThere: boolean } {
+  const holdsAll = (dirRel: string) =>
+    [...files].every(([rel, bytes]) => {
+      try {
+        return fs
+          .readFileSync(path.join(root, ...dirRel.split('/'), ...rel.split('/')))
+          .equals(bytes);
+      } catch {
+        return false;
+      }
+    });
+  const all = path.join(root, ...HISTORY_01_BACKUP_DIR.split('/'));
+  const earlier = (fs.existsSync(all) ? fs.readdirSync(all) : [])
+    .map((name) => `${HISTORY_01_BACKUP_DIR}/${name}`)
+    .find(holdsAll);
+  if (earlier) return { dirRel: earlier, isThere: true };
+  const { date, hours, minutes, seconds } = localClock(new Date());
   const base = `${HISTORY_01_BACKUP_DIR}/${date}-${hours}${minutes}${seconds}`;
-  let candidate = base;
-  for (let n = 2; fs.existsSync(path.join(root, ...candidate.split('/'))); n += 1) {
-    candidate = `${base}-${n}`;
+  let dirRel = base;
+  for (let n = 2; fs.existsSync(path.join(root, ...dirRel.split('/'))); n += 1) {
+    dirRel = `${base}-${n}`;
   }
-  return candidate;
+  return { dirRel, isThere: false };
+}
+
+function backUp(root: string, dirRel: string, files: RawFiles): void {
+  const dir = path.join(root, ...dirRel.split('/'));
+  try {
+    for (const [rel, bytes] of files) {
+      const target = path.join(dir, ...rel.split('/'));
+      writeFileAtomicSync(target, bytes);
+      if (!fs.readFileSync(target).equals(bytes)) {
+        throw new EventLogError(
+          'CONVERSION_BACKUP_FAILED',
+          `Verbatim backup verification failed for ${rel}. Legacy history was not modified.`,
+        );
+      }
+    }
+  } catch (error) {
+    // Half a backup is none, and the next try would begin another one.
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function comparableState(state: ProjectedState): string {
@@ -298,29 +349,98 @@ export function legacySetHash8(rawLegacyBytes: ReadonlyMap<string, Buffer>): str
   return sha256(canonicalJson(entries)).slice(0, 8);
 }
 
+/** Whether an entry is in a converted file: which number it means was settled when it was made. */
+export const isConverted = ({ streamId }: Pick<PalimtexEvent, 'streamId'>): boolean =>
+  streamId?.startsWith(LEGACY_STREAM_PREFIX) ?? false;
+
+const isConvertedFile = ({ name }: Pick<HistoryFile, 'name'>): boolean =>
+  name.startsWith(`users/${LEGACY_STREAM_PREFIX}`);
+
+/** What converted files have: their entries by the hash each had in 0.1, and lines that cannot be read. */
+interface Converted {
+  entries: ReadonlyMap<string, PalimtexEvent>;
+  lines: ReadonlySet<string>;
+}
+
+/** Whether they have the entry with this hash; one that is not as it was written does not count. */
+function has({ entries }: Converted, hash: string): boolean {
+  const entry = entries.get(hash);
+  return entry !== undefined && isAsWritten(entry);
+}
+
 /**
- * When a legacy 0.1 file returns from an unconverted copy alongside the exact `legacy-<hash8>.jsonl`
- * converted from those bytes, drop the superseded legacy files so `readEvents` does not see the
- * same entries twice under two different hashes.
+ * The files as they are read together, with each entry of 0.1 in them once. What a converted file
+ * has is left out of the files of 0.1 beside it (an older copy that came back, or one that a
+ * conversion was stopped before removing), and of a second converted file; so is a file with
+ * nothing else in it. By the hash an entry was first written with (`legacyHash`).
  */
-export function withoutAlreadyConvertedLegacy(files: HistoryFile[], root: string): HistoryFile[] {
-  const hasLegacy = files.some((file) => isLegacy01FileName(file.name));
-  const hasLegacyTarget = files.some(
-    (file) => file.name.startsWith(`users/${LEGACY_STREAM_PREFIX}`) && file.name.endsWith('.jsonl'),
-  );
-  if (!hasLegacy || !hasLegacyTarget) return files;
-  const legacyFiles = files.filter((file) => isLegacy01FileName(file.name));
-  const rawLegacyBytes = new Map<string, Buffer>();
-  for (const file of legacyFiles) {
-    const abs = path.join(historyDir(root), ...file.name.split('/'));
-    if (!fs.existsSync(abs)) return files;
-    rawLegacyBytes.set(file.name, fs.readFileSync(abs));
+export function eachOnce(files: readonly HistoryFile[]): readonly HistoryFile[] {
+  const converted = files.filter(isConvertedFile);
+  const beside = files.filter(({ name }) => isLegacy01FileName(name));
+  if (converted.length === 0 || converted.length + beside.length === 1) return files;
+  const known = { entries: new Map<string, PalimtexEvent>(), lines: new Set<string>() };
+  const left = new Map<HistoryFile, HistoryFile>();
+  for (const file of [...converted, ...beside]) {
+    left.set(file, withoutKnown(file, known));
+    if (!isConvertedFile(file)) continue;
+    for (const entry of file.entries) {
+      if (entry.legacyHash && !has(known, entry.legacyHash)) {
+        known.entries.set(entry.legacyHash, entry);
+      }
+    }
+    for (const { text } of file.damaged ?? []) known.lines.add(text);
   }
-  const convertedName = fileOfStream(`${LEGACY_STREAM_PREFIX}${legacySetHash8(rawLegacyBytes)}`);
-  const converted = files.find((file) => file.name === convertedName);
-  if (!converted || !verifyChain({ files: [converted] }).ok) return files;
-  const legacyNames = new Set(legacyFiles.map((file) => file.name));
-  return files.filter((file) => !legacyNames.has(file.name));
+  return files
+    .map((file) => left.get(file) ?? file)
+    .filter((file) => file.entries.length > 0 || file.damaged || is02HistoryFileName(file.name));
+}
+
+/** A file without the entries and the damaged lines that converted files have. */
+function withoutKnown(file: HistoryFile, known: Converted): HistoryFile {
+  const { damaged = [], ...whole } = file;
+  const isNew = ({ hash, legacyHash }: PalimtexEvent) => !has(known, legacyHash ?? hash);
+  const entries = file.entries.filter(isNew);
+  const here = new Set(damaged.length > 0 ? file.entries.map(({ hash }) => hash) : []);
+  // Kept there as it is, or whole there: the entry after it follows one that they have.
+  const isNewLine = ({ text, after }: DamagedLine) => {
+    const follows = file.entries[after]?.prevHash;
+    return !known.lines.has(text) && !(follows && !here.has(follows) && has(known, follows));
+  };
+  const lines = damaged.filter(isNewLine).map((line) => ({
+    ...line,
+    after: file.entries.slice(0, line.after).filter(isNew).length,
+  }));
+  if (entries.length === file.entries.length && lines.length === damaged.length) return file;
+  return { ...whole, entries, ...(lines.length > 0 ? { damaged: lines } : {}) };
+}
+
+/**
+ * What of the 0.1 files `raw` no converted file among `files` has yet: the files with that alone,
+ * and by name the ends of those that are cut short in the middle of an entry.
+ */
+function notConvertedYet(files: readonly HistoryFile[], raw: RawFiles) {
+  const converted = files.filter(isConvertedFile);
+  /** As they are, or whole: the same kind of entry of the same file, written at the same moment. */
+  const haveEnd = (text: string, streamId: string | undefined) => {
+    const [, type, at] = /"type":"([^"]+)","at":"([^"]+)"/.exec(text) ?? [];
+    return converted.some(
+      ({ entries, damaged = [] }) =>
+        damaged.some((line) => line.text === text) ||
+        entries.some(
+          (entry) =>
+            entry.type === type &&
+            entry.at === at &&
+            (streamId === undefined || entry.actor.fromComputer === streamId),
+        ),
+    );
+  };
+  const ends = new Map<string, string>();
+  for (const { name, isCut, entries } of files) {
+    const bytes = isCut && raw.get(name);
+    const end = bytes ? unparsedTailText(bytes.toString('utf8')) : undefined;
+    if (end && !haveEnd(end, entries.at(-1)?.streamId)) ends.set(name, end);
+  }
+  return { files: eachOnce(lostLines(files)).filter(({ name }) => raw.has(name)), ends };
 }
 
 function runConversion(
@@ -328,7 +448,7 @@ function runConversion(
   options: ConvertLegacyHistoryOptions,
 ): ConvertLegacyHistoryResult {
   const dryRun = Boolean(options.dryRun);
-  const { jsonl, placeholders } = listHistoryRelEntries(absRoot);
+  const { jsonl, placeholders, copies } = listHistoryRelEntries(absRoot);
   const legacyPlaceholders = placeholders.filter(isLegacy01FileName);
 
   if (legacyPlaceholders.length > 0) {
@@ -347,11 +467,12 @@ function runConversion(
   }
 
   // Read every legacy file verbatim before anything else so unreadable files fail cleanly.
-  const rawLegacyBytes = new Map<string, Buffer>();
-  for (const rel of legacyRelNames) {
-    const abs = path.join(historyDir(absRoot), ...rel.split('/'));
-    rawLegacyBytes.set(rel, fs.readFileSync(abs));
-  }
+  const readRaw = (names: readonly string[]) =>
+    new Map(
+      names.map((rel) => [rel, fs.readFileSync(path.join(historyDir(absRoot), ...rel.split('/')))]),
+    );
+  const rawLegacyBytes = readRaw(legacyRelNames);
+  const rawCopies = readRaw(copies);
 
   // Ensure any unparsed shared copy that readEvents silently skips also fails or is inspected.
   for (const rel of legacyRelNames) {
@@ -361,7 +482,7 @@ function runConversion(
   }
 
   // Read full pre-conversion history in read-only (isForAll) mode so nothing writes state files.
-  const rawPreLog = readEvents(absRoot, { isForAll: true, includeConvertedLegacy: true });
+  const found = readEvents(absRoot, { isForAll: true });
 
   // Compute deterministic <hash8> from the raw legacy files.
   const hash8 = legacySetHash8(rawLegacyBytes);
@@ -369,18 +490,30 @@ function runConversion(
   const convertedRelName = fileOfStream(streamId);
   const convertedFileRel = `palimtex/history/${convertedRelName}`;
   const convertedAbs = path.join(historyDir(absRoot), ...convertedRelName.split('/'));
-  const backupDirRel = nextBackupDirRel(absRoot);
+  const rawAll = new Map([...rawLegacyBytes, ...rawCopies]);
+  const { dirRel: backupDirRel, isThere: isBackedUp } = backupFor(absRoot, rawAll);
 
-  // If a converted file with this exact hash8 already arrived (e.g. synced from another computer
-  // alongside unconverted 0.1 files), exclude it from preLog/existing02Files so we don't double-count.
-  const preFiles = rawPreLog.files.filter((file) => file.name !== convertedRelName);
-  const preLog = preFiles.length === rawPreLog.files.length ? rawPreLog : logOf(preFiles);
+  const legacyRelSet = new Set(legacyRelNames);
+  const newHere = notConvertedYet(found.files, rawLegacyBytes);
+  const hasNew = newHere.files.length > 0 || newHere.ends.size > 0;
+  const lastNotice = readLegacyConversionNotice(absRoot);
+  const told = lastNotice?.failed ? undefined : lastNotice;
+
+  // A file converted from these very bytes that is not whole (still arriving, or damaged) is made
+  // again, all of it; so is one that nobody was told of, as when a conversion stopped right there.
+  const isAgain =
+    found.files.some((file) => file.name === convertedRelName) &&
+    (hasNew || told?.convertedFile !== convertedFileRel);
+  const preFiles = isAgain
+    ? found.files.filter((file) => file.name !== convertedRelName)
+    : found.files;
+  const preLog = isAgain ? logOf(preFiles) : found;
+  const toConvert = isAgain ? notConvertedYet(preFiles, rawLegacyBytes) : newHere;
   const preState = projectState(preLog.events);
   // Resolve IDs and order without renaming actors (`readAsNamedNow`), so original stored names
   // stay intact in `legacy-<hash8>.jsonl`.
   const rawResolvedLog = logOf(preFiles, undefined, { withNames: false });
 
-  const legacyRelSet = new Set(legacyRelNames);
   const legacyFiles = preLog.files.filter((file) => legacyRelSet.has(file.name));
   const existing02Files = preLog.files.filter((file) => is02HistoryFileName(file.name));
 
@@ -434,7 +567,6 @@ function runConversion(
   // Collect uncertain items and damaged lines to preserve.
   const uncertain: ConvertedUncertainItem[] = [];
   const innerAddedHashes = detectInnerAddedHashes(legacyFiles);
-  const lostLegacyFiles = lostLines(legacyFiles);
 
   // Damaged lines (from lostLines) mapped to the legacyResolved slot index (`0..legacyResolved.length`).
   const damagedAtSlot = new Map<number, string[]>();
@@ -444,15 +576,16 @@ function runConversion(
     else damagedAtSlot.set(slot, [text]);
   };
 
-  for (const file of lostLegacyFiles) {
-    for (const line of file.damaged ?? []) {
+  for (const { name, entries, isCut } of legacyFiles) {
+    const left = toConvert.files.find((file) => file.name === name);
+    for (const line of left?.damaged ?? []) {
       let slot = legacyResolved.length;
       if (line.after > 0) {
-        const beforeEntry = file.entries[line.after - 1];
+        const beforeEntry = left!.entries[line.after - 1];
         const idx = beforeEntry ? indexByOldHash.get(beforeEntry.hash) : undefined;
         if (idx !== undefined) slot = idx + 1;
       } else {
-        const afterEntry = file.entries[0];
+        const afterEntry = left!.entries[0];
         const idx = afterEntry ? indexByOldHash.get(afterEntry.hash) : undefined;
         if (idx !== undefined) slot = idx;
         else if (legacyResolved.length === 0) slot = 0;
@@ -460,19 +593,19 @@ function runConversion(
       pushDamagedAt(slot, line.text);
       uncertain.push({
         kind: 'damaged',
-        file: file.name,
+        file: name,
         line: line.line,
-        message: `Line ${line.line} of ${file.name} was damaged and could not be parsed; the raw line was kept in the converted history and backed up verbatim.`,
+        message: `Line ${line.line} of ${name} was damaged and could not be parsed; the raw line was kept in the converted history and backed up verbatim.`,
       });
     }
-    if (file.isCut) {
-      const rawText = rawLegacyBytes.get(file.name)?.toString('utf8') ?? '';
-      const tail = unparsedTailText(rawText);
-      if (tail) pushDamagedAt(legacyResolved.length, tail);
+    const end = toConvert.ends.get(name);
+    if (end) pushDamagedAt(legacyResolved.length, end);
+    // One of which a converted file has everything was told of then.
+    if (isCut && (left || end || entries.length === 0)) {
       uncertain.push({
         kind: 'truncated',
-        file: file.name,
-        message: `${file.name} ended with an incomplete line; the raw file was backed up verbatim.`,
+        file: name,
+        message: `${name} ended with an incomplete line; the raw file was backed up verbatim.`,
       });
     }
   }
@@ -547,127 +680,136 @@ function runConversion(
     return canonicalJson(comparableState(preState)) === canonicalJson(comparableState(postState));
   };
 
-  if (dryRun) {
-    const parsed =
-      outputText.length > 0
-        ? historyFile(convertedRelName, parseJsonlEvents(outputText))
-        : undefined;
-    const chainValid = verifyParsed(parsed);
-    return {
-      converted: true,
-      dryRun: true,
-      legacyFiles: legacyRelNames,
-      convertedFile: outputText.length > 0 ? convertedFileRel : undefined,
-      backupDir: backupDirRel,
-      eventCount: convertedEvents.length,
-      chainValid,
-      uncertain,
-    };
-  }
+  // The converted file: the one that is there where it is whole, none when others have everything.
+  const there =
+    isAgain && !hasNew ? found.files.find(({ name }) => name === convertedRelName) : undefined;
+  const isKept = there !== undefined && verifyParsed(there);
+  const made =
+    outputText.length > 0 ? historyFile(convertedRelName, parseJsonlEvents(outputText)) : undefined;
+  const parsed = isKept ? there : made;
+  // Where nothing is new, the file that has what these files hold.
+  const holder = found.files.find(
+    (file) =>
+      isConvertedFile(file) &&
+      file.entries.some(({ legacyHash }) => legacyHash && legacyHashes.has(legacyHash)),
+  );
+  const heldIn = parsed ? convertedFileRel : holder && `palimtex/history/${holder.name}`;
+  const result = {
+    converted: true,
+    dryRun,
+    legacyFiles: legacyRelNames,
+    ...(heldIn ? { convertedFile: heldIn } : {}),
+    backupDir: backupDirRel,
+    eventCount: convertedEvents.length,
+    uncertain,
+  };
+  if (dryRun) return { ...result, chainValid: verifyParsed(parsed) };
 
-  // 1. Backup verbatim FIRST.
-  const backupAbs = path.join(absRoot, ...backupDirRel.split('/'));
-  for (const rel of legacyRelNames) {
-    const target = path.join(backupAbs, ...rel.split('/'));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const bytes = rawLegacyBytes.get(rel)!;
-    writeFileAtomicSync(target, bytes);
-    if (!fs.readFileSync(target).equals(bytes)) {
-      throw new EventLogError(
-        'CONVERSION_BACKUP_FAILED',
-        `Verbatim backup verification failed for ${rel}. Legacy history was not modified.`,
-      );
-    }
-  }
+  // 1. Backup verbatim FIRST, once for each state of the files.
+  if (!isBackedUp) backUp(absRoot, backupDirRel, rawAll);
 
-  // 2. Write converted file atomically (only if non-empty and not already present with valid chain).
-  const existedBefore = fs.existsSync(convertedAbs);
-  const existingValid =
-    existedBefore &&
-    verifyParsed(historyFile(convertedRelName, parseJsonlEventsFile(convertedAbs)));
-  if (outputText.length > 0 && !existingValid) {
-    fs.mkdirSync(path.dirname(convertedAbs), { recursive: true });
-    writeFileAtomicSync(convertedAbs, outputText);
-  }
-
-  // 3. Verify BEFORE removing old files.
-  let verified = false;
+  // 2. Verify, then write the converted file.
   try {
-    if (options.__failVerifyForTest) {
-      throw new EventLogError(
-        'CONVERSION_VERIFICATION_FAILED',
-        'Conversion verification failed; legacy files were left untouched.',
-      );
-    }
-    const parsed =
-      outputText.length > 0
-        ? historyFile(convertedRelName, parseJsonlEventsFile(convertedAbs))
-        : undefined;
-    verified = verifyParsed(parsed);
-    if (!verified) {
+    if (options.__failVerifyForTest || !verifyParsed(parsed)) {
       throw new EventLogError(
         'CONVERSION_VERIFICATION_FAILED',
         'Converted history failed chain or projected-state verification; legacy files were left untouched.',
       );
     }
-  } catch (error) {
-    if (!existedBefore && fs.existsSync(convertedAbs)) {
-      fs.rmSync(convertedAbs, { force: true });
+    if (parsed && !isKept) {
+      writeFileAtomicSync(convertedAbs, outputText);
+      if (fs.readFileSync(convertedAbs, 'utf8') !== outputText) {
+        fs.rmSync(convertedAbs, { force: true });
+        throw new EventLogError(
+          'CONVERSION_VERIFICATION_FAILED',
+          'The converted history was not written whole; legacy files were left untouched.',
+        );
+      }
     }
+  } catch (error) {
+    noteFailure(absRoot, { backupDir: backupDirRel, legacyFiles: legacyRelNames });
     throw error;
   }
+  const postFiles: HistoryFile[] = [...existing02Files, ...(parsed ? [parsed] : [])];
 
-  // 4. Remove legacy 0.1 files only after verification passed.
-  for (const rel of legacyRelNames) {
-    fs.rmSync(path.join(historyDir(absRoot), ...rel.split('/')), { force: true });
-  }
+  // From here on the paper reads as converted, with the legacy files or without them (`eachOnce`).
+  // They go last, so that a conversion that stops anywhere before is gone through again.
 
-  // 5. Update cleanup-memory.json if it already exists so converted legacy hashes aren't seen as missing branches.
+  // 3. Update cleanup-memory.json if it already exists so converted legacy hashes aren't seen as missing branches.
   const cleanupMemFile = path.join(absRoot, 'palimtex', 'state', 'cleanup-memory.json');
   if (fs.existsSync(cleanupMemFile)) {
-    const postParsed =
-      outputText.length > 0
-        ? [historyFile(convertedRelName, parseJsonlEventsFile(convertedAbs))]
-        : [];
-    const postFiles = [...existing02Files, ...postParsed];
     rememberForCleanup(absRoot, (memory) => {
-      const legacySet = new Set(legacyRelNames);
       const keptHistories = memory.histories.filter(
-        (h) => !Object.keys(h.ends).some((file) => legacySet.has(file)),
+        (h) => !Object.keys(h.ends).some((file) => legacyRelSet.has(file)),
       );
       const existingEnds = new Set(
         splitHistories(keptHistories, postFiles).within.flatMap((h) => h.keeps),
       );
       const removedLegacyKeeps = memory.histories
-        .filter((h) => Object.keys(h.ends).some((file) => legacySet.has(file)))
+        .filter((h) => Object.keys(h.ends).some((file) => legacyRelSet.has(file)))
         .flatMap((h) => h.keeps);
       memory.histories = keptHistories;
       noteHistory(memory, postFiles, [...new Set([...existingEnds, ...removedLegacyKeeps])]);
     });
   }
 
-  // 6. Write one-time notice record in palimtex/state/.
-  const notice: LegacyConversionNotice = {
-    schemaVersion: NOTICE_SCHEMA,
-    convertedAt: new Date().toISOString(),
-    backupDir: toPosix(backupDirRel),
-    convertedFile: outputText.length > 0 ? toPosix(convertedFileRel) : '',
-    legacyFiles: legacyRelNames,
-    eventCount: convertedEvents.length,
-    uncertain,
-    seen: false,
-  };
-  writeFileAtomicSync(legacyConversionNoticePath(absRoot), `${JSON.stringify(notice, null, 2)}\n`);
+  // 4. Write one-time notice record in palimtex/state/, unless there is nothing new to tell.
+  if (hasNew || told === undefined) {
+    writeNotice(absRoot, {
+      backupDir: toPosix(backupDirRel),
+      convertedFile: heldIn ? toPosix(heldIn) : '',
+      legacyFiles: legacyRelNames,
+      eventCount: convertedEvents.length,
+      uncertain,
+    });
+  }
 
-  // Touch hasLostLines cleanly? No longer needed.
-  return {
-    converted: true,
-    dryRun: false,
-    legacyFiles: legacyRelNames,
-    ...(outputText.length > 0 ? { convertedFile: convertedFileRel } : {}),
-    backupDir: backupDirRel,
-    eventCount: convertedEvents.length,
-    chainValid: verified,
-    uncertain,
-  };
+  // 5. Remove the legacy files. A person's readable copy goes before their file: alone it would
+  // say that the file is missing. Without its file already, it goes when all it tells of is here.
+  const entries = postFiles.flatMap((file) => file.entries);
+  const isDone = (copy: string) =>
+    legacyRelSet.has(copy.replace(READABLE_COPY, '$1.jsonl')) ||
+    isAllHere(rawCopies.get(copy)!.toString('utf8'), entries);
+  const users = path.join(historyDir(absRoot), 'users');
+  // What a conversion that was stopped had begun to write.
+  const begun = (fs.existsSync(users) ? fs.readdirSync(users) : [])
+    .filter((name) => name.startsWith(LEGACY_STREAM_PREFIX) && writerOfTemporary(name))
+    .map((name) => `users/${name}`);
+  for (const rel of [...begun, ...copies.filter(isDone), ...legacyRelNames]) {
+    fs.rmSync(path.join(historyDir(absRoot), ...rel.split('/')), { force: true });
+  }
+  return { ...result, chainValid: true };
+}
+
+const writeNotice = (
+  root: string,
+  notice: Omit<LegacyConversionNotice, 'schemaVersion' | 'convertedAt' | 'seen'>,
+): void =>
+  writeFileAtomicSync(
+    legacyConversionNoticePath(root),
+    `${JSON.stringify(
+      {
+        schemaVersion: NOTICE_SCHEMA,
+        convertedAt: new Date().toISOString(),
+        ...notice,
+        seen: false,
+      } satisfies LegacyConversionNotice,
+      null,
+      2,
+    )}\n`,
+  );
+
+/** That the history could not be brought over yet, for the person: once, until it could. */
+function noteFailure(
+  root: string,
+  { backupDir, legacyFiles }: Pick<LegacyConversionNotice, 'backupDir' | 'legacyFiles'>,
+): void {
+  const told = readLegacyConversionNotice(root);
+  if (told && (told.failed || !told.seen)) return;
+  const nothing = { convertedFile: '', eventCount: 0, uncertain: [] };
+  try {
+    writeNotice(root, { backupDir, legacyFiles, ...nothing, failed: true });
+  } catch {
+    // Where nothing can be written it cannot be told once: the failure itself says why.
+  }
 }

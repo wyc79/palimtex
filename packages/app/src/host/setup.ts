@@ -506,30 +506,46 @@ export function prepareLegacyHistoryOnOpen(folder: string): LegacyConversionNoti
   return notice && !notice.seen ? notice : undefined;
 }
 
-/** Show the one-time 0.1 conversion notice once (with backup path and uncertain items) and mark it seen. */
-export async function showLegacyConversionNoticeOnce(
-  folder: string,
-  workbench: RpcEndpoint,
-  notice = readLegacyConversionNotice(folder),
-): Promise<void> {
-  if (!notice || notice.seen) return;
+/** What is told of a history that was converted. */
+function converted(notice: LegacyConversionNotice) {
   const hasUncertain = notice.uncertain.length > 0;
   const items = notice.uncertain
     .slice(0, 5)
     .map((u) => `• ${u.message}`)
     .join('\n');
   const more = notice.uncertain.length > 5 ? `\n…and ${notice.uncertain.length - 5} more.` : '';
-  const message = hasUncertain
-    ? 'Updated this paper’s review history from PalimTeX 0.1 (some items need a look)'
-    : 'Updated this paper’s review history from PalimTeX 0.1';
-  const detail = hasUncertain
-    ? `Saved a verbatim backup in ${notice.backupDir} and converted into ${notice.convertedFile}.\n\nUncertain placements (${notice.uncertain.length}):\n${items}${more}`
-    : `Saved a verbatim backup in ${notice.backupDir} and carried all entries over into ${notice.convertedFile}.`;
+  return {
+    severity: hasUncertain ? ('warning' as const) : ('info' as const),
+    message: hasUncertain
+      ? 'Updated this paper’s review history from PalimTeX 0.1 (some items need a look)'
+      : 'Updated this paper’s review history from PalimTeX 0.1',
+    detail: hasUncertain
+      ? `Saved a verbatim backup in ${notice.backupDir} and converted into ${notice.convertedFile}.\n\nUncertain placements (${notice.uncertain.length}):\n${items}${more}`
+      : `Saved a verbatim backup in ${notice.backupDir} and carried all entries over into ${notice.convertedFile}.`,
+  };
+}
+
+/** What is told of a history that could not be brought over yet: the paper is as it was. */
+const notYetConverted = ({ backupDir }: LegacyConversionNotice) => ({
+  severity: 'warning' as const,
+  message: 'This paper’s earlier history could not be brought over yet',
+  detail: `The comments, suggestions and decisions made with PalimTeX 0.1 are still here, and nothing was changed. A copy of them is in ${backupDir}.\n\nYou can go on working. PalimTeX tries again the next time you open this paper.`,
+});
+
+/**
+ * Show the one-time 0.1 conversion notice once (with backup path and uncertain items, or that it
+ * could not be done yet) and mark it seen.
+ */
+export async function showLegacyConversionNoticeOnce(
+  folder: string,
+  workbench: RpcEndpoint,
+  notice = readLegacyConversionNotice(folder),
+): Promise<void> {
+  if (!notice || notice.seen) return;
+  const told = notice.failed ? notYetConverted(notice) : converted(notice);
   try {
     await workbench.request(WorkbenchMethods.showMessage, {
-      severity: hasUncertain ? 'warning' : 'info',
-      message,
-      detail,
+      ...told,
       items: ['OK'],
       modal: false,
     });

@@ -736,11 +736,8 @@ describe('a cleanup removes nothing the history might name while the history is 
     if (!madeBy01) return { dir, snapshotId, build, users, files: { his, mine } };
     const { buildId, artifacts } = build;
     const now = asMadeBy01(dir, 'per-user')(buildId);
-    // The changes that 0.1 wrote beside each file for people.
+    // Beside each is the copy for people that 0.1 kept.
     const files = { his: 'human-ben.jsonl', mine: 'system-cleanup-test.jsonl' };
-    for (const name of Object.values(files)) {
-      fs.writeFileSync(path.join(users, name.replace('.jsonl', '.diff.md')), '## Changes\n');
-    }
     const pdfRelPath = artifacts.pdfRelPath!.replace(buildId, now);
     return { dir, snapshotId, build: { artifacts: { pdfRelPath } }, users, files };
   }

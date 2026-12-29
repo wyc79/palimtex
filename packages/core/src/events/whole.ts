@@ -38,6 +38,30 @@ const UNREAD = 'a part of it could not be read';
 /** Of a file with lines that are no entry; each has a name of its own (`cleanup-checks.ts`). */
 export const LINE_UNREAD = 'a line of it cannot be read';
 
+/** The readable copy that 0.1 kept beside each person's file (`human-ann.diff.md`). */
+export const READABLE_COPY = /^(.*)\.diff\.md$/;
+/** How it began what it says of an entry; the number of what the entry is about comes after. */
+const TOLD = /^(## \S+ · [\w.]+ · (?:human|agent|system):.*) · [^·]*$/;
+const asTold = ({ at, type, actor }: PalimtexEvent) =>
+  `## ${at} · ${type} · ${actor.kind}:${actor.name}`;
+
+/**
+ * Whether a readable copy tells of entries and each of them is here: then its person's file is not
+ * missing, but was converted (`convert-01.ts`). `entries`: each once.
+ */
+export function isAllHere(copy: string, entries: Iterable<PalimtexEvent>): boolean {
+  const told = copy.split('\n').flatMap((line) => TOLD.exec(line)?.[1] ?? []);
+  const left = new Map<string, number>();
+  for (const line of told) left.set(line, (left.get(line) ?? 0) + 1);
+  for (const entry of entries) {
+    const line = asTold(entry);
+    const count = left.get(line);
+    if (count === 1) left.delete(line);
+    else if (count) left.set(line, count - 1);
+  }
+  return told.length > 0 && left.size === 0;
+}
+
 /** The entries that stood on damaged lines, as the one after each says, where no more are missing. */
 function onDamagedLines(files: readonly HistoryFile[]): Set<string> {
   return new Set(
@@ -126,11 +150,24 @@ function besides(root: string, files: readonly HistoryFile[], isPerPerson: boole
       problems.push({ path: name, why: UNREAD });
     }
   }
+  /** Of a person whose file was converted, with their readable copy left behind. */
+  const isElsewhere = (copy: string) => {
+    try {
+      const text = fs.readFileSync(path.join(dir, 'users', copy), 'utf8');
+      return isAllHere(
+        text,
+        files.flatMap((file) => file.entries),
+      );
+    } catch {
+      return false;
+    }
+  };
   const users = namesOf('users');
   for (const name of users) {
-    const person = /^(.*)\.diff\.md$/.exec(name)?.[1];
+    const person = READABLE_COPY.exec(name)?.[1];
     const known = `users/${person === undefined ? name : `${person}.jsonl`}`;
     if ((person !== undefined || /jsonl/i.test(name)) && !read.has(known)) {
+      if (person !== undefined && isElsewhere(name)) continue;
       problems.push({ path: known, why: "a person's part is missing" });
     }
   }

@@ -9,12 +9,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import {
   type Comment,
   type EventActor,
+  HistoryReader,
   createComment,
   hasLegacy01History,
   initProject,
   makeOp,
   nameHere,
   placeComments,
+  projectState,
   proposeRevisions,
   readCurrentState,
   readEvents,
@@ -27,13 +29,20 @@ import {
   updateReviewSettings,
 } from '@palimtex/core';
 import { hearAgain, systemTells } from './support/silent-drive.js';
-import { atComputer, filesOfComputers } from '../../core/test/support/history.js';
+import {
+  atComputer,
+  filesOfComputers,
+  nextIdAs01,
+  person,
+  shown,
+  writeAs01,
+  writesWith,
+} from '../../core/test/support/history.js';
 import { makePng } from '../../core/test/support/images.js';
 import { watchFileCalls } from '../../core/test/support/file-calls.js';
 import { putPdf } from '../../core/test/support/invented-pdfs.js';
 import { buildSidebarSnapshot } from '../../extension/src/sidebar/model.js';
 import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
-import { writeAs01 } from '../../core/test/support/history.js';
 import {
   createExtensionContext,
   disposeExtension,
@@ -869,5 +878,64 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
     // Second open does not convert again or re-show the notice.
     await openLegacyHistoryOnce(legacyPaper, hostEnds.workbench);
     expect(messages.slice(beforeMsgs)).toHaveLength(1);
+  });
+
+  it('KF-D197 a history that could not be converted yet is told once, in words; the paper reads as before', async () => {
+    const paper = path.join(root, 'legacy-not-yet');
+    fs.mkdirSync(paper, { recursive: true });
+    fs.writeFileSync(path.join(paper, 'main.tex'), TEXT);
+    initProject(paper, { rootTex: 'main.tex' });
+    const write = writesWith((at, by, work) => writeAs01(at, by, work, 'per-user'), nextIdAs01);
+    const asked = write(paper, 1, ben).comment('Which bell?');
+    write(paper, 2, person('Cara')).reply(asked, 'The one on the north wall.');
+    vi.useRealTimers();
+    const users = path.join(paper, 'palimtex', 'history', 'users');
+    const lying = fs.readdirSync(users);
+    const shows = () => [
+      shown(readCurrentState(paper)).comments,
+      shown(projectState(new HistoryReader(paper).now().events)).comments,
+    ];
+    const before = shows();
+    const backups = () =>
+      fs.readdirSync(path.join(paper, 'palimtex', 'state', 'history-0.1-backup'));
+    const told = messages.length;
+
+    // Nothing can be written into the folder of the history.
+    fs.chmodSync(users, 0o555);
+    try {
+      for (let n = 0; n < 3; n += 1) await openLegacyHistoryOnce(paper, hostEnds.workbench);
+    } finally {
+      fs.chmodSync(users, 0o755);
+    }
+    expect(backups()).toHaveLength(1);
+    expect(messages.slice(told)).toHaveLength(1);
+    const { message, detail } = messages.at(-1)!;
+    expect(message).toBe('This paper’s earlier history could not be brought over yet');
+    expect(detail).toBe(
+      `The comments, suggestions and decisions made with PalimTeX 0.1 are still here, and nothing was changed. A copy of them is in palimtex/state/history-0.1-backup/${backups()[0]}.\n\nYou can go on working. PalimTeX tries again the next time you open this paper.`,
+    );
+    expect(`${message} ${detail}`).not.toMatch(/EACCES|verif|legacy|\.jsonl/);
+    expect(fs.readdirSync(users)).toEqual(lying);
+    expect(shows()).toEqual(before);
+
+    // It can be by the next time: that is told, once, and is not another copy.
+    for (let n = 0; n < 2; n += 1) await openLegacyHistoryOnce(paper, hostEnds.workbench);
+    expect(messages.slice(told + 1)).toHaveLength(1);
+    expect(messages.at(-1)!.message).toBe('Updated this paper’s review history from PalimTeX 0.1');
+    expect(backups()).toHaveLength(1);
+    expect(hasLegacy01History(paper)).toBe(false);
+    expect(shows()).toEqual(before);
+
+    // An older copy of a file comes back, as from a sync: Refresh shows everything once.
+    const copy = path.join(paper, 'palimtex', 'state', 'history-0.1-backup', backups()[0]!);
+    fs.copyFileSync(
+      path.join(copy, 'users', 'human-ben.jsonl'),
+      path.join(users, 'human-ben.jsonl'),
+    );
+    expect(shows()).toEqual(before);
+    await openLegacyHistoryOnce(paper, hostEnds.workbench);
+    expect(shows()).toEqual(before);
+    expect(hasLegacy01History(paper)).toBe(false);
+    expect(messages.slice(told + 2)).toEqual([]);
   });
 });
