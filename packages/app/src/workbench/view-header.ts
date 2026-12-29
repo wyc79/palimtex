@@ -28,8 +28,6 @@ import { paperViewOf, savedState, unsavedElsewhere, viewName } from './views.js'
 const UNSENT_KEY = 'palimtex.unsent';
 /** And the person's own changes it takes to be checked (KF D116). */
 const TO_CHECK_KEY = 'palimtex.toCheck';
-/** The buttons are short beside a name of more letters, also in a wide window (workbench.css). */
-const LONG_NAME = 22;
 
 export type UnusedFile = PaperDto['unused'][number];
 
@@ -96,7 +94,7 @@ export class ViewHeader {
     });
     title.append(
       this.switchElement,
-      h('div', { class: 'view-label' }, this.name, this.closeButton, this.mark.element),
+      h('div', { class: 'view-label' }, this.name, this.mark.element, this.closeButton),
       this.mark.said,
       this.unsavedBehind,
       this.addButton,
@@ -129,12 +127,11 @@ export class ViewHeader {
       button.setAttribute('aria-pressed', String(view === shown));
       button.classList.toggle('unseen', unseen.includes(view));
     }
-    const name = active ? viewName(active.label) : '';
-    this.name.textContent = name;
-    this.name.classList.toggle('long', name.length > LONG_NAME);
+    this.name.textContent = active ? viewName(active.label) : '';
     this.name.title = active?.uri?.path ?? '';
-    const state = savedState({ hasPaper, shown: active?.uri, ...files });
-    this.mark.show(state, active?.dirty ?? false);
+    this.mark.element.classList.toggle('hidden', !hasPaper);
+    const state = savedState({ hasPaper, shown: active?.uri, unsaved: files.unsaved });
+    this.mark.show(state, files.isSaving);
     const unsavedBehind = unsavedElsewhere(active?.uri, files.unsaved);
     this.unsavedBehind.textContent = unsavedBehind;
     this.unsavedBehind.classList.toggle('hidden', !unsavedBehind);
@@ -153,7 +150,7 @@ export class ViewHeader {
     this.renderActions();
   }
 
-  /** ⌘S is done: the mark answers it. */
+  /** ⌘S is done: the check answers it. */
   savedAsAsked(): void {
     this.mark.answer();
   }

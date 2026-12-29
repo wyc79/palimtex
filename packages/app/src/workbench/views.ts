@@ -108,23 +108,21 @@ export function viewName(label: string): string {
   return label.replace(/^PDF:\s*(.*?)(?: · BLD-\d+)?$/, '$1').replace(/^PalimTeX:?\s+(?=\S)/, '');
 }
 
-/** What the header's mark says of this window's files (KF D199). */
-export type SavedState = 'saved' | 'unsaved' | 'saving';
+/** What the header's sign says of this window's files (KF D199). */
+export type SavedState = 'saved' | 'unsaved';
 
 /**
- * The mark beside the name of what is shown (KF D199). There is none without a paper, nor while
- * only files behind the view shown are unsaved: those are named in its place (`unsavedElsewhere`).
- * `isSaving`: a save has been under way for a while.
+ * The sign beside the name of what is shown (KF D199): `unsaved` is the file shown. There is none
+ * without a paper, nor while only files behind the view shown are unsaved: `unsavedElsewhere`
+ * names those.
  */
 export function savedState(window: {
   hasPaper: boolean;
   shown: UriDto | undefined;
   unsaved: readonly UriDto[];
-  isSaving: boolean;
 }): SavedState | undefined {
-  const { hasPaper, shown, unsaved, isSaving } = window;
+  const { hasPaper, shown, unsaved } = window;
   if (!hasPaper) return undefined;
-  if (isSaving) return 'saving';
   if (unsaved.length === 0) return 'saved';
   return unsaved.some((uri) => uri.path === shown?.path) ? 'unsaved' : undefined;
 }

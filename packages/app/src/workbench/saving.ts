@@ -7,7 +7,7 @@ import { listed } from '../shared/agent.js';
 import type { MessageBoxParams, WhoseText } from '../shared/protocol.js';
 import { baseName } from './labels.js';
 
-/** A save that takes longer than this is said in the header. */
+/** A save that takes longer than this is said on the header's sign. */
 const NOTICED_MS = 300;
 /** And one that takes longer than this, by the file's name in a message. */
 const SLOW_MS = 1_500;
