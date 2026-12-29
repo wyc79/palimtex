@@ -1,0 +1,129 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        both,
+        drawn,
+        editor,
+        isFile,
+        open,
+        select,
+        typeDrawn,
+      } from './editing-host.js';
+
+      // A line typed after an environment that a person has typed by hand, line by line, in Editing
+      // is a paragraph of its own (KF D198). The page is drawn anew after every key, as it is for a
+      // person. Real keys. Invented content only.
+      await wait(300);
+      const AFTER = 'The slow kettle boiled over at noon.';
+      /** Each line in a new paragraph after the first one of this paper. */
+      const typeLines = async (lines, paper = START) => {
+        await open(paper);
+        await select('noon.', { after: true });
+        for (const line of lines) {
+          await pressKey('Enter');
+          await drawn();
+          await typeDrawn(line);
+        }
+      };
+      /** The file then has them there, each a paragraph, and nothing else is changed. */
+      const areParagraphs = async (what, lines, paper = START) => {
+        await typeLines(lines, paper);
+        await isFile(
+          paper.replace(AFTER, () => [AFTER, ...lines].join('\n\n')),
+          what,
+        );
+      };
+      const environment = (name, ...lines) => [`\\begin{${name}}`, ...lines, `\\end{${name}}`];
+      const QUOTE = environment('quote', 'Hot');
+
+      both('KF-D198 original: a line typed after a quote typed by hand', async () => {
+        await areParagraphs('a line after a quote', [...QUOTE, 'Rest.']);
+      });
+
+      scenario('KF-D198 v1: after a theorem, a list and an environment of the paper', async () => {
+        for (const lines of [
+          environment('theorem', 'Hot'),
+          environment('itemize', '\\item Hot'),
+          environment('claim', 'Hot'),
+        ])
+          await areParagraphs(lines[0], [...lines, 'Rest.', 'More.']);
+      });
+
+      scenario('KF-D198 v2: after an equation, a figure and a table', async () => {
+        for (const lines of [
+          environment('equation', 'a = b'),
+          ['\\[', 'a = b', '\\]'],
+          environment('figure', '\\includegraphics{kettle}', '\\caption{Hot}'),
+          environment('table', ...environment('tabular', 'Hot'), '\\caption{Hot}'),
+        ])
+          await areParagraphs(lines[0], [...lines, 'Rest.']);
+      });
+
+      scenario('KF-D198 v3: with no paragraph after it', async () => {
+        for (const [where, paper] of [
+          ['at the end of the file', `${AFTER}\n`],
+          [
+            'right before the end of the paper',
+            `\\documentclass{article}\n\\begin{document}\n${AFTER}\n\\end{document}\n`,
+          ],
+          ['before a heading', `${AFTER}\n\n\\section{Cooling}\n\nIt cooled.\n`],
+        ])
+          await areParagraphs(where, [...QUOTE, 'Rest.'], paper);
+      });
+
+      scenario('KF-D198 v4: its last line is text until one leaves it', async () => {
+        const isCode = () =>
+          ![...editor().querySelectorAll('p')].some((line) =>
+            line.textContent.includes('\\end{quote'),
+          );
+        await typeLines(QUOTE);
+        check(!isCode(), 'the line with the cursor became code');
+        await pressKey('Backspace');
+        await drawn();
+        await isFile(
+          START.replace(AFTER, () => [AFTER, ...QUOTE].join('\n\n').slice(0, -1)),
+          'Backspace',
+        );
+        await typeDrawn('}');
+        await pressKey('Enter');
+        await drawn();
+        check(isCode(), 'the line one has left is still text');
+        await typeDrawn('Rest.');
+        await isFile(
+          START.replace(AFTER, () => [AFTER, ...QUOTE, 'Rest.'].join('\n\n')),
+          'a line after it',
+        );
+      });
+
+      scenario('KF-D198 v5: after a paragraph, a heading and in a list, as before', async () => {
+        await areParagraphs('after paragraphs', ['Hot.', 'Rest.']);
+        await areParagraphs('after a heading typed by hand', ['\\section{Hot}', 'Rest.']);
+        const list = '\\begin{itemize}\n  \\item It sang at noon.\n\\end{itemize}\n\nIt cooled.\n';
+        await typeLines(['Rest.'], list);
+        await isFile(list.replace('noon.', 'noon.\n  \\item Rest.'), 'in a list');
+      });
+      finish();
+    </script>
+  </body>
+</html>

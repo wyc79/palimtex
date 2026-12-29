@@ -96,6 +96,13 @@ function isNaming(doc: PMNode, cursor: number): boolean {
   return before?.isText === true && /(?<!\\)(?:\\\\)*\\[A-Za-z]+$/.test(before.text!);
 }
 
+/** What ends an environment or a formula begun in a paragraph above. */
+const ENDS = /\\end\s*\{|\\\]|\$\$/;
+
+/** Whether the file has a paragraph at `at`, and no part of an environment or a formula. */
+const hasParagraph = (source: string, at: number): boolean =>
+  partition(source).some(({ kind, from, to }) => kind === 'paragraph' && from <= at && at < to);
+
 /** A place once `changes` are made: before, and after, what is put in right there. */
 function placesOnceMade(at: number, changes: readonly TextChange[]): number[] {
   const others = changes.filter(({ from, removed }) => from !== at || removed.length > 0);
@@ -186,7 +193,9 @@ export interface WrittenPage {
 /**
  * The blocks of a page that reading `next` anew would lose. A blank paragraph stays while the file
  * has a line for it, or the cursor is in it (`isCursorStaying`); a block whose words are LaTeX only
- * half written, while the cursor is in it or it would take in the blocks after it.
+ * half written, while the cursor is in it or it would take in the blocks after it; and a paragraph
+ * that ends what was begun above it, while the cursor is in it: read, it is a card, which has no
+ * place for the cursor, and what is typed next would go into another paragraph (KF D198).
  */
 function keptBlocks(
   { proj, doc, cursor }: WrittenPage,
@@ -199,6 +208,7 @@ function keptBlocks(
     pos: number;
     cursor?: number | undefined;
     isNamed: boolean;
+    isEnd: boolean;
   }> = [];
   doc.forEach((node, pos) => {
     if (inlineRuns(node).length === 0) return;
@@ -206,8 +216,14 @@ function keptBlocks(
     if (asDrawn.has(node) && !isKept) return;
     const here = cursor > pos && cursor < pos + node.nodeSize ? cursor - pos : undefined;
     const isNamed = here !== undefined && isNaming(doc, cursor);
-    if (!isBlankParagraph(node) && !isNamed && readsAsItself(node)) return;
-    found.push({ node, pos, cursor: here, isNamed });
+    const isWhole = !isBlankParagraph(node) && !isNamed && readsAsItself(node);
+    const isEnd =
+      isWhole &&
+      here !== undefined &&
+      node.type.name === 'paragraph' &&
+      ENDS.test(node.textContent);
+    if (isWhole && !isEnd) return;
+    found.push({ node, pos, cursor: here, isNamed, isEnd });
   });
   if (found.length === 0) return [];
 
@@ -228,13 +244,14 @@ function keptBlocks(
     const after = serializeBlockNode(node).length - runs.at(-1)!.serTo;
     return { from: marks[2 * i]! - runs[0]!.serFrom, to: marks[2 * i + 1]! + after };
   });
-  const written = found.flatMap(({ node, cursor: here, isNamed }, i): KeptHere[] => {
+  const written = found.flatMap(({ node, cursor: here, isNamed, isEnd }, i): KeptHere[] => {
     if (isBlankParagraph(node)) return [];
     const at = placesOnceMade(places[i]!.from, changes)[1]!;
     const to = placesOnceMade(places[i]!.to, changes)[0]!;
     const words = asWritten(node, next.slice(at, to), isNamed);
     // Taken back, or made whole by others: it is read as any other block.
     if (!words || (words !== node && !isNamed && readsAsItself(words))) return [];
+    if (isEnd && hasParagraph(next, at)) return [];
     return [{ at, to, node: words, cursor: here }];
   });
   for (const block of written)
