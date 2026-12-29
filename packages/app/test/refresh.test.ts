@@ -10,6 +10,7 @@ import {
   type Comment,
   type EventActor,
   createComment,
+  hasLegacy01History,
   initProject,
   makeOp,
   nameHere,
@@ -17,6 +18,7 @@ import {
   proposeRevisions,
   readCurrentState,
   readEvents,
+  readLegacyConversionNotice,
   rejectRevision,
   replyComment,
   setDisplayName,
@@ -31,7 +33,12 @@ import { watchFileCalls } from '../../core/test/support/file-calls.js';
 import { putPdf } from '../../core/test/support/invented-pdfs.js';
 import { buildSidebarSnapshot } from '../../extension/src/sidebar/model.js';
 import type { SidebarSnapshot } from '../../extension/src/sidebar/protocol.js';
-import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
+import { writeAs01 } from '../../core/test/support/history.js';
+import {
+  createExtensionContext,
+  disposeExtension,
+  openLegacyHistoryOnce,
+} from '../src/host/setup.js';
 import {
   ConfigurationTarget,
   Position,
@@ -42,6 +49,7 @@ import {
 import { HostMethods, WorkbenchMethods, type RefreshSaysDto } from '../src/shared/protocol.js';
 import {
   folder,
+  hostEnds,
   init,
   manifest,
   messages,
@@ -767,4 +775,92 @@ describe('KF-D130 "with the paper on a mounted drive, new comments should appear
       { numRuns: 25 },
     );
   }, 60_000);
+
+  it('Proposal D: Refresh never converts a 0.1 history, while explicit open converts once and shows one notice', async () => {
+    // 1. Refresh on a paper with a 0.1 events.jsonl reads it without converting or backing up.
+    const legacyFile = path.join(folder, 'palimtex', 'history', 'events.jsonl');
+    const at = '2026-06-01T10:00:00.000Z';
+    writeAs01(
+      folder,
+      ben,
+      () => [
+        {
+          type: 'comment.created',
+          at,
+          payload: {
+            comment: {
+              commentId: 'C999',
+              body: 'From 0.1 during refresh',
+              author: ben,
+              status: 'open',
+              replies: [],
+              linkedRevisionIds: [],
+              conflictsWithCommentIds: [],
+              anchor: { anchorId: 'ANC-0999', kind: 'pdf_only', historical: {}, current: {} },
+              createdAt: at,
+              updatedAt: at,
+            },
+          },
+        },
+      ],
+      'single',
+    );
+    expect(hasLegacy01History(folder)).toBe(true);
+    expect((await refresh()).short).toContain('1 new comment');
+    expect(openBodies()).toContain('From 0.1 during refresh');
+    expect(hasLegacy01History(folder)).toBe(true);
+    expect(fs.existsSync(legacyFile)).toBe(true);
+    expect(fs.existsSync(path.join(folder, 'palimtex', 'state', 'history-0.1-backup'))).toBe(false);
+    // Clean up temporary 0.1 file from shared `folder`
+    fs.rmSync(legacyFile);
+    await refresh();
+
+    // 2. Explicit paper open converts once and displays the one-time notice once.
+    const legacyPaper = path.join(root, 'legacy-open-paper');
+    fs.mkdirSync(legacyPaper, { recursive: true });
+    fs.writeFileSync(path.join(legacyPaper, 'main.tex'), TEXT);
+    initProject(legacyPaper, { rootTex: 'main.tex' });
+    writeAs01(
+      legacyPaper,
+      ben,
+      () => [
+        {
+          type: 'comment.created',
+          at,
+          payload: {
+            comment: {
+              commentId: 'C001',
+              body: 'Opened 0.1 comment',
+              author: ben,
+              status: 'open',
+              replies: [],
+              linkedRevisionIds: [],
+              conflictsWithCommentIds: [],
+              anchor: { anchorId: 'ANC-0001', kind: 'pdf_only', historical: {}, current: {} },
+              createdAt: at,
+              updatedAt: at,
+            },
+          },
+        },
+      ],
+      'single',
+    );
+    const legacyEvents = path.join(legacyPaper, 'palimtex', 'history', 'events.jsonl');
+    fs.appendFileSync(legacyEvents, '{"corrupt":true\n');
+
+    const beforeMsgs = messages.length;
+    await openLegacyHistoryOnce(legacyPaper, hostEnds.workbench);
+    expect(hasLegacy01History(legacyPaper)).toBe(false);
+    expect(readLegacyConversionNotice(legacyPaper)?.seen).toBe(true);
+    expect(messages.slice(beforeMsgs)).toHaveLength(1);
+    const noticeMsg = messages.at(-1)!;
+    expect(noticeMsg.severity).toBe('warning');
+    expect(noticeMsg.message).toContain('PalimTeX 0.1');
+    expect(noticeMsg.detail).toContain('palimtex/state/history-0.1-backup/');
+    expect(noticeMsg.detail).toContain('Uncertain placements');
+
+    // Second open does not convert again or re-show the notice.
+    await openLegacyHistoryOnce(legacyPaper, hostEnds.workbench);
+    expect(messages.slice(beforeMsgs)).toHaveLength(1);
+  });
 });

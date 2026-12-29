@@ -21,9 +21,11 @@ import {
   type ExtensionContextShape,
   createExtensionContext,
   disposeExtension,
+  prepareLegacyHistoryOnOpen,
   provideVscodeModule,
   registerWorkbenchHandlers,
   setUpHost,
+  showLegacyConversionNoticeOnce,
   watchFolder,
 } from './setup.js';
 import { hostLog } from './vscode/runtime.js';
@@ -95,6 +97,7 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   };
 
   workbench.handle(HostMethods.ready, async (): Promise<HostReadyParams> => {
+    const legacyNotice = folder ? prepareLegacyHistoryOnOpen(folder) : undefined;
     try {
       await activate();
     } catch (error) {
@@ -106,6 +109,8 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
         message: `PalimTeX could not start: ${error instanceof Error ? error.message : String(error)}`,
       });
     }
+    if (folder && legacyNotice)
+      void showLegacyConversionNoticeOnce(folder, workbench, legacyNotice);
     return {
       contributions,
       commands: services.commands.list(),

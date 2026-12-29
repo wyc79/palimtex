@@ -33,6 +33,13 @@ import { computerName } from '../util/this-computer.js';
 // Called only at run time, so this import cycle with the project's settings is safe.
 import { statedDecisionRule } from '../project/index.js';
 import {
+  LEGACY_STREAM_PREFIX,
+  convertLegacyHistoryUnlocked,
+  hasLegacy01History,
+  is02HistoryFileName,
+  withoutAlreadyConvertedLegacy,
+} from './convert-01.js';
+import {
   type DamagedLine,
   damagedLine,
   entriesOnLine,
@@ -487,7 +494,7 @@ export interface EventLogRead {
 
 export const historyDir = (root: string): string => path.join(root, 'palimtex', 'history');
 
-const SHARED_FILE = 'events.jsonl';
+export const SHARED_FILE = 'events.jsonl';
 
 /** The name of the file that entries of a stream are written to. */
 export const fileOfStream = (streamId: string | undefined): string =>
@@ -512,7 +519,10 @@ export const isSharedCopy = ({ name }: HistoryFile): boolean =>
  * It is read as on this computer: with what its person is called now, also in a paper where that
  * is not recorded yet. `isForAll`: as every computer reads it.
  */
-export function readEvents(root: string, { isForAll = false } = {}): EventLogRead {
+export function readEvents(
+  root: string,
+  { isForAll = false, includeConvertedLegacy = false } = {},
+): EventLogRead {
   const files: HistoryFile[] = [];
   const read = (name: string) => {
     const file = path.join(historyDir(root), ...name.split('/'));
@@ -533,7 +543,8 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
     }
   }
   for (const name of namesIn(path.join(historyDir(root), 'users'))) read(`users/${name}`);
-  return logOf(files, isForAll ? undefined : root);
+  const effective = includeConvertedLegacy ? files : withoutAlreadyConvertedLegacy(files, root);
+  return logOf(effective, isForAll ? undefined : root);
 }
 
 /**
@@ -542,10 +553,14 @@ export function readEvents(root: string, { isForAll = false } = {}): EventLogRea
  * what to keep, from then on.
  * `isLook`: nothing is written into the paper's folder for that.
  */
-export function logOf(files: HistoryFile[], root?: string, { isLook = false } = {}): EventLogRead {
+export function logOf(
+  files: HistoryFile[],
+  root?: string,
+  { isLook = false, withNames = true } = {},
+): EventLogRead {
   // Nobody writes a copy of the shared file on, so its end would be missing for ever.
   const truncatedTail = files.some((file) => file.isCut && !isSharedCopy(file));
-  const log = { ...asRead(files, root), truncatedTail, files };
+  const log = { ...asRead(files, root, { withNames }), truncatedTail, files };
   if (root !== undefined) {
     rememberChoice(root, log, { isLook });
     rememberKeepRules(root, log);
@@ -558,12 +573,25 @@ export function logOf(files: HistoryFile[], root?: string, { isLook = false } = 
 function asRead(
   files: readonly HistoryFile[],
   root?: string,
+  { withNames = true } = {},
 ): Pick<EventLogRead, 'events' | 'twice' | 'here'> {
+  const isAll02 = files.every((file) => is02HistoryFileName(file.name));
   const known = new Set<string>();
   const isNew = ({ hash, eventId }: PalimtexEvent) => {
     const key = hash || eventId;
     return !known.has(key) && known.add(key);
   };
+  if (isAll02 && !files.some(isConflictCopy) && !files.some((file) => file.damaged)) {
+    const inTurn = files.map((file) => ({
+      name: file.name,
+      entries: file.entries.filter(isNew),
+    }));
+    const { read, here } = withNames
+      ? readAsNamedNow(files, root)
+      : { read: (entry: PalimtexEvent) => entry, here: undefined };
+    const told = inTurn.map(({ name, entries }) => ({ name, entries: entries.map(read) }));
+    return { events: inOrder(told, false), twice: new Map(), here };
+  }
   const lost = lostLines(files);
   const isWhole = !lost.some(({ damaged }) => damaged);
   const all = new Set(
@@ -576,11 +604,15 @@ function asRead(
     ...lost.filter((file) => !isConflictCopy(file)),
     ...lost.filter((file) => isConflictCopy(file)),
   ].map((file) => ({ name: file.name, entries: linesOf(file).filter(isNew) }));
-  const { lines, twice } = tellApart(
-    inTurn.map(({ entries }) => entries),
-    files,
-  );
-  const { read, here } = readAsNamedNow(files, root);
+  const { lines, twice } = isAll02
+    ? { lines: inTurn.map(({ entries }) => entries), twice: new Map<string, readonly string[]>() }
+    : tellApart(
+        inTurn.map(({ entries }) => entries),
+        files,
+      );
+  const { read, here } = withNames
+    ? readAsNamedNow(files, root)
+    : { read: (entry: PalimtexEvent) => entry, here: undefined };
   const told = inTurn.map(({ name }, index) => ({
     name,
     entries: (isWhole ? lines[index]! : lines[index]!.filter((entry) => !isLost(entry))).map(read),
@@ -1613,7 +1645,7 @@ function countOnFrom(
 ): void {
   const before: NumbersGiven = {};
   for (const event of events) {
-    if (event.step !== undefined) continue;
+    if (event.step !== undefined && !event.streamId?.startsWith(LEGACY_STREAM_PREFIX)) continue;
     for (const id of given(event)) {
       const kind = idKindOf(id);
       if (kind) before[kind] = Math.max(before[kind] ?? 0, idNumberOf(id));
@@ -1733,9 +1765,9 @@ export function transact(
     root,
     () => {
       if (!opts.asItLies) mendOwnFiles(root);
-      const log = readEvents(root);
-      const { events, files } = log;
-      const state = readState(root, log);
+      let log = readEvents(root);
+      let { events, files } = log;
+      let state = readState(root, log);
       const entryOf = (draft: EventDraft, at: string): Unwritten => ({
         type: draft.type,
         at,
@@ -1769,6 +1801,12 @@ export function transact(
         check?.(asRead([...files, { name: written, entries: created }]).events);
         writeFileAtomicSync(file, asLines(created));
       } else {
+        if (hasLegacy01History(root)) {
+          convertLegacyHistoryUnlocked(root);
+          log = readEvents(root);
+          ({ events, files } = log);
+          state = readState(root, log);
+        }
         const writer = historyWriter(root, files, events);
         state.idNamespace = writer.code;
         countOnFrom(state, writer.numbers, events);
