@@ -1,6 +1,6 @@
 # Milestone 6: PalimTeX Desktop App (Mac first, Windows-ready)
 
-**Status:** in progress, merged on `main` (started 2026-12-16; Mac preview `app-v0.1.2` pre-release published on GitHub Releases).
+**Status:** in progress, merged on `main` (started 2026-12-16; Mac preview `app-v0.2.0` pre-release published on GitHub Releases).
 **Owner's brief (2026-12-16):** the VS Code extension is relatively stable; build a standalone app, Mac first, published on GitHub as a well-rounded open-source app (installers from a release workflow, CI, onboarding, update check). Windows comes later, and keeping everything compatible and reusable for it is the **first** goal.
 
 ## 1. Decisions
@@ -95,7 +95,7 @@ In VS Code, Send to Agent can only put the prompt in Claude Code's chat box (its
 
 - An Apple Developer ID ($99/yr) for signed, notarized downloads; until then the DMG is ad-hoc signed and macOS asks once on first open.
 - The license the public repo and app ship under (`LICENSE` exists; `package.json` names none).
-- Repo pushed and Mac preview pre-releases `app-v0.1.0`, `app-v0.1.1` and `app-v0.1.2` (`PalimTeX-0.1.2-mac-arm64.zip`) published on GitHub Releases; CI and automated release workflows are still pending.
+- Repo pushed and Mac preview pre-releases `app-v0.1.0`, `app-v0.1.1`, `app-v0.1.2` and `app-v0.2.0` (`PalimTeX-0.2.0-mac-arm64.zip`) published on GitHub Releases; CI and automated release workflows are still pending.
 
 ## 6. Progress
 
@@ -219,4 +219,4 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **TeX missing, said at every start (KF D119, 2026-12-20, asked for by the owner).** The app does not install TeX, and Render PDF failed with the system's words when it was missing. A6's TeX check: the main process looks for `latexmk` on the PATH it reads at start (`findProgram`, `texMissing` in `platform/`); while it is missing, the first window of each start shows a warning that stays until closed, with a button to the platform's download page (MacTeX, MiKTeX, TeX Live). Closing it is only for this start: the owner wanted it shown again at every start until TeX is installed. The extension's Settings page asks the app (`palimtex.app.texMissing`) and says the same under its title; VS Code has no such command, so its page is unchanged. Installing needs a restart, since PATH is read at start, and both say so.
 
-**Next:** A6's update check, A7's DMG, CI and automated release workflows (`app-v0.1.2` preview zip is already published manually), A8 (`test:app` scenarios), Claude Code and Codex in the same chat, and C (Windows).
+**Next:** A6's update check, A7's DMG, CI and automated release workflows (`app-v0.2.0` preview zip is already published manually), A8 (`test:app` scenarios), Claude Code and Codex in the same chat, and C (Windows).
