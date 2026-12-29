@@ -94,6 +94,12 @@ const LAYOUT_WRAPPER_ENVS = new Set([
   'titlepage',
 ]);
 
+/** Whether an environment holds words as a paragraph does; not of one PalimTeX does not know. */
+export const holdsWords = (envName: string): boolean =>
+  [LIST_ENVS, FIGURE_ENVS, PROSE_WRAPPER_ENVS, LAYOUT_WRAPPER_ENVS].some((envs) =>
+    envs.has(envName),
+  );
+
 function splitLinesWithOffsets(source: string): LineSpan[] {
   if (source.length === 0) return [];
   const rawLines = source.split(/(?<=\n)/);

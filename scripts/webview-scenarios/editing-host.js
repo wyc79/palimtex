@@ -206,6 +206,29 @@ export const pause = async (ms = 0) => {
   if (isApp) await save();
   await wait(ms);
 };
+/** The host has answered all that was typed so far, and the page is drawn anew from its text. */
+export const drawn = async () => {
+  while (read < posted('edit.applyOps').length) await wait(1);
+  await queue;
+  if (isApp) load();
+  // The page reads its messages in turn: this one after the text.
+  await new Promise((resolve) => {
+    const hear = ({ data }) => {
+      if (data?.type !== 'scenario.drawn') return;
+      window.removeEventListener('message', hear);
+      resolve();
+    };
+    window.addEventListener('message', hear);
+    window.postMessage({ type: 'scenario.drawn' }, '*');
+  });
+};
+/** Type as a person does, slower than the host answers: the page is drawn anew after every key. */
+export const typeDrawn = async (words) => {
+  for (const key of words) {
+    await pressKey(key);
+    await drawn();
+  }
+};
 /** A scenario in VS Code's page, and in the app's with its stylesheet and saving by itself. */
 export const both = (name, fn) => {
   const look = document.getElementById('app-look');

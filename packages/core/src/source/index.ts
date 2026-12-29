@@ -1,4 +1,4 @@
-export { partition, type Block, type BlockKind, type BlockMeta } from './partition.js';
+export { holdsWords, partition, type Block, type BlockKind, type BlockMeta } from './partition.js';
 export {
   EditHistory,
   applyTextChanges,
@@ -19,6 +19,7 @@ export {
   isInCommand,
   leavesHalf,
   loneDollar,
+  readingAt,
   tokenizeInline,
   waitsForHalf,
   withDollarSigns,

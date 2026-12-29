@@ -32,6 +32,7 @@
         press,
         select,
         type,
+        typeDrawn,
         visible,
       } from './editing-host.js';
 
@@ -99,7 +100,7 @@
         async () => {
           await open();
           await select('noon', { after: true });
-          await type(' $x_1^2 & #1$ and https://example.com/a_b?x=1&y=2#sec then a_b', 5);
+          await typeDrawn(' $x_1^2 & #1$ and https://example.com/a_b?x=1&y=2#sec then a_b');
           await isFile(
             START.replace(
               'noon',
@@ -109,7 +110,7 @@
           );
           await open();
           await select('noon', { after: true });
-          await type(' \\verb|a_b#c&d^e| \\foo[opt_1]{arg_1#2}', 5);
+          await typeDrawn(' \\verb|a_b#c&d^e| \\foo[opt_1]{arg_1#2}');
           await isFile(
             START.replace('noon', 'noon \\verb|a_b#c&d^e| \\foo[opt_1]{arg_1#2}'),
             'verb and command arg',
