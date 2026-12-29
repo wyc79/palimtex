@@ -1261,6 +1261,87 @@ describe('the extension on the app layer', () => {
     ]);
   }, 60_000);
 
+  it('KF-D195 v11: the text sent after an accept, a figure put in or words typed in Source is not said to be changed by others; one from the folder or a terminal is', async () => {
+    const name = 'decided.tex';
+    const start = 'The slow kettle boiled.\n\nThe timer was red.\n';
+    const { id, uri, doc, send, edit } = await editingView(name, start);
+    send({ type: 'mode.changed', mode: 'editing' });
+    const review = await workbench.request<string>(HostMethods.resolveView, {
+      viewId: 'palimtex.reviewSidebar',
+    });
+    const suggest = (words: string, now: string) => {
+      const text = fs.readFileSync(uri.fsPath, 'utf8');
+      const from = text.indexOf(words);
+      const op = makeOp(text, name, from, from + words.length, now, 'replace');
+      return proposeRevisions(
+        folder,
+        { kind: 'agent', name: 'claude' },
+        { batchName: 'Words', revisions: [{ sourceOps: [op], explanation: 'Plainer' }] },
+      ).revisions[0]!.revisionId;
+    };
+    const accept = (...revisionIds: string[]) =>
+      workbench.notify(HostMethods.webviewMessage, {
+        id: review,
+        message: { type: 'revision.accept', revisionIds },
+      });
+    type Load = { type: string; text: string; changesByOthers: number };
+    const last = () =>
+      notes
+        .filter((n) => n.method === WorkbenchMethods.webviewPost && n.params.id === id)
+        .map((n) => n.params.message as Load)
+        .filter(({ type }) => type === 'document.load')
+        .at(-1)!;
+    /** How often others have changed it, by the text that has these words. */
+    const once = async (words: string) => {
+      await vi.waitFor(() => expect(last().text).toContain(words), 10_000);
+      return last().changesByOthers;
+    };
+
+    const typed = await edit(start, ['timer', 'clock']);
+    expect(await once('clock')).toBe(0);
+    // Accepted on its card, what was typed being saved first.
+    accept(suggest('slow', 'old'));
+    expect(await once('old kettle')).toBe(0);
+    // Two, one right after the other: the file can be read once for both.
+    const [red, boiled] = [suggest('red', 'green'), suggest('boiled', 'sang')];
+    accept(red);
+    accept(boiled);
+    expect(await once('kettle sang')).toBe(0);
+    expect(await once('was green')).toBe(0);
+    // Typed in Source, as Put This Text Back changes it too, and saved.
+    await services.documents.applyEdit(insertAt(uri, new Position(0, 0), 'New. '));
+    expect(await once('New. ')).toBe(0);
+    await services.documents.save(doc);
+    send({
+      type: 'figure.insertExisting',
+      relPath: name,
+      insertOffset: doc.getText().indexOf('green.') + 'green.'.length,
+      existingRelPath: 'figures/results.png',
+      caption: 'An invented drawing.',
+    });
+    expect(await once('An invented drawing.')).toBe(0);
+
+    // A co-author's file comes with the folder.
+    const changed = (words: string, now: string) =>
+      fs.writeFileSync(uri.fsPath, fs.readFileSync(uri.fsPath, 'utf8').replace(words, now));
+    changed('New.', 'Newer.');
+    expect(await once('Newer.')).toBe(1);
+    // Accepted in a terminal, by an agent on the person's word.
+    acceptRevisions(
+      folder,
+      { kind: 'agent', name: 'claude', onBehalfOf: 'A. Writer', instruction: 'Take it' },
+      [suggest('sang', 'rang')],
+    );
+    expect(await once('kettle rang')).toBe(2);
+    // Theirs is in the file, and the person accepts before the app has read it.
+    const loud = suggest('rang', 'rang loudly');
+    changed('green', 'blue');
+    accept(loud);
+    expect(await once('rang loudly')).toBe(3);
+    expect(last().text).toContain('blue');
+    expect(typed).toContain('clock');
+  }, 60_000);
+
   it('KF-D133 v92: when nothing can be written beside the paper the view is told what is not stored', async () => {
     const start = 'The slow kettle boiled.\n';
     const { sync } = await editingView('kept.tex', start);

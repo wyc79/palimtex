@@ -12,7 +12,7 @@ import {
   writtenEdits,
 } from '/core/revisions/writers.js';
 import { opsAfter } from '/core/source/edit-history.js';
-import { rebaseOp, validateOp } from '/core/source/ops.js';
+import { makeOp, rebaseOp, validateOp } from '/core/source/ops.js';
 import { sha256Pure } from '/core/util/sha256-pure.js';
 
 const { check, clearPosted, pressKey, typeKeys, wait } = window;
@@ -133,7 +133,9 @@ export const stateUpdate = (revisions = snapshot()) => ({
   revisions,
 });
 export const deliver = (msg) => window.postMessage(msg, '*');
-let shown = { relPath: '', text: '' };
+/** How often others have changed the file, and that number in the text Document View was sent. */
+let changesByOthers = 0;
+let shown = { relPath: '', text: '', changesByOthers };
 const loadMessage = () => ({
   type: 'document.load',
   ...shown,
@@ -156,13 +158,14 @@ const move = (place) => {
 /** The file is saved as another text, by others: suggestions follow their words, as core has it. */
 export const changeSaved = (change) => {
   saved = change(saved);
+  changesByOthers += 1;
   move((op) => rebaseOp(saved, op).op);
 };
 /** Document View is told the text as it is saved: what was typed and not saved with `typed` is. */
 export const reload = async (typed) => {
   saved = typed ?? saved;
   unsaved = undefined;
-  shown = { ...shown, text: saved };
+  shown = { ...shown, text: saved, changesByOthers };
   texts.set(sha256Pure(saved), saved);
   deliver(loadMessage());
   await wait(200);
@@ -181,7 +184,7 @@ export const changeText = async (change) => {
   await reload();
 };
 /**
- * Accepted in the review list: its words are the file's. As the extension has it, the view hears
+ * Accepted by the person in the review list: its words are the file's. As the extension has it, the view hears
  * of the decision with the text it has, the other suggestions already where they are in the new
  * one, and gets that text a tenth of a second later.
  */
@@ -197,6 +200,28 @@ export const accept = async (rev, meanwhile = async () => {}) => {
   await wait(100);
   await meanwhile();
   await reload();
+};
+/** The same by somebody else: an agent in a terminal, a co-author in the paper's folder. */
+export const acceptElsewhere = async (rev) => {
+  changesByOthers += 1;
+  await accept(rev);
+};
+/**
+ * A suggestion the person made beside Document View: `old` with other words from the review list's
+ * Edit box, or, without `old`, one of their own (Revert in History, Replace in PDF View).
+ */
+export const suggestedInList = async (words, replacement, old) => {
+  const from = old?.sourceOps[0].from ?? saved.indexOf(words);
+  const op = makeOp(saved, shown.relPath, from, from + words.length, replacement, 'replace');
+  const [rev] = propose([{ sourceOps: [op] }], 'by hand', PERSON, old ? [old] : []);
+  if (old) {
+    const supersededBy = [rev.revisionId];
+    old.status = 'superseded';
+    old.decision = { outcome: 'superseded', actor: PERSON, at: old.updatedAt, supersededBy };
+  }
+  deliver(stateUpdate());
+  await wait(300);
+  return rev;
 };
 /** Every open suggestion on a file accepted, one by one: the text of the file then. */
 export const acceptAll = async (relPath) => {
@@ -282,7 +307,7 @@ export const loadDoc = async (relPath, text, revisions = [], more = {}) => {
   recordSent();
   clearPosted();
   window.__hostInbox.length = 0;
-  shown = { relPath, text, ...more };
+  shown = { relPath, text, changesByOthers, ...more };
   saved = text;
   unsaved = undefined;
   texts.set(sha256Pure(text), text);

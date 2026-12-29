@@ -1,0 +1,167 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        accept,
+        acceptElsewhere,
+        activeOn,
+        caretIn,
+        drawn,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        suggestedByAgent,
+        suggestedInList,
+        text,
+        type,
+        typedElsewhere,
+        visible,
+      } from './suggesting-host.js';
+
+      // What a person changes in the review list, History or PDF View is their own doing, and no
+      // change from outside, where an agent's accept in a terminal is one (KF D195), in Suggesting.
+      // Real keys. Invented content only.
+      await wait(300);
+      const PLAIN =
+        'The first layout cut the wait in half. / Each station was timed over one week.';
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const stored = (relPath) =>
+        activeOn(relPath)
+          .map((rev) => rev.sourceOps.map((op) => op.replacement).join(' | '))
+          .join();
+      const banner = document.querySelector('.palimtex-banner-conflict');
+      const said = () => (getComputedStyle(banner).display === 'none' ? '' : banner.textContent);
+      const isQuiet = (when) => check(said() === '', `${when} it says: ${said()}`);
+      /** The person replaces words, each stored as a suggestion of its own. */
+      const replace = async (...changes) => {
+        for (const [words, by] of changes) {
+          await select(words);
+          await type(by);
+        }
+        await settleHost();
+      };
+      const queue = (all) => all.replace('wait', 'queue');
+      const watched = (all) => all.replace('timed', '[-timed-]{+watched+}');
+      /** An agent's “queue” for “wait” is there already, in the first paragraph. */
+      const withAgents = async (relPath) => {
+        await loadDoc(relPath, text);
+        return suggestedByAgent(['wait', 'queue']);
+      };
+
+      scenario(
+        'KF-D195 v5: one’s own suggestion changed in the review list’s Edit box, ⌘Z takes back the other one',
+        async () => {
+          await loadDoc('d195-v5.tex', text);
+          await replace(['layout', 'plan'], ['timed', 'watched']);
+          const [mine] = activeOn('d195-v5.tex');
+          await suggestedInList('layout', 'map', mine);
+          const edited = PLAIN.replace('layout', '[-layout-]{+map+}');
+          isDrawn(watched(edited), 'edited');
+          await press('z');
+          await settleHost();
+          isDrawn(edited, '⌘Z');
+          check(stored('d195-v5.tex') === 'map', `stored: ${stored('d195-v5.tex')}`);
+          isQuiet('at the end');
+        },
+      );
+
+      scenario(
+        'KF-D195 v6: a change reverted in History or replaced in PDF View, in the paragraph being typed in: the words stay, and ⌘Z takes back what was typed and not that',
+        async () => {
+          await loadDoc('d195-v6.tex', text);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' Slowly.');
+          await suggestedInList('layout', 'plan');
+          await settleHost();
+          const reverted = PLAIN.replace('layout', '[-layout-]{+plan+}');
+          isDrawn(reverted.replace('half.', 'half.{+ Slowly.+}'), 'reverted');
+          check(activeOn('d195-v6.tex').length === 2, `stored: ${stored('d195-v6.tex')}`);
+          isQuiet('reverted,');
+          await press('z');
+          await settleHost();
+          isDrawn(reverted, '⌘Z');
+          check(stored('d195-v6.tex') === 'plan', `stored: ${stored('d195-v6.tex')}`);
+        },
+      );
+
+      scenario(
+        'KF-D195 v7: accepted by an agent in a terminal or by a co-author, it is a change from outside: words not stored in its paragraph go to the banner, and ⌘Z stops there',
+        async () => {
+          const agents = await withAgents('d195-v7.tex');
+          await replace(['timed', 'watched']);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' Slowly.');
+          await acceptElsewhere(agents);
+          await settleHost();
+          isDrawn(watched(queue(PLAIN)), 'accepted by somebody else');
+          check(/You had written: Slowly\./.test(said()), `it says: ${said()}`);
+          button(banner, 'Dismiss').click();
+          await press('z');
+          await settleHost();
+          isDrawn(watched(queue(PLAIN)), '⌘Z');
+          check(stored('d195-v7.tex') === 'watched', `stored: ${stored('d195-v7.tex')}`);
+        },
+      );
+
+      scenario(
+        'KF-D195 v8: the person accepts one, and an agent another a moment later: ⌘Z stops at the agent’s',
+        async () => {
+          const agents = await withAgents('d195-v8.tex');
+          const others = await suggestedByAgent(['one week', 'two weeks']);
+          await replace(['layout', 'plan']);
+          await accept(agents);
+          await acceptElsewhere(others);
+          const now = queue(PLAIN)
+            .replace('one week', 'two weeks')
+            .replace('layout', '[-layout-]{+plan+}');
+          isDrawn(now, 'both accepted');
+          await press('z');
+          await settleHost();
+          isDrawn(now, '⌘Z');
+          isQuiet('at the end');
+        },
+      );
+
+      scenario(
+        'KF-D195 v13: words typed in Source beside Document View: ⌘Z here takes back what was suggested here, and not those',
+        async () => {
+          await loadDoc('d195-v13.tex', text);
+          await replace(['timed', 'watched']);
+          await caretIn('in half.', 'in half.'.length);
+          await type(' Slowly.');
+          await typedElsewhere((all) => all.replace('layout', 'plan'));
+          await settleHost();
+          const now = PLAIN.replace('layout', 'plan');
+          isDrawn(watched(now).replace('half.', 'half.{+ Slowly.+}'), 'typed in Source');
+          isQuiet('typed in Source,');
+          await press('z');
+          await press('z');
+          await settleHost();
+          isDrawn(now, '⌘Z twice');
+          await press('z');
+          isDrawn(now, 'a ⌘Z too many');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

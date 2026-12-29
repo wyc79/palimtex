@@ -1945,6 +1945,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let sentText: string | null = null;
   /** The file without what was typed in it here: which `$` were there (KF D144). */
   let textOfOthers = '';
+  /** `document.load`'s, of the text shown (KF D195). */
+  let changesByOthers: number | undefined;
   let lastEditId = 0;
 
   const sendEdit = (changes: readonly TextChange[]) => {
@@ -3043,6 +3045,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     relPath: currentRelPath,
     source: currentSource,
     revisions: currentRevisions,
+    ...(changesByOthers === undefined ? {} : { changesByOthers }),
     isOwn: (op) => suggestedHere.has(op.opId),
   });
 
@@ -4340,7 +4343,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
         // LaTeX typed in an equation's box is sent as it was typed: the text with both comes back.
         if (theirs.length > 0 && currentMode === 'editing' && sendLatexTyped()) return;
         // Proposal C (KF-D192): keep unsent typing in untouched paragraphs, drop colliding
-        // typing in changed paragraphs with a calm banner, and stop ⌘Z at outside changes.
+        // typing in changed paragraphs with a calm banner, and stop ⌘Z at outside changes; the
+        // person's own doing beside this view is none (KF-D195).
+        const isOwn = msg.changesByOthers !== undefined && msg.changesByOthers === changesByOthers;
+        changesByOthers = msg.changesByOthers;
         const typed = sameFile && currentMode === 'editing' ? unsentChanges() : [];
         const resolved = sameFile
           ? resolveEditingOutsideChange({
@@ -4350,6 +4356,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               typed,
               editHistory,
               textOfOthers,
+              isOwn,
             })
           : {
               theirs,

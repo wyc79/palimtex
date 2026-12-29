@@ -693,12 +693,24 @@ export function collisionBannerMessage(mode: 'editing' | 'suggesting', dropped: 
   }`;
 }
 
+/** `typed` in the text the person's own accept made; what it replaced is typed right after it. */
+function typedBeside(typed: readonly TextChange[], theirs: readonly TextChange[]): TextChange[] {
+  return typed.flatMap((change) => {
+    const [after] = changesAfter([change], theirs) ?? [];
+    if (after) return [after];
+    const from = placeAfter(change.from + change.removed.length, theirs);
+    return change.inserted ? [{ from, removed: '', inserted: change.inserted }] : [];
+  });
+}
+
 /**
  * Resolve an incoming `document.load` in Editing mode under Proposal C (KF-D192):
  * - Resets `EditHistory` whenever an outside change arrives (`theirs.length > 0`).
  * - Keeps unsent typing in untouched paragraphs, drops colliding unsent typing (and detects
  *   in-flight edits refused due to an outside change in the same paragraph), and returns the
  *   dropped words for the conflict banner.
+ * What the person changed themselves beside the view (`isOwn`: an accept, words typed in Source) is
+ * no outside change: ⌘Z goes back past it, and all unsent typing is kept (KF-D195).
  */
 export function resolveEditingOutsideChange(params: {
   currentSource: string;
@@ -707,6 +719,7 @@ export function resolveEditingOutsideChange(params: {
   typed: readonly TextChange[];
   editHistory: EditHistory;
   textOfOthers: string;
+  isOwn?: boolean;
 }): {
   theirs: TextChange[];
   keptTyped: TextChange[];
@@ -729,8 +742,18 @@ export function resolveEditingOutsideChange(params: {
     };
   }
 
-  const nextEditHistory = new EditHistory();
   const nextTextOfOthers = othersText(textOfOthers, base, theirs);
+  if (params.isOwn) {
+    return {
+      theirs,
+      keptTyped: typedBeside(typed, theirs),
+      hasCollision: false,
+      droppedWords: null,
+      nextEditHistory: editHistory.follow(theirs),
+      nextTextOfOthers,
+    };
+  }
+  const nextEditHistory = new EditHistory();
   const baseProj = projectLatexToDoc(base);
   const theirSpans: SourceEditSpan[] = theirs.map((t) => ({
     from: t.from,
