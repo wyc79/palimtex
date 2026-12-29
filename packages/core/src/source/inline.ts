@@ -1,4 +1,6 @@
-import { findBalanced } from '../latex/commands.js';
+import { findBalanced, skipWs } from '../latex/commands.js';
+import { blankDeadText } from '../project/strip-comments.js';
+import { scanDefinition } from './definitions.js';
 import { type TextChange, applyTextChanges } from './edit-history.js';
 
 export type InlineTokenKind =
@@ -36,6 +38,8 @@ const CITE_COMMANDS = new Set([
 ]);
 const REF_COMMANDS = new Set(['ref', 'eqref', 'cref', 'Cref', 'autoref', 'pageref']);
 const FORMAT_COMMANDS = new Set(['textbf', 'textit', 'emph', 'underline']);
+/** Commands that have words for a reader after their first group. */
+const WORDS_SECOND = new Set(['href', 'textcolor']);
 
 function skipWhitespace(text: string, pos: number): number {
   let i = pos;
@@ -482,6 +486,87 @@ export function withPairs(latex: string): string {
 /** Whether a place is in the name of a command, or of an environment where it begins or ends. */
 export const isInCommand = (source: string, at: number): boolean =>
   IN_COMMAND.test(source.slice(Math.max(0, at - 40), at));
+
+/** What LaTeX is in the middle of where a text ends. */
+export interface LatexAtEnd {
+  /** A formula, code between two signs (`\verb|…|`), or what a command takes that is no words. */
+  isInUnit: boolean;
+  /** The environments still open, the outermost first; `\[` is one, `displaymath`. */
+  environments: string[];
+}
+
+/** A command up to the sign that its code begins with, and ends with. */
+const CODE = String.raw`\\(?:verb\*?\s*|(?:lstinline|mintinline\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\})\s*(?:\[[^\]]*\]\s*)?(?![{[]))(?![A-Za-z\s])`;
+/** What LaTeX reads as one or as the beginning of one: formulas and code first, when they have an end. */
+const UNITS = new RegExp(
+  [
+    String.raw`\$\$(?:\\[\s\S]|\$(?!\$)|[^\\$])*\$\$`,
+    String.raw`\$(?!\$)(?:\\[\s\S]|[^\\$])*\$`,
+    String.raw`\\\((?:\\[^)]|[^\\])*\\\)`,
+    String.raw`${CODE}(?<sign>.).*?\k<sign>`,
+    String.raw`(?<unended>\$\$?|\\\(|${CODE})`,
+    String.raw`(?<display>\\[[\]])`,
+    String.raw`\\begin\s*\{(?<begin>[^{}]*)\}`,
+    String.raw`\\end\s*\{(?<end>[^{}]*)\}`,
+    String.raw`\\(?<command>[A-Za-z]+)\*?`,
+    String.raw`\\[\s\S]`,
+  ].join('|'),
+  'g',
+);
+
+/** Whether a command ends with its one target: what follows that is words (KF-D72). */
+const isEndedByTarget = (command: string): boolean =>
+  [CITE_COMMANDS, REF_COMMANDS, FORMAT_COMMANDS].some((names) => names.has(command)) ||
+  command === 'label' ||
+  command === 'includegraphics';
+
+/** Where reading goes on after what a command takes, from `at` on; -1 in the middle of it. */
+function afterArguments(text: string, at: number, command = ''): number {
+  let end = at;
+  let targets = 0;
+  for (;;) {
+    const start = skipWs(text, end);
+    const [open, close] = text[start] === '[' ? ['[', ']'] : ['{', '}'];
+    if (text[start] !== open) return end;
+    const last = findBalanced(text, start, open!, close!);
+    const isWords = open === '{' && targets === 1 && WORDS_SECOND.has(command);
+    if (last < 0) return isWords ? start + 1 : -1;
+    end = last + 1;
+    if (open === '{') targets += 1;
+    if (targets === 1 && isEndedByTarget(command)) return end;
+  }
+}
+
+/**
+ * What LaTeX is in the middle of at the end of `latex`, for what is written next there (KF D196).
+ * What was begun in an earlier paragraph is over, but for an environment.
+ */
+export function readingAt(latex: string): LatexAtEnd {
+  const environments: string[] = [];
+  let isInUnit = false;
+  for (const text of blankDeadText(latex).split(/\n[ \t]*\r?\n/)) {
+    isInUnit = false;
+    UNITS.lastIndex = 0;
+    for (let unit = UNITS.exec(text); unit; unit = UNITS.exec(text)) {
+      const { unended, display, begin, end, command } = unit.groups!;
+      const after = UNITS.lastIndex;
+      const ended = display === '\\]' ? 'displaymath' : end;
+      if (ended !== undefined && environments.includes(ended))
+        environments.length = environments.lastIndexOf(ended);
+      const begun = display === '\\[' ? 'displaymath' : begin;
+      if (begun !== undefined) environments.push(begun);
+      let next = unended === undefined ? after : -1;
+      if (begin !== undefined) next = afterArguments(text, after);
+      if (command !== undefined)
+        next =
+          scanDefinition(text, unit.index, text.length)?.end ??
+          afterArguments(text, after, command);
+      isInUnit ||= next < 0;
+      UNITS.lastIndex = Math.max(after, next);
+    }
+  }
+  return { isInUnit, environments };
+}
 
 /** A half as it is one with any of its kind: a format's brace is a brace. */
 const signOf = ({ 0: half }: RegExpExecArray): string => half.replace(/^\\[A-Za-z]+\{$/, '{');

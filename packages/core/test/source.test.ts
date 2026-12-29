@@ -21,8 +21,10 @@ import {
   validateOp,
 } from '@palimtex/core';
 import { applyPatch } from 'diff';
+import { readingAt } from '../src/source/inline.js';
 import { changedMiddle, linePatch } from '../src/source/line-diff.js';
 import { opFits, replacementRangesOverlap, transformThrough } from '../src/source/ops.js';
+import { holdsWords } from '../src/source/partition.js';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
 
@@ -444,6 +446,78 @@ describe('a dollar sign written in a field (KF-D144)', () => {
     ['at the end of a formula in an environment', '', '\\[ x \\] $', '\\[ x \\] \\$'],
   ])('v8: %s', (_name, was, typed, written) => {
     expect(withDollarSigns(typed, was)).toBe(written);
+  });
+});
+
+describe('what LaTeX is in the middle of where a text ends (KF-D196)', () => {
+  const WORDS = { isInUnit: false, environments: [] };
+
+  it.each([
+    'One pot',
+    '\\verb|a_b|',
+    '\\verb*+$+ on',
+    '\\lstinline[language=C]|{a_b| on',
+    '\\mintinline{c}|a_b| on',
+    '\\includegraphics[width=0.5\\textwidth]{fig_one.png}',
+    '\\cite[p.~5]{a_b} [see',
+    '\\emph{hot} [see',
+    '\\newcommand{\\x}[1]{#1}',
+    '\\def\\y#1{#1} on',
+    '$x_i$ and \\(y_i\\) and $$z_i$$',
+    '\\[ a_b \\]',
+    '\\begin{align} a &= b \\end{align}',
+    '\\$5 for',
+    '\\href{a_b}{the site',
+    '\\textcolor{red}{hot',
+    '\\foo{a}\\\\[2pt] on',
+    'It was $5.\n\nThe next',
+    'Half of \\foo{a.\n\nThe next',
+    '% $ \\foo{ \\begin{align}\nThe next',
+    '\\begin{verbatim}\n\\begin{align}\n\n$ \\foo{\n\\end{verbatim}\n\nThe next',
+  ])('reads words after %j', (before) => {
+    expect(readingAt(before)).toEqual(WORDS);
+  });
+
+  it.each([
+    '\\verb',
+    '\\verb|a',
+    '\\verb*|a',
+    '\\lstinline',
+    '\\lstinline[language=C',
+    '\\lstinline[language=C]',
+    '\\lstinline[language=C]|a',
+    '\\lstinline{a',
+    '\\mintinline{c}|a',
+    '\\includegraphics[width=0.5\\textwidth]{fig',
+    '\\cite[p.~5]{a',
+    '\\href{a',
+    '\\foo[a]{b}{c',
+    '\\foo{\\bar{a} b',
+    '\\newcommand{\\x}[1]{',
+    '\\def\\y',
+    '\\def\\y#1{',
+    '$x',
+    '$$x',
+    '\\(x',
+    'It was $x$ and $y',
+    'One.\n\n\\label{sec:',
+  ])('reads a unit not at its end in %j', (before) => {
+    expect(readingAt(before).isInUnit).toBe(true);
+  });
+
+  it('names the environments still open, also from another paragraph, the outermost first', () => {
+    const open = (before: string) => readingAt(before).environments;
+    expect(open('\\begin{align} a ')).toEqual(['align']);
+    expect(open('\\[ a ')).toEqual(['displaymath']);
+    expect(open('\\begin{quote} \\begin{tabular}{ll} a & b \\\\ ')).toEqual(['quote', 'tabular']);
+    expect(open('\\begin{tabular}{ll}\n\na & b\n\n')).toEqual(['tabular']);
+    expect(open('\\begin{align}\n\na\n\n\\end{align}\n\nb')).toEqual([]);
+    expect(open('\\begin{quote} \\begin{align} a \\end{quote} b')).toEqual([]);
+    expect(readingAt('\\begin{tabular}{l').isInUnit).toBe(true);
+    expect(['itemize', 'quote', 'minipage', 'figure', 'align', 'claim'].map(holdsWords)).toEqual([
+      ...[true, true, true, true],
+      ...[false, false],
+    ]);
   });
 });
 

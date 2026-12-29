@@ -29,9 +29,19 @@ import {
   type Transaction,
 } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
-import { type SourceOp, applyOps, loneDollar, withDollarSigns } from '@palimtex/core/browser';
+import {
+  type SourceOp,
+  applyOps,
+  holdsWords,
+  loneDollar,
+  parseCitationCommand,
+  parseReferenceCommand,
+  readingAt,
+  withDollarSigns,
+} from '@palimtex/core/browser';
 import {
   type ProjectionResult,
+  TABLE_ENVS,
   captionBlockId,
   diffProjectedBlocksToSourceOps,
   projectLatexToDoc,
@@ -394,6 +404,15 @@ export function roomForWord(state: EditorState): Transaction | null {
   return marks ? tr.ensureMarks(marks) : tr;
 }
 
+/**
+ * What an input rule found from `start` to `end`, as LaTeX: a unit in it (a sign, a tie, a formula)
+ * is one character of what it `matched`. What was typed last is not on the page yet.
+ */
+function latexOf(doc: PMNode, start: number, end: number, matched: string): string {
+  const written = doc.textBetween(start, end, '', (unit) => String(unit.attrs.raw));
+  return written + matched.slice(end - start);
+}
+
 export function createPalimtexInputRules(): InputRule[] {
   const headingRule = textblockTypeInputRule(/^(#{1,3})\s$/, palimtexSchema.nodes.heading, (m) => {
     const level = m[1]!.length;
@@ -408,21 +427,19 @@ export function createPalimtexInputRules(): InputRule[] {
     // The letter before the first `$` is not part of it.
     const from = start + match[0].indexOf('$');
     let isMath = true;
-    const written = state.doc.textBetween(from, end, '', (leaf) => {
-      isMath &&= leaf.type.name === 'escape_char';
-      return String(leaf.attrs.raw);
+    state.doc.nodesBetween(from, end, (node) => {
+      if (node.isLeaf && !node.isText) isMath &&= node.type.name === 'escape_char';
     });
     if (!isMath) return null;
-    // The last `$` is not in the text yet when it is typed.
-    const raw = end - start < match[0].length ? `${written}$` : written;
+    const raw = latexOf(state.doc, from, end, match[0].slice(from - start));
     return state.tr.replaceWith(from, end, palimtexSchema.nodes.inline_math.create({ raw }));
   });
 
   const refRule = new InputRule(
     /\\(ref|eqref|cref|Cref|autoref|pageref)\{([^{}\s]+)\}$/,
     (state, match, start, end) => {
-      const fullRef = match[0]!;
-      const target = match[2] ?? '';
+      const fullRef = latexOf(state.doc, start, end, match[0]);
+      const target = parseReferenceCommand(fullRef)?.target ?? '';
       return state.tr.replaceWith(
         start,
         end,
@@ -434,11 +451,8 @@ export function createPalimtexInputRules(): InputRule[] {
   const citeRule = new InputRule(
     /\\(cite|citep|citet|citeauthor)\{([^{}]+)\}$/,
     (state, match, start, end) => {
-      const fullCite = match[0]!;
-      const keys = (match[2] ?? '')
-        .split(',')
-        .map((k) => k.trim())
-        .filter(Boolean);
+      const fullCite = latexOf(state.doc, start, end, match[0]);
+      const keys = parseCitationCommand(fullCite)?.keys ?? [];
       if (keys.length === 0) return null;
       return state.tr.replaceWith(
         start,
@@ -451,10 +465,8 @@ export function createPalimtexInputRules(): InputRule[] {
   const inlineMacroRule = new InputRule(
     /\\(texttt|textsc)\{([^{}\n]+)\}$/,
     (state, match, start, end) => {
-      const fullMacro = match[0]!;
+      const fullMacro = latexOf(state.doc, start, end, match[0]);
       const command = match[1]!;
-      const inner = match[2] ?? '';
-      if (!inner) return null;
       return state.tr.replaceWith(
         start,
         end,
@@ -464,15 +476,11 @@ export function createPalimtexInputRules(): InputRule[] {
   );
 
   const underlineRule = new InputRule(/\\underline\{([^{}\n]+)\}$/, (state, match, start, end) => {
-    const inner = match[1] ?? '';
-    if (!inner) return null;
-    const baseMarks = state.doc.resolve(start).nodeAfter?.marks ?? [];
+    const from = start + '\\underline{'.length;
+    const { content } = state.doc.slice(from, from + match[1]!.length);
     const mark = palimtexSchema.marks.underline.create();
-    const tr = state.tr.replaceWith(
-      start,
-      end,
-      palimtexSchema.text(inner, mark.addToSet(baseMarks)),
-    );
+    const words = content.content.map((one) => one.mark(mark.addToSet(one.marks)));
+    const tr = state.tr.replaceWith(start, end, words);
     tr.removeStoredMark(palimtexSchema.marks.underline);
     if (tr.storedMarks) chooseFormats(tr.storedMarks);
     return tr;
@@ -661,102 +669,25 @@ export function createPercentSignPlugin(): Plugin {
   });
 }
 
-const URL_IN_PROGRESS = /(?:^|[\s(<[{"'\ufffc])(?:https?:\/\/|ftp:\/\/|mailto:|www\.)\S*$/i;
+const URL_IN_PROGRESS = /(?:^|[\s(<[{"'\ufffc])(?:https?:\/\/|ftp:\/\/|mailto:|www\.)[^\s{}]*$/i;
 
-/** Whether `before` ends inside a raw `\verb`/`\lstinline` span, math, or command arguments. */
-function isInsideRawLatex(before: string): boolean {
-  let inDollar = false;
-  let inDoubleDollar = false;
-  let inParenMath = false;
-  let inBracketMath = false;
-  const cmdArgs: string[] = [];
-  let expectCmdArg = false;
-
-  for (let i = 0; i < before.length; i += 1) {
-    const c = before[i]!;
-    if (c === '\\') {
-      const rest = before.slice(i);
-      const verb = /^\\(?:verb|lstinline)\*?/.exec(rest);
-      if (verb) {
-        const delimAt = i + verb[0].length;
-        if (delimAt >= before.length) return true;
-        const closeAt = before.indexOf(before[delimAt]!, delimAt + 1);
-        if (closeAt === -1) return true;
-        i = closeAt;
-        expectCmdArg = false;
-        continue;
-      }
-      const next = before[i + 1];
-      if (next === '(') {
-        inParenMath = true;
-        i += 1;
-        expectCmdArg = false;
-        continue;
-      }
-      if (next === ')') {
-        inParenMath = false;
-        i += 1;
-        expectCmdArg = false;
-        continue;
-      }
-      if (next === '[') {
-        inBracketMath = true;
-        i += 1;
-        expectCmdArg = false;
-        continue;
-      }
-      if (next === ']') {
-        inBracketMath = false;
-        i += 1;
-        expectCmdArg = false;
-        continue;
-      }
-      if (next && /[A-Za-z]/.test(next)) {
-        let end = i + 2;
-        while (end < before.length && /[A-Za-z]/.test(before[end]!)) end += 1;
-        if (before[end] === '*') end += 1;
-        i = end - 1;
-        expectCmdArg = true;
-        continue;
-      }
-      if (next !== undefined) i += 1;
-      expectCmdArg = false;
-      continue;
-    }
-    if (c === '$') {
-      if (before[i + 1] === '$') {
-        inDoubleDollar = !inDoubleDollar;
-        i += 1;
-      } else {
-        inDollar = !inDollar;
-      }
-      expectCmdArg = false;
-      continue;
-    }
-    if (c === '{' && (expectCmdArg || cmdArgs.length > 0)) {
-      cmdArgs.push('}');
-      expectCmdArg = false;
-      continue;
-    }
-    if (c === '[' && expectCmdArg) {
-      cmdArgs.push(']');
-      expectCmdArg = false;
-      continue;
-    }
-    if ((c === '}' || c === ']') && cmdArgs.at(-1) === c) {
-      cmdArgs.pop();
-      expectCmdArg = true;
-      continue;
-    }
-    if (!/\s/.test(c)) expectCmdArg = false;
-  }
-  return inDollar || inDoubleDollar || inParenMath || inBracketMath || cmdArgs.length > 0;
+/**
+ * Whether LaTeX has a use of its own for `sign` at `at`, however the page shows what is before it:
+ * in a formula, in code or in what a command takes, and for an `&` between the cells of a table.
+ */
+function isLatexAt(doc: PMNode, at: number, sign: string): boolean {
+  const latex = doc.textBetween(0, at, '\n\n', (unit) =>
+    isFoldedBlock(unit) ? '' : String(unit.attrs.raw ?? unit.attrs.rawLatex ?? ''),
+  );
+  const { isInUnit, environments } = readingAt(latex);
+  if (isInUnit || !environments.every((env) => holdsWords(env) || TABLE_ENVS.has(env))) return true;
+  return sign === '&' && TABLE_ENVS.has(environments.at(-1) ?? '');
 }
 
 /**
  * `&`, `#`, `_`, and `^` typed among words in Editing mode as the LaTeX signs a reader sees
- * (`\&`, `\#`, `\_`, `\textasciicircum{}`). Never escapes inside math, URLs, `\verb`, or command
- * names/arguments, and callers skip pastes (KF D189).
+ * (`\&`, `\#`, `\_`, `\textasciicircum{}`). Never escapes in an address, nor where LaTeX has a use of
+ * its own for the sign (`isLatexAt`), and callers skip pastes (KF D189, D196).
  */
 export function typedSigns(
   state: EditorState,
@@ -769,9 +700,13 @@ export function typedSigns(
       const blockStart = state.doc.resolve(pos).start();
       const beforeNode = parent.textBetween(0, pos - blockStart, '', '\ufffc');
       const atBlockStart = pos === blockStart;
-      // If a paragraph begins with `#`s (e.g. `#1`), re-check them once non-heading text follows.
+      // Of a paragraph that only has `#`s (e.g. `#1`), re-check them once non-heading text follows.
       const checkFrom =
-        atBlockStart && parent.type.name === 'paragraph' && /^#+/.test(node.text!) ? pos : start;
+        atBlockStart &&
+        parent.type.name === 'paragraph' &&
+        /^#+$/.test(node.text!.slice(0, Math.max(0, start - pos)))
+          ? pos
+          : start;
       const textToCursor =
         atBlockStart && parent.type.name === 'paragraph' && state.selection.$from.parent === parent
           ? parent.textBetween(0, state.selection.$from.parentOffset, '', '\ufffc')
@@ -790,7 +725,7 @@ export function typedSigns(
         }
         const escaped = isEscaped(before, before.length);
         if (escaped && (ch === '^' || index === 0)) continue;
-        if (!escaped && (URL_IN_PROGRESS.test(before) || isInsideRawLatex(before))) continue;
+        if (!escaped && (URL_IN_PROGRESS.test(before) || isLatexAt(state.doc, at, ch))) continue;
         const replacement =
           ch === '^'
             ? palimtexSchema.nodes.protected_macro.create(

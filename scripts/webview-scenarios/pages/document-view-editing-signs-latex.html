@@ -1,0 +1,140 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <link rel="stylesheet" href="app-theme.css" id="app-look" disabled />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        START,
+        both,
+        clipboard,
+        drawn,
+        isFile,
+        open,
+        press,
+        select,
+        typeDrawn,
+      } from './editing-host.js';
+
+      // &, #, _, ^ in LaTeX a person types by hand in Editing stay as typed, and are signs among
+      // words again after it (KF D196). The page is drawn anew after every key, as it is for a
+      // person. Real keys. Invented content only.
+      await wait(300);
+      /** The paper with these words after its “noon”. */
+      const file = (words) => START.replace('noon', () => `noon ${words}`);
+      /** Typed after “noon”, and words after it. `written`: what the file has, if not that. */
+      const typeIn = async (latex, written = latex) => {
+        await open();
+        await select('noon', { after: true });
+        await typeDrawn(` ${latex} R&D x_1`);
+        await isFile(file(`${written} R\\&D x\\_1`), latex);
+      };
+      const enter = async () => {
+        await pressKey('Enter');
+        await drawn();
+      };
+
+      both('KF-D196 original: code, a file’s name and an equation typed by hand', async () => {
+        await typeIn('\\verb|a_b|');
+        await typeIn('\\lstinline|a_b|');
+        await typeIn('\\includegraphics[width=0.5\\textwidth]{fig_one.png}');
+        await typeIn('\\begin{equation} a_b = c^2 \\end{equation}');
+      });
+
+      scenario('KF-D196 v1: code with options, and between other signs', async () => {
+        await typeIn('\\lstinline[language=C]|a_b|');
+        await typeIn('\\lstinline[language=C]{a_b}');
+        await typeIn('\\verb*+a&b#c+');
+        await typeIn('\\mintinline{c}|a_b|');
+      });
+
+      scenario('KF-D196 v2: an & between columns and cells; words in a cell', async () => {
+        await typeIn('\\begin{align} a_1 &= b \\\\ c &= d^2 \\end{align}');
+        await typeIn('\\begin{tabular}{ll} a & b \\\\ c & d \\end{tabular}');
+        await typeIn(
+          '\\begin{tabular}{l} a_b & #1 \\end{tabular}',
+          '\\begin{tabular}{l} a\\_b & \\#1 \\end{tabular}',
+        );
+      });
+
+      scenario('KF-D196 v3: the #1 of a definition', async () => {
+        await typeIn('\\newcommand{\\x}[2]{#1_#2}');
+        await typeIn('\\def\\y#1{#1}');
+      });
+
+      scenario('KF-D196 v4: names, addresses and formulas, and signs typed as such', async () => {
+        await typeIn('\\includegraphics{fig_one.png}');
+        await typeIn('\\input{sec_two} \\label{sec:a_b} \\ref{fig:a_b} \\cite{amber_2020}');
+        await typeIn(
+          '\\url{http://a.b/c_d#e} \\href{http://a.b/c_d}{A&B}',
+          '\\url{http://a.b/c_d#e} \\href{http://a.b/c_d}{A\\&B}',
+        );
+        await typeIn('$x_i^2$ \\(a_b\\) \\[a^2\\]');
+        await typeIn('A\\&B r\\^{o}le');
+      });
+
+      scenario('KF-D196 v5: an environment typed line by line', async () => {
+        for (const [begin, typed, written, end] of [
+          ['\\begin{align}', 'a_1 &= b', 'a_1 &= b', '\\end{align}'],
+          ['\\begin{tabular}{ll}', 'a_1 & b', 'a\\_1 & b', '\\end{tabular}'],
+        ]) {
+          await open();
+          await select('noon.', { after: true });
+          for (const line of [begin, typed, end]) {
+            await enter();
+            await typeDrawn(line);
+          }
+          const lines = ['noon.', begin, written, end].join('\n\n');
+          await isFile(
+            START.replace('noon.', () => lines),
+            begin,
+          );
+        }
+      });
+
+      scenario('KF-D196 v6: in code that the paper has; ⌘Z takes it back', async () => {
+        const paper = 'Use \\verb|a_b| here.\n';
+        await open(paper);
+        await select('|a_b', { after: true });
+        await typeDrawn('_');
+        await isFile('Use \\verb|a_b_| here.\n', 'typed in it');
+        await press('z');
+        await isFile(paper, '⌘Z');
+      });
+
+      scenario('KF-D196 v7: a sign or a citation in a command that is then ended', async () => {
+        await typeIn('\\texttt{a\\_b}');
+        await typeIn('\\underline{A\\&B}');
+        await typeIn('\\underline{see \\cite{amber2020kettle}}');
+      });
+
+      scenario('KF-D196 v8: a # pasted where a paragraph begins stays as pasted', async () => {
+        await open();
+        await select('noon.', { after: true });
+        await enter();
+        clipboard('paste', '#tag');
+        await drawn();
+        await typeDrawn('s on');
+        await isFile(START.replace('noon.', 'noon.\n\n#tags on'), 'typed on');
+      });
+
+      finish();
+    </script>
+  </body>
+</html>
