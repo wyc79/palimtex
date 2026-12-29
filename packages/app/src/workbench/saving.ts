@@ -7,7 +7,9 @@ import { listed } from '../shared/agent.js';
 import type { MessageBoxParams, WhoseText } from '../shared/protocol.js';
 import { baseName } from './labels.js';
 
-/** A save that takes longer than this is shown. */
+/** A save that takes longer than this is said in the header. */
+const NOTICED_MS = 300;
+/** And one that takes longer than this, by the file's name in a message. */
 const SLOW_MS = 1_500;
 /** How long a closing window waits before it asks. */
 const PATIENCE_MS = 5_000;
@@ -19,6 +21,8 @@ interface BeingSaved {
   waiting: (() => void)[];
   /** The person is asked about it: it is not being written until they answer. */
   isAsked?: boolean;
+  noticed?: ReturnType<typeof setTimeout>;
+  takesLong?: boolean;
   slow?: ReturnType<typeof setTimeout>;
   hide?: () => void;
 }
@@ -28,7 +32,16 @@ export class FilesBeingSaved {
   private readonly files = new Map<string, BeingSaved>();
 
   /** `show`: say that a file is being saved; answers how to take that away again. */
-  constructor(private readonly show: (name: string) => () => void = () => () => undefined) {}
+  constructor(
+    private readonly show: (name: string) => () => void = () => () => undefined,
+    /** `takesLong` may be another. */
+    private readonly changed: () => void = () => undefined,
+  ) {}
+
+  /** Whether a save has been under way long enough for the header to say so. */
+  get takesLong(): boolean {
+    return [...this.files.values()].some((file) => file.takesLong);
+  }
 
   mark(key: string, saving: boolean): void {
     if (!saving) this.over(key);
@@ -95,13 +108,22 @@ export class FilesBeingSaved {
   private showLater(key: string): void {
     const file = this.files.get(key);
     if (!file) return;
+    file.noticed = setTimeout(() => {
+      file.takesLong = true;
+      this.changed();
+    }, NOTICED_MS);
     file.slow = setTimeout(() => (file.hide = this.show(baseName(key))), SLOW_MS);
   }
 
   private quiet(file: BeingSaved | undefined): void {
+    clearTimeout(file?.noticed);
     clearTimeout(file?.slow);
     file?.hide?.();
-    if (file) file.hide = undefined;
+    if (!file) return;
+    file.hide = undefined;
+    if (!file.takesLong) return;
+    file.takesLong = false;
+    this.changed();
   }
 
   private over(key: string): void {

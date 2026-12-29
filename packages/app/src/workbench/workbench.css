@@ -23,6 +23,7 @@
   --accent: #2d5fa8;
   --error: #dc2626;
   --warning: #a15c07;
+  --saved: #15803d;
   --added: rgba(22, 128, 61, 0.12);
   --removed: rgba(220, 38, 38, 0.1);
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
@@ -44,6 +45,7 @@
     --accent: #8ab0e6;
     --error: #e5484d;
     --warning: #d9a14a;
+    --saved: #6ed3a3;
     --added: rgba(74, 222, 128, 0.14);
     --removed: rgba(248, 113, 113, 0.16);
     --shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -465,6 +467,62 @@ select {
   color: var(--text-3);
 }
 
+/* The room around its × is in the button already. */
+.view-label .icon-button {
+  margin: 0 -4px;
+}
+
+/*
+ * Whether every file is saved (KF D199), always as wide as its longest words, so nothing beside it
+ * moves. Where there is no room for them beside the name they wrap out of sight, and its sign stays.
+ */
+.saved-mark {
+  flex: 0 1000 auto;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 4px;
+  min-width: 14px;
+  height: 16px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.saved-sign {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 16px;
+  color: var(--saved);
+}
+
+.saved-sign .icon {
+  stroke-width: 2.5;
+}
+
+.saved-words::after {
+  content: 'Not saved';
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+/* The answer to ⌘S. */
+@media (prefers-reduced-motion: no-preference) {
+  .saved-sign .drawn path {
+    stroke-dasharray: 20;
+    animation: drawn 400ms ease-in-out;
+  }
+}
+
+@keyframes drawn {
+  from {
+    stroke-dashoffset: 20;
+  }
+}
+
 /* Unsaved text behind the view shown, in words (KF D133). */
 .unsaved-behind {
   flex: 0 1 auto;
@@ -479,7 +537,7 @@ select {
   flex: none;
   display: flex;
   gap: 1px;
-  max-width: calc(100% - 44px); /* the view's × before it */
+  max-width: calc(100% - 58px); /* the view's × and the sign of what is saved before it */
 }
 
 .open-with .button:first-child {
@@ -539,9 +597,18 @@ select {
 }
 
 @container center (max-width: 480px) {
+  .center-title {
+    gap: 8px;
+  }
+
+  /* Its own × goes back to the paper, as a note's does below. */
+  .center-title:has(.view-label .icon-button:not(.hidden)) .view-switch {
+    display: none;
+  }
+
   .header-actions .button,
   .view-option {
-    padding: 0 8px;
+    padding: 0 6px;
   }
 }
 

@@ -36,7 +36,7 @@ import {
 } from '../src/shared/protocol.js';
 import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import type { ContextKeys } from '../src/workbench/commands.js';
-import type { EditorAreaDeps } from '../src/workbench/editors.js';
+import type { EditorAreaDeps, OpenView } from '../src/workbench/editors.js';
 import { connectLeftSide } from '../src/workbench/left-side.js';
 import type { PaperPanel } from '../src/workbench/paper-panel.js';
 import { onlyRead } from '../src/workbench/read-only.js';
@@ -46,7 +46,8 @@ import {
   askCloseAnyway,
   askWhoseText,
 } from '../src/workbench/saving.js';
-import { DOCUMENT_VIEW_TYPE } from '../src/workbench/views.js';
+import { ViewHeader, type ViewHeaderDeps } from '../src/workbench/view-header.js';
+import { DOCUMENT_VIEW_TYPE, savedState } from '../src/workbench/views.js';
 import type { WebviewFrames } from '../src/workbench/webviews.js';
 import { FakeElement, fakeGlobals } from './support/fake-page.js';
 import { windowHost } from './support/window-host.js';
@@ -216,6 +217,39 @@ async function opened() {
       ],
     });
   return { doc, insert, remove, type };
+}
+
+/** The middle's header, and what a person sees and hears of saving in it. */
+function headerOn() {
+  const title = new FakeElement('div');
+  const header = new ViewHeader(
+    title as unknown as HTMLElement,
+    new FakeElement('div') as unknown as HTMLElement,
+    {
+      context: { onChange: () => {}, get: () => undefined, lookup: () => undefined },
+      contributions: () => undefined,
+      shortcut: () => '⌘S',
+    } as unknown as ViewHeaderDeps,
+  );
+  const mark = title.querySelector('.saved-mark')!;
+  return {
+    header,
+    /** The mark beside the name, its check as ✓ and its dot as ●; undefined: there is none. */
+    seen: () => {
+      if (mark.hidden) return undefined;
+      const signs = [
+        mark.querySelector('.icon') ? '✓' : '',
+        mark.querySelector('.unsaved-dot')!.hidden ? '' : '●',
+      ];
+      return [...signs, mark.textContent].filter(Boolean).join(' ');
+    },
+    pointedAt: () => (mark as unknown as { title: string }).title,
+    /** What is not saved behind the view shown, in words. */
+    behind: () => title.querySelector('.unsaved-behind')!.textContent,
+    /** The check that is being drawn anew, a new one each time. */
+    drawn: () => mark.querySelector('.drawn'),
+    readOut: () => title.querySelector('.only-read-out')!.textContent,
+  };
 }
 
 describe('text changed while its file is being saved: the host', () => {
@@ -2191,29 +2225,40 @@ describe('text changed while its file is being saved: the page', () => {
     const nothing = () => {};
     /** Whether files are saved by themselves, and how often the page said the person moved on. */
     const byItself = { on: false, moves: 0 };
-    const editors = new EditorArea(new FakeElement('div') as unknown as HTMLElement, {
-      frames: {
-        create: nothing,
-        get: nothing,
-        place: nothing,
-        focus: nothing,
-        dispose: nothing,
-      } as unknown as WebviewFrames,
-      context: { set: nothing } as unknown as ContextKeys,
-      host: () => rpc,
-      confirmClose: async (label) => {
-        asked.push(label);
-        return answers.shift() ?? 'cancel';
+    const mark = headerOn();
+    const changed = () =>
+      mark.header.update(editors.active, [], true, undefined, {
+        unsaved: editors.dirtyUris(),
+        isSaving: editors.beingSaved.takesLong,
+      });
+    const editors = new EditorArea(
+      new FakeElement('div') as unknown as HTMLElement,
+      {
+        frames: {
+          create: nothing,
+          get: nothing,
+          place: nothing,
+          focus: nothing,
+          dispose: nothing,
+        } as unknown as WebviewFrames,
+        context: { set: nothing } as unknown as ContextKeys,
+        host: () => rpc,
+        confirmClose: async (label) => {
+          asked.push(label);
+          return answers.shift() ?? 'cancel';
+        },
+        noteOf: () => undefined,
+        notSaved: (label) => notSaved.push(label),
+        savedAsAsked: () => mark.header.savedAsAsked(),
+        picture: async () => undefined,
+        focusState: () => 'editor',
+        changed,
+        movedOn: () => byItself.moves++,
+        saveByItself: async (uri) =>
+          byItself.on && (await rpc.request<boolean>(HostMethods.docSaveByItself, { uri })),
       },
-      noteOf: () => undefined,
-      notSaved: (label) => notSaved.push(label),
-      picture: async () => undefined,
-      focusState: () => 'editor',
-      changed: nothing,
-      movedOn: () => byItself.moves++,
-      saveByItself: async (uri) =>
-        byItself.on && (await rpc.request<boolean>(HostMethods.docSaveByItself, { uri })),
-    });
+      new FilesBeingSaved(undefined, changed),
+    );
     connectLeftSide({
       rpc,
       layout: { onDidChangeVisibility: () => nothing },
@@ -2238,7 +2283,8 @@ describe('text changed while its file is being saved: the page', () => {
     } as WebviewCreateParams)!;
     /** The files a closing window asks about, and Save All before it closes leaves unsaved. */
     const unsaved = () => editors.dirtyUris().map((uri) => path.basename(uri.path));
-    return { ...document, editors, view, asked, notSaved, unsaved, byItself };
+    await settled();
+    return { ...document, ...mark, editors, view, asked, notSaved, unsaved, byItself };
   }
 
   it('typed in Source during a save: still marked, and closing it or the window asks', async () => {
@@ -2462,6 +2508,248 @@ describe('text changed while its file is being saved: the page', () => {
     expect(notSaved).toEqual(['main.tex']);
     expect(editors.view(view.id)).toBe(view);
     expect(unsaved()).toEqual(['main.tex']);
+  });
+
+  describe('KF-D199 "if I hit Command S … nothing indicates that save was successful"', () => {
+    it('original: ⌘S after typing, the mark goes from Not saved to Saved, and answers', async () => {
+      const { type, editors, seen, pointedAt, drawn, readOut } = await shown();
+      expect([seen(), pointedAt()]).toEqual(['✓ Saved', 'Every file of this paper is saved']);
+      expect(drawn()).toBeNull();
+      await type('One. ');
+      await settled();
+      expect([seen(), pointedAt()]).toEqual(['● Not saved', 'Unsaved changes: ⌘S saves them']);
+      expect(readOut()).toBe('');
+      await editors.save();
+      expect(onDisk()).toBe(`One. ${SAVED}`);
+      expect([seen(), readOut()]).toEqual(['✓ Saved', 'Saved']);
+      expect(drawn()).not.toBeNull();
+    });
+
+    it('v1: ⌘S and Save All answer with nothing to save too, each time anew', async () => {
+      const { editors, seen, drawn } = await shown();
+      const checks = [drawn()];
+      for (const press of [() => editors.save(), () => editors.save(), () => editors.saveAll()]) {
+        await press();
+        expect(seen()).toBe('✓ Saved');
+        checks.push(drawn());
+      }
+      expect(checks[0]).toBeNull();
+      expect(checks.slice(1)).not.toContain(null);
+      expect(new Set(checks).size).toBe(4);
+    });
+
+    it('v2: saved by itself, or for another part of the window: Saved, without the answer to a key', async () => {
+      const { type, editors, view, seen, drawn } = await shown();
+      const saves = [
+        () => rpc.request(HostMethods.docSaveByItself, { uri: view.uri }),
+        () => editors.save(view.uri),
+      ];
+      // Also right after a ⌘S that was answered.
+      await editors.save();
+      for (const save of saves) {
+        await type('One. ');
+        await settled();
+        expect([seen(), drawn()]).toEqual(['● Not saved', null]);
+        await save();
+        await settled();
+        expect([seen(), drawn()]).toEqual(['✓ Saved', null]);
+      }
+    });
+
+    it('v3: a save that fails is no Saved, and the next one that does not is', async () => {
+      const { type, editors, notSaved, seen, drawn, readOut } = await shown();
+      const writes = slowWrites();
+      await type('One. ');
+      const failing = editors.save();
+      (await writes.one()).fail();
+      expect(await failing).toBe(false);
+      await settled();
+      expect([seen(), drawn(), readOut(), notSaved]).toEqual([
+        '● Not saved',
+        null,
+        '',
+        ['main.tex'],
+      ]);
+      const saving = editors.save();
+      await (await writes.one()).done();
+      expect(await saving).toBe(true);
+      expect(seen()).toBe('✓ Saved');
+      expect(drawn()).not.toBeNull();
+    });
+
+    it('v4: typed on while it is saved, or left as it is by the person: Not saved, no answer', async () => {
+      const { type, insert, editors, seen, drawn } = await shown();
+      const writes = slowWrites();
+      await type('One. ');
+      const saving = editors.save();
+      const write = await writes.one();
+      await type('Two. ');
+      await write.done();
+      await saving;
+      await settled();
+      expect([seen(), drawn()]).toEqual(['● Not saved', null]);
+      answering('later');
+      await insert('Mine. ');
+      fs.writeFileSync(file, 'Theirs.\n');
+      expect(await editors.save()).toBe(false);
+      await settled();
+      expect([seen(), drawn()]).toEqual(['● Not saved', null]);
+    });
+
+    it('v5: with the PDF, Settings or a picture shown it is the paper’s, and what is not saved is named', async () => {
+      const { type, editors, seen, behind, drawn } = await shown();
+      const over = (viewType: string) =>
+        editors.openWebview({
+          id: viewType,
+          viewType,
+          title: viewType,
+          placement: { kind: 'editor', group: 'active', preserveFocus: false },
+        } as WebviewCreateParams);
+      const shows = [
+        () => over('palimtex.pdfPanel'),
+        () => over('palimtex.settings'),
+        () => editors.openPicture(uriToDto(Uri.file(path.join(folder, 'one.png'))), 'one.png'),
+      ];
+      for (const show of shows) {
+        const before = drawn();
+        show();
+        await settled();
+        expect([seen(), behind()]).toEqual(['✓ Saved', '']);
+        expect(drawn()).toBe(before); // another view shown is no answer
+        await editors.save(); // nothing to save
+        expect([null, before]).not.toContain(drawn());
+        await type('One. ');
+        await settled();
+        expect([seen(), behind()]).toEqual([undefined, 'main.tex not saved']);
+        await editors.save();
+        expect([seen(), behind()]).toEqual(['✓ Saved', '']);
+        expect(drawn()).not.toBeNull();
+        await type('Two. ');
+        await settled();
+        await editors.saveAll();
+        expect(onDisk().startsWith('Two. One. ')).toBe(true);
+      }
+    });
+
+    it('v6: what the mark says of the window’s files, and none without a paper', () => {
+      const [main, intro] = ['/paper/main.tex', '/paper/intro.tex'].map((file) =>
+        uriToDto(Uri.file(file)),
+      );
+      const state = (shownFile: UriDto | undefined, unsaved: UriDto[], isSaving = false) =>
+        savedState({ hasPaper: true, shown: shownFile, unsaved, isSaving });
+      expect(state(main, [])).toBe('saved');
+      expect(state(main, [main!])).toBe('unsaved');
+      expect(state(main, [intro!, main!])).toBe('unsaved');
+      expect(state(undefined, [])).toBe('saved');
+      // Named in words in its place.
+      expect(state(main, [intro!])).toBeUndefined();
+      expect(state(undefined, [main!])).toBeUndefined();
+      for (const unsaved of [[], [main!], [intro!]])
+        expect(state(main, unsaved, true)).toBe('saving');
+      for (const isSaving of [false, true])
+        expect(
+          savedState({ hasPaper: false, shown: undefined, unsaved: [], isSaving }),
+        ).toBeUndefined();
+      // The Papers window's header.
+      const { header, seen } = headerOn();
+      header.update(undefined, [], false, undefined, { unsaved: [], isSaving: false });
+      header.savedAsAsked();
+      expect(seen()).toBeUndefined();
+    });
+
+    describe('on a slow drive', () => {
+      const MAIN = 'file:///paper/main.tex';
+      beforeEach(() => void vi.useFakeTimers());
+      afterEach(() => void vi.useRealTimers());
+      const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+      /** main.tex shown, unsaved as `edited` says. */
+      function saving(edited = true) {
+        const mark = headerOn();
+        const uri = uriToDto(Uri.file('/paper/main.tex'));
+        const window = { edited };
+        const changed = () =>
+          mark.header.update(
+            { kind: 'text', label: 'main.tex', uri, dirty: window.edited } as OpenView,
+            [],
+            true,
+            undefined,
+            { unsaved: window.edited ? [uri] : [], isSaving: files.takesLong },
+          );
+        const files = new FilesBeingSaved(undefined, changed);
+        const edit = (now: boolean) => {
+          window.edited = now;
+          changed();
+        };
+        changed();
+        return { ...mark, files, edit };
+      }
+
+      it('v7: Saving… only once it takes long, then Saved', async () => {
+        const { header, files, edit, seen, drawn, pointedAt } = saving();
+        files.mark(MAIN, true);
+        await pass(250);
+        expect(seen()).toBe('● Not saved');
+        await pass(100);
+        expect([seen(), pointedAt()]).toEqual(['● Saving…', '']);
+        await pass(5000);
+        expect(seen()).toBe('● Saving…');
+        edit(false);
+        files.mark(MAIN, false);
+        expect(seen()).toBe('✓ Saved');
+        header.savedAsAsked();
+        expect(drawn()).not.toBeNull();
+        // A fast one after it does not flicker.
+        edit(true);
+        files.mark(MAIN, true);
+        await pass(250);
+        edit(false);
+        files.mark(MAIN, false);
+        await pass(5000);
+        expect(seen()).toBe('✓ Saved');
+      });
+
+      it('v8: one that fails, or whose host is gone, is Not saved again', async () => {
+        const { files, seen, drawn } = saving();
+        for (const over of [() => files.mark(MAIN, false), () => files.clear()]) {
+          files.mark(MAIN, true);
+          await pass(350);
+          expect(seen()).toBe('● Saving…');
+          over();
+          expect([seen(), drawn()]).toEqual(['● Not saved', null]);
+        }
+      });
+
+      it('v9: while the person is asked which text the file gets, nothing is being saved', async () => {
+        const { files, seen } = saving();
+        files.mark(MAIN, true);
+        await pass(350);
+        let answered = () => {};
+        const asking = files.whileAsked(MAIN, () => new Promise<void>((done) => (answered = done)));
+        await pass(5000);
+        expect(seen()).toBe('● Not saved');
+        answered();
+        await asking;
+        await pass(350);
+        expect(seen()).toBe('● Saving…');
+      });
+
+      it('v10: with nothing unsaved it says so too, and the answer is read out once for each ⌘S', async () => {
+        const { header, files, edit, seen, readOut } = saving(false);
+        files.mark(MAIN, true);
+        await pass(350);
+        expect([seen(), readOut()]).toEqual(['Saving…', '']);
+        files.mark(MAIN, false);
+        for (let press = 0; press < 2; press++) {
+          header.savedAsAsked();
+          expect(readOut()).toBe('Saved');
+          // Typing says nothing, and neither does what is saved by itself.
+          for (const now of [true, true, false]) edit(now);
+          await pass(2000);
+          expect([seen(), readOut()]).toEqual(['✓ Saved', '']);
+        }
+      });
+    });
   });
 });
 
