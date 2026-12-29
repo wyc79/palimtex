@@ -118,6 +118,12 @@
         await isFile(paper, '⌘Z');
       });
 
+      scenario('KF-D196 v7: a sign or a citation in a command that is then ended', async () => {
+        await typeIn('\\texttt{a\\_b}');
+        await typeIn('\\underline{A\\&B}');
+        await typeIn('\\underline{see \\cite{amber2020kettle}}');
+      });
+
       scenario('KF-D196 v8: a # pasted where a paragraph begins stays as pasted', async () => {
         await open();
         await select('noon.', { after: true });

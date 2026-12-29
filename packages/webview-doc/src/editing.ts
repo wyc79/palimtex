@@ -34,6 +34,8 @@ import {
   applyOps,
   holdsWords,
   loneDollar,
+  parseCitationCommand,
+  parseReferenceCommand,
   readingAt,
   withDollarSigns,
 } from '@palimtex/core/browser';
@@ -402,6 +404,15 @@ export function roomForWord(state: EditorState): Transaction | null {
   return marks ? tr.ensureMarks(marks) : tr;
 }
 
+/**
+ * What an input rule found from `start` to `end`, as LaTeX: a unit in it (a sign, a tie, a formula)
+ * is one character of what it `matched`. What was typed last is not on the page yet.
+ */
+function latexOf(doc: PMNode, start: number, end: number, matched: string): string {
+  const written = doc.textBetween(start, end, '', (unit) => String(unit.attrs.raw));
+  return written + matched.slice(end - start);
+}
+
 export function createPalimtexInputRules(): InputRule[] {
   const headingRule = textblockTypeInputRule(/^(#{1,3})\s$/, palimtexSchema.nodes.heading, (m) => {
     const level = m[1]!.length;
@@ -416,21 +427,19 @@ export function createPalimtexInputRules(): InputRule[] {
     // The letter before the first `$` is not part of it.
     const from = start + match[0].indexOf('$');
     let isMath = true;
-    const written = state.doc.textBetween(from, end, '', (leaf) => {
-      isMath &&= leaf.type.name === 'escape_char';
-      return String(leaf.attrs.raw);
+    state.doc.nodesBetween(from, end, (node) => {
+      if (node.isLeaf && !node.isText) isMath &&= node.type.name === 'escape_char';
     });
     if (!isMath) return null;
-    // The last `$` is not in the text yet when it is typed.
-    const raw = end - start < match[0].length ? `${written}$` : written;
+    const raw = latexOf(state.doc, from, end, match[0].slice(from - start));
     return state.tr.replaceWith(from, end, palimtexSchema.nodes.inline_math.create({ raw }));
   });
 
   const refRule = new InputRule(
     /\\(ref|eqref|cref|Cref|autoref|pageref)\{([^{}\s]+)\}$/,
     (state, match, start, end) => {
-      const fullRef = match[0]!;
-      const target = match[2] ?? '';
+      const fullRef = latexOf(state.doc, start, end, match[0]);
+      const target = parseReferenceCommand(fullRef)?.target ?? '';
       return state.tr.replaceWith(
         start,
         end,
@@ -442,11 +451,8 @@ export function createPalimtexInputRules(): InputRule[] {
   const citeRule = new InputRule(
     /\\(cite|citep|citet|citeauthor)\{([^{}]+)\}$/,
     (state, match, start, end) => {
-      const fullCite = match[0]!;
-      const keys = (match[2] ?? '')
-        .split(',')
-        .map((k) => k.trim())
-        .filter(Boolean);
+      const fullCite = latexOf(state.doc, start, end, match[0]);
+      const keys = parseCitationCommand(fullCite)?.keys ?? [];
       if (keys.length === 0) return null;
       return state.tr.replaceWith(
         start,
@@ -459,10 +465,8 @@ export function createPalimtexInputRules(): InputRule[] {
   const inlineMacroRule = new InputRule(
     /\\(texttt|textsc)\{([^{}\n]+)\}$/,
     (state, match, start, end) => {
-      const fullMacro = match[0]!;
+      const fullMacro = latexOf(state.doc, start, end, match[0]);
       const command = match[1]!;
-      const inner = match[2] ?? '';
-      if (!inner) return null;
       return state.tr.replaceWith(
         start,
         end,
@@ -472,15 +476,11 @@ export function createPalimtexInputRules(): InputRule[] {
   );
 
   const underlineRule = new InputRule(/\\underline\{([^{}\n]+)\}$/, (state, match, start, end) => {
-    const inner = match[1] ?? '';
-    if (!inner) return null;
-    const baseMarks = state.doc.resolve(start).nodeAfter?.marks ?? [];
+    const from = start + '\\underline{'.length;
+    const { content } = state.doc.slice(from, from + match[1]!.length);
     const mark = palimtexSchema.marks.underline.create();
-    const tr = state.tr.replaceWith(
-      start,
-      end,
-      palimtexSchema.text(inner, mark.addToSet(baseMarks)),
-    );
+    const words = content.content.map((one) => one.mark(mark.addToSet(one.marks)));
+    const tr = state.tr.replaceWith(start, end, words);
     tr.removeStoredMark(palimtexSchema.marks.underline);
     if (tr.storedMarks) chooseFormats(tr.storedMarks);
     return tr;

@@ -909,6 +909,20 @@ describe('KF-D196: a sign typed in LaTeX written by hand stays as typed, however
     expect(typed(page, ' R&D', () => true)).toContain('| here R\\&D.');
   });
 
+  it.each([
+    '\\texttt{a\\_b}',
+    '\\texttt{50\\%}',
+    '\\texttt{Fig.~1}',
+    '\\cite{a\\_b}',
+    '\\underline{R\\&D}',
+    '\\underline{see \\cite{amber_2020}}',
+  ])('%s: what is a unit already when the command ends is still in it', (keys) => {
+    for (const isDrawn of [() => true, () => false]) {
+      const page = new Page(PAPER, { nativePlugins: true }).at('pot');
+      expect(typed(page, ` ${keys}`, isDrawn)).toBe(PAPER.replace('pot', () => `pot ${keys}`));
+    }
+  });
+
   it('a # that begins a paragraph and was pasted, or is the paper’s, stays as it is', () => {
     const pasted = new Page(PAPER, { nativePlugins: true }).at('here.').enter().drawn();
     const words = palimtexSchema.nodes.paragraph.create(null, palimtexSchema.text('#tag'));
