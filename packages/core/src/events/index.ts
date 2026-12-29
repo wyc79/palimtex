@@ -34,8 +34,6 @@ import { computerName } from '../util/this-computer.js';
 import { statedDecisionRule } from '../project/index.js';
 import {
   LEGACY_STREAM_PREFIX,
-  convertLegacyHistoryUnlocked,
-  hasLegacy01History,
   is02HistoryFileName,
   withoutAlreadyConvertedLegacy,
 } from './convert-01.js';
@@ -206,6 +204,8 @@ export interface PalimtexEvent {
   origin?: EventOrigin;
   prevHash: string;
   hash: string;
+  /** Original 0.1 entry hash kept on converted `legacy-<hash8>.jsonl` entries so pre-conversion `seen` marks stay resolved. */
+  legacyHash?: string;
   /**
    * Never stored: for a number in the payload, the other things it may mean as well. Versions
    * before 0.2 could give a number twice, and nothing in the entry says which was meant
@@ -1765,9 +1765,9 @@ export function transact(
     root,
     () => {
       if (!opts.asItLies) mendOwnFiles(root);
-      let log = readEvents(root);
-      let { events, files } = log;
-      let state = readState(root, log);
+      const log = readEvents(root);
+      const { events, files } = log;
+      const state = readState(root, log);
       const entryOf = (draft: EventDraft, at: string): Unwritten => ({
         type: draft.type,
         at,
@@ -1801,12 +1801,6 @@ export function transact(
         check?.(asRead([...files, { name: written, entries: created }]).events);
         writeFileAtomicSync(file, asLines(created));
       } else {
-        if (hasLegacy01History(root)) {
-          convertLegacyHistoryUnlocked(root);
-          log = readEvents(root);
-          ({ events, files } = log);
-          state = readState(root, log);
-        }
         const writer = historyWriter(root, files, events);
         state.idNamespace = writer.code;
         countOnFrom(state, writer.numbers, events);

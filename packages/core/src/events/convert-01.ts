@@ -288,18 +288,7 @@ export function convertLegacyHistory(
       uncertain: [],
     };
   }
-  return withEventLock(absRoot, () => convertLegacyHistoryUnlocked(absRoot, options));
-}
-
-/**
- * Internal conversion entry point when the caller already holds `palimtex/state/events.lock`
- * (such as inside `transact`).
- */
-export function convertLegacyHistoryUnlocked(
-  root: string,
-  options: ConvertLegacyHistoryOptions = {},
-): ConvertLegacyHistoryResult {
-  return runConversion(path.resolve(root), options);
+  return withEventLock(absRoot, () => runConversion(absRoot, options));
 }
 
 export function legacySetHash8(rawLegacyBytes: ReadonlyMap<string, Buffer>): string {
@@ -391,8 +380,34 @@ function runConversion(
   // stay intact in `legacy-<hash8>.jsonl`.
   const rawResolvedLog = logOf(preFiles, undefined, { withNames: false });
 
-  const legacyFiles = preLog.files.filter((file) => isLegacy01FileName(file.name));
+  const legacyRelSet = new Set(legacyRelNames);
+  const legacyFiles = preLog.files.filter((file) => legacyRelSet.has(file.name));
   const existing02Files = preLog.files.filter((file) => is02HistoryFileName(file.name));
+
+  // Guard against silently flattening quiet corruption (missing prevHash links or tampered JSON
+  // hashes not represented by raw malformed `damaged` lines).
+  const legacyChain = verifyChain({ files: legacyFiles });
+  if (!legacyChain.ok && !legacyChain.isAtDamagedLines) {
+    const badFile =
+      legacyFiles.find((file) => {
+        const chain = verifyChain({ files: [file] });
+        return !chain.ok && !chain.isAtDamagedLines;
+      })?.name ?? legacyRelNames[0]!;
+    return {
+      converted: false,
+      dryRun,
+      legacyFiles: legacyRelNames,
+      eventCount: 0,
+      chainValid: false,
+      uncertain: [
+        {
+          kind: 'damaged',
+          file: badFile,
+          message: `Legacy 0.1 history file ${badFile} has missing or tampered entries; legacy 0.1 files were left untouched so nothing is hidden.`,
+        },
+      ],
+    };
+  }
   const legacyHashes = new Set(legacyFiles.flatMap((file) => file.entries.map((e) => e.hash)));
   const existing02Hashes = new Set(
     existing02Files.flatMap((file) => file.entries.map((e) => e.hash)),
@@ -502,6 +517,7 @@ function runConversion(
       payload: source.payload,
       ...(source.origin ? { origin: source.origin } : {}),
       ...(source.unsure ? { unsure: source.unsure } : {}),
+      ...(source.hash ? { legacyHash: source.hash } : {}),
       prevHash,
     };
     const event: PalimtexEvent = { ...withoutHash, hash: computeEventHash(withoutHash) };

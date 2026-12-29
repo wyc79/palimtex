@@ -12,6 +12,7 @@ import {
   checkRevisionsAgainstDisk,
   consolidateNestedPalimtex,
   cleanupPdfArchive,
+  convertLegacyHistory,
   createComment,
   describeArrived,
   describeDamagedLines,
@@ -212,7 +213,7 @@ describe('KF-D154 one damaged line does not lock the history', () => {
           const damaged = fs.readFileSync(file);
           expect(bodies(root)).toEqual(all.filter((body) => !lost.includes(`"${body}"`)));
           expect(told(root)).toContain(`Line ${number} of palimtex/history/${name} cannot be read`);
-          // On a write, 0.2 backs up the damaged 0.1 file verbatim and keeps the damaged line.
+          // 0.2 writes to its own stream and never mutates the damaged 0.1 file; explicit conversion backs it up verbatim and keeps the damaged line.
           const probe = tempDir();
           fs.cpSync(root, probe, { recursive: true });
           const anchor = {
@@ -224,6 +225,12 @@ describe('KF-D154 one damaged line does not lock the history', () => {
           expect([...readCurrentState(probe).comments.values()].map(({ body }) => body)).toContain(
             `After ${number} ${how}`,
           );
+          expect(fs.readFileSync(historyFile(probe, name)).equals(damaged)).toBe(true);
+          expect(told(probe)).toContain(
+            `Line ${number} of palimtex/history/${name} cannot be read`,
+          );
+
+          convertLegacyHistory(probe);
           expect(fs.existsSync(historyFile(probe, name))).toBe(false);
           const backups = fs.readdirSync(
             path.join(probe, 'palimtex', 'state', 'history-0.1-backup'),
@@ -251,7 +258,7 @@ describe('KF-D154 one damaged line does not lock the history', () => {
       }
       comment(ann, 'After all');
       expect(bodies(root)).toContain('After all');
-      expect(fs.existsSync(file)).toBe(false);
+      expect(fs.existsSync(file)).toBe(true);
     },
   );
 
@@ -302,7 +309,7 @@ describe('KF-D154 one damaged line does not lock the history', () => {
     fs.writeFileSync(file, `${before.join('\n')}\n${cut.slice(0, 200)}${next}\n`);
     expect(bodies(root)).toEqual(['Ann 1', 'Ben 1', 'Ann 2', 'Ben 2', 'Ann 3', 'The next one']);
     expect(told(root)).toContain(`Line ${lines.length} of palimtex/history/events.jsonl`);
-    // Even if written while damaged, 0.2 backs up verbatim, keeps 'Written on damaged', and keeps the damaged line.
+    // Writing while damaged keeps the 0.1 file untouched; explicit conversion backs up verbatim and keeps the damaged line.
     const probe = tempDir();
     fs.cpSync(root, probe, { recursive: true });
     createComment(probe, ann, {
@@ -310,6 +317,8 @@ describe('KF-D154 one damaged line does not lock the history', () => {
       anchor: { relPath: 'main.tex', from: TEXT.indexOf('ferry'), to: TEXT.indexOf('ferry') + 5 },
     });
     expect(bodies(probe)).toContain('Written on damaged');
+    expect(told(probe)).toContain(`Line ${lines.length} of palimtex/history/events.jsonl`);
+    convertLegacyHistory(probe);
     expect(told(probe)).toMatch(/users\/legacy-[a-f0-9]+\.jsonl cannot be read/);
     // Two whole ones on one line, its line end lost: nothing is missing after repair and conversion.
     fs.writeFileSync(file, `${before.join('\n')}\n${cut}`.replace(`\n${cut}`, `${cut}\n`));

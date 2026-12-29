@@ -357,9 +357,11 @@ function placesRead(
   const places = new Map<string, Place>();
   if (wanted.size === 0) return places;
   for (const line of lines) {
-    for (const [at, { hash }] of line.entries.entries()) {
-      const start = hashStart(hash);
-      if (wanted.has(start)) places.set(start, { line, at });
+    for (const [at, { hash, legacyHash }] of line.entries.entries()) {
+      for (const candidate of legacyHash ? [hash, legacyHash] : [hash]) {
+        const start = hashStart(candidate);
+        if (wanted.has(start)) places.set(start, { line, at });
+      }
     }
   }
   return places;

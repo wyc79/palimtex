@@ -12,8 +12,10 @@ import {
   createComment,
   hasLegacy01History,
   hasLostLines,
+  historyProblemIn,
   initProject,
   markLegacyConversionNoticeSeen,
+  missingParts,
   projectState,
   proposeRevisions,
   readCurrentState,
@@ -21,6 +23,7 @@ import {
   readLegacyConversionNotice,
   verifyChain,
 } from '@palimtex/core';
+import { checkHistory } from '../src/events/whole.js';
 import { makeOp } from '../src/source/ops.js';
 import {
   type HistoryMode,
@@ -370,10 +373,15 @@ describe('Proposal D: convert 0.1 history once (convert-01)', () => {
     expect(readLegacyConversionNotice(root)).toBeUndefined();
   });
 
-  it('transact on a 0.1 paper converts once and appends the new 0.2 event with valid chain', () => {
+  it('convertLegacyHistory followed by transact appends cleanly to w-<code>.jsonl with a valid chain', () => {
     const root = paper();
     const w = old('single')(root, 1, ann);
     w.comment('From 0.1');
+
+    const conv = convertLegacyHistory(root);
+    expect(conv.converted).toBe(true);
+    expect(hasLegacy01History(root)).toBe(false);
+
     const op = makeOp(
       TEXT,
       'main.tex',
@@ -386,19 +394,106 @@ describe('Proposal D: convert 0.1 history once (convert-01)', () => {
       revisions: [{ explanation: 'Use lantern', sourceOps: [op] }],
     });
 
-    // Already converted by first transact!
-    expect(hasLegacy01History(root)).toBe(false);
     const log = readEvents(root);
     expect(verifyChain(log)).toEqual({ ok: true });
     expect(log.files.some((f) => /^users\/legacy-[0-9a-f]{8}\.jsonl$/.test(f.name))).toBe(true);
     expect(log.files.some((f) => /^users\/w-[a-z0-9]+\.jsonl$/.test(f.name))).toBe(true);
 
-    // Accept works cleanly as a second transact without re-converting.
     const accepted = acceptRevisions(root, ann, [prop.revisions[0]!.revisionId]);
     expect(accepted.acceptedRevisionIds).toHaveLength(1);
     expect(verifyChain(readEvents(root))).toEqual({ ok: true });
     const state = readCurrentState(root);
     expect([...state.comments.values()].map((c) => c.body)).toEqual(['From 0.1']);
+  });
+
+  it('transact on unconverted 0.1 leaves legacy files untouched, and convertLegacyHistory converts them alongside w-<code>.jsonl', () => {
+    const root = paper();
+    const w = old('single')(root, 1, ann);
+    w.comment('From 0.1');
+    const eventsPath = historyFile(root, 'events.jsonl');
+    const rawBefore = fs.readFileSync(eventsPath);
+
+    const op = makeOp(
+      TEXT,
+      'main.tex',
+      TEXT.indexOf('lamp'),
+      TEXT.indexOf('lamp') + 4,
+      'lantern',
+      'replace',
+    );
+    const prop = proposeRevisions(root, { kind: 'agent', name: 'helper' } as EventActor, {
+      revisions: [{ explanation: 'Use lantern', sourceOps: [op] }],
+    });
+
+    // Low-level transact wrote only to w-<code>.jsonl and left 0.1 events.jsonl intact.
+    expect(hasLegacy01History(root)).toBe(true);
+    expect(fs.readFileSync(eventsPath)).toEqual(rawBefore);
+    const midLog = readEvents(root);
+    expect(midLog.files.some((f) => /^users\/w-[a-z0-9]+\.jsonl$/.test(f.name))).toBe(true);
+    expect(midLog.files.some((f) => /^users\/legacy-/.test(f.name))).toBe(false);
+    const preState = stateSnapshot(readEvents(root, { isForAll: true }).events);
+
+    // Explicit conversion afterwards cleanly converts legacy files alongside w-<code>.jsonl.
+    const conv = convertLegacyHistory(root);
+    expect(conv.converted).toBe(true);
+    expect(conv.chainValid).toBe(true);
+    expect(hasLegacy01History(root)).toBe(false);
+
+    const postLog = readEvents(root);
+    expect(verifyChain(postLog)).toEqual({ ok: true });
+    expect(stateSnapshot(postLog.events)).toEqual(preState);
+    expect(missingParts(postLog.files)).toEqual([]);
+    expect(historyProblemIn(postLog)).toBeUndefined();
+    expect(checkHistory(root, postLog, { isPerPerson: true }).problems).toEqual([]);
+
+    const accepted = acceptRevisions(root, ann, [prop.revisions[0]!.revisionId]);
+    expect(accepted.acceptedRevisionIds).toHaveLength(1);
+    expect(verifyChain(readEvents(root))).toEqual({ ok: true });
+  });
+
+  it('skips quietly corrupted 0.1 histories (deleted line or tampered JSON) without flattening missing-entry detection', () => {
+    for (const mode of ['deleted-middle', 'tampered-json'] as const) {
+      const root = paper();
+      const w = old('single')(root, 1, ann);
+      w.comment('First');
+      w.comment('Middle');
+      w.comment('Last');
+      const eventsPath = historyFile(root, 'events.jsonl');
+      const lines = fs.readFileSync(eventsPath, 'utf8').trimEnd().split('\n');
+      if (mode === 'deleted-middle') {
+        fs.writeFileSync(eventsPath, `${[lines[0]!, lines[2]!].join('\n')}\n`);
+      } else {
+        const entry = JSON.parse(lines[1]!) as PalimtexEvent;
+        entry.payload = { ...entry.payload, tampered: true };
+        lines[1] = JSON.stringify(entry);
+        fs.writeFileSync(eventsPath, `${lines.join('\n')}\n`);
+      }
+      const rawCorrupted = fs.readFileSync(eventsPath);
+      const beforeFiles = listFiles(path.join(root, 'palimtex'));
+
+      for (const dryRun of [true, false]) {
+        const res = convertLegacyHistory(root, { dryRun });
+        expect(res.converted).toBe(false);
+        expect(res.dryRun).toBe(dryRun);
+        expect(res.chainValid).toBe(false);
+        expect(res.eventCount).toBe(0);
+        expect(res.legacyFiles).toEqual(['events.jsonl']);
+        expect(res.uncertain).toHaveLength(1);
+        expect(res.uncertain[0]).toMatchObject({
+          kind: 'damaged',
+          file: 'events.jsonl',
+        });
+        expect(res.uncertain[0]!.message).toContain('untouched');
+      }
+
+      expect(hasLegacy01History(root)).toBe(true);
+      expect(fs.readFileSync(eventsPath)).toEqual(rawCorrupted);
+      expect(listFiles(path.join(root, 'palimtex'))).toEqual(beforeFiles);
+      expect(readLegacyConversionNotice(root)).toBeUndefined();
+      expect(historyProblemIn(readEvents(root))).toBe(
+        mode === 'deleted-middle' ? 'missing' : 'damaged',
+      );
+    }
   });
 
   it('isAll02 fast path behaves identically to full resolution', () => {

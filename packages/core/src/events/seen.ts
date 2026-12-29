@@ -235,7 +235,12 @@ export function missingParts(files: readonly HistoryFile[]): MissingPart[] {
   }
   if (marks.size === 0) return [];
   const here = new Set<string>();
-  for (const { entries } of files) for (const { hash } of entries) here.add(hashStart(hash));
+  for (const { entries } of files) {
+    for (const { hash, legacyHash } of entries) {
+      here.add(hashStart(hash));
+      if (legacyHash) here.add(hashStart(legacyHash));
+    }
+  }
   return [...marks].flatMap(([file, read]) => {
     const missing = [...read].flatMap((mark) => {
       const named = parseMark(mark);
