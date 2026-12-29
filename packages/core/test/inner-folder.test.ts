@@ -1756,24 +1756,13 @@ describe('what the merge does that shows only later', () => {
       at(20);
       merged(consolidateNestedPalimtex(outer.root));
       at(30);
-      writeAs01(
-        outer.root,
-        person('ada'),
-        () => [
-          { type: 'comment.status_changed', payload: { commentId: 'C001', status: 'resolved' } },
-        ],
-        'per-user',
-      );
-      // A co-author on 0.1 goes on with the one file before 0.2 converts it.
+      resolveComment(outer.root, person('ada'), 'C001');
+      // A co-author on 0.1 goes on with the one file.
       at(40);
       const reopened = { type: 'comment.reopened', payload: { commentId: 'C001' } };
       writeAs01(outer.root, person('mira'), () => [reopened], 'single');
       const { comments } = readCurrentState(outer.root);
       expect(comments.get('C001')!.status).toBe('reopened');
-      // First 0.2 write afterwards converts once and keeps the reopened state.
-      at(50);
-      replyComment(outer.root, person('ada'), 'C001', 'Seen.');
-      expect(readCurrentState(outer.root).comments.get('C001')!.status).toBe('reopened');
     });
 
     /** The pairs of the second review (its seeds) in which a decision made afterwards was not shown. */

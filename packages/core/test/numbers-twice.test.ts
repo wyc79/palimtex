@@ -13,6 +13,7 @@ import {
   checkRevisionsAgainstDisk,
   cleanupPdfArchive,
   consolidateNestedPalimtex,
+  convertLegacyHistory,
   describeUnplaced,
   getPdfBuildStatus,
   initProject,
@@ -33,6 +34,7 @@ import {
   updatePdfArchiveSettings,
   verifyChain,
 } from '@palimtex/core';
+import { withoutComputer } from '../src/events/names.js';
 import { byFile, inOrder } from '../src/events/order.js';
 import { checkHistory } from '../src/events/whole.js';
 import {
@@ -87,6 +89,13 @@ const now = writesWith((root, actor, work) => transact(root, actor, work));
 
 const historyFile = (root: string, name = 'events.jsonl') =>
   path.join(root, 'palimtex', 'history', ...name.split('/'));
+
+/** The names of a paper's history files. */
+const historyFilesOf = (root: string): string[] =>
+  fs
+    .readdirSync(historyFile(root, ''), { recursive: true })
+    .map((name) => String(name).split(path.sep).join('/'))
+    .filter((name) => name.endsWith('.jsonl'));
 
 /** The paper on another git branch: the same folder as it is now. */
 function branchOf(root: string): string {
@@ -809,14 +818,12 @@ describe('an inner PalimTeX folder and numbers given twice', () => {
     shared(other, 9, ann).resolve(b);
     vi.setSystemTime(START + 10 * MINUTE);
     expect(consolidateNestedPalimtex(other).refused).toEqual([]);
-    // Git merges the 0.1 shared history before `other` converts on its 0.2 write.
-    join(outer, other);
     const now2 = now(other, 11, ann);
     now2.comment('after the merge on two');
 
+    join(outer, other);
     const users = path.join(other, 'palimtex', 'history', 'users');
     for (const name of fs.readdirSync(users).filter((each) => each.endsWith('.jsonl'))) {
-      if (name.startsWith('legacy-')) continue;
       const file = `users/${name}`;
       if (fs.existsSync(historyFile(outer, file))) join(outer, other, file);
       else fs.copyFileSync(historyFile(other, file), historyFile(outer, file));
@@ -907,7 +914,7 @@ describe('any history 0.1 can have written', () => {
    * of two things with one number another person means is told by time alone: not between two git
    * branches that were worked on in turns.
    */
-  function expectSaid(root: string, said: Said, onIts = true): void {
+  function expectSaid(root: string, said: Said, onIts = true, isWhole = true): void {
     const { events } = readEvents(root);
     const state = projectState(events);
     expectNothingSilent(state, said);
@@ -923,7 +930,7 @@ describe('any history 0.1 can have written', () => {
     }
     const threads = buildCommentThreads(events, state);
     expect(threads.size).toBe(said.comments.length);
-    expectWhole(root);
+    if (isWhole) expectWhole(root);
   }
 
   for (const mode of ['single', 'per-user'] as const) {
@@ -975,6 +982,82 @@ describe('any history 0.1 can have written', () => {
           },
         ),
         { numRuns: 60, seed: 37 },
+      );
+    });
+  }
+
+  // As between two git branches; what is here already keeps its numbers, whoever was first.
+  for (const mode of ['single', 'per-user'] as const) {
+    it(`KF-D197 from a copy that 0.1 went on with elsewhere, back in the paper after it was converted (${mode})`, () => {
+      const steps = fc.array(step, { minLength: 1, maxLength: 12 });
+      const order = fc.record({
+        later: fc.nat(20),
+        isSince: fc.boolean(),
+        isClockOff: fc.boolean(),
+      });
+      fc.assert(
+        fc.property(
+          steps,
+          steps,
+          steps,
+          order,
+          (base, one, two, { later, isSince, isClockOff }) => {
+            const root = paper();
+            const said = nothingSaid();
+            const at = (index: number) => (isClockOff ? (index * 7) % 13 : index);
+            play(root, mode, base, at, 'base', said);
+            const other = branchOf(root);
+            play(root, mode, one, (index) => 100 + at(index), 'one', said);
+            const here = [...said.comments].sort();
+            play(other, mode, two, (index) => 100.5 + at(index) + later, 'two', said);
+            /** Written here with 0.2, on each comment that shows: before the conversion, or after. */
+            const writeHere = () => {
+              for (const { commentId, body } of readCurrentState(root).comments.values()) {
+                now(root, 140, ann).reply(commentId, `now ${body}`);
+                said.replies.push([`now ${body}`, body]);
+              }
+            };
+            if (!isSince) writeHere();
+            expect(convertLegacyHistory(root)).toMatchObject({ converted: true, chainValid: true });
+            if (isSince) writeHere();
+            const numbers = [...readCurrentState(root).comments].map(([id, { body }]) => [
+              id,
+              body,
+            ]);
+            expect(numbers.map(([, body]) => body).sort()).toEqual(here);
+
+            for (const name of historyFilesOf(other)) {
+              fs.copyFileSync(historyFile(other, name), historyFile(root, name));
+            }
+            const onIts = mode === 'single' && !isClockOff;
+            expectSaid(root, said, onIts, false);
+            const { comments } = readCurrentState(root);
+            for (const [id, body] of numbers) expect(comments.get(id!)?.body).toBe(body);
+
+            let isWhole = true;
+            try {
+              expect(convertLegacyHistory(root)).toMatchObject({
+                converted: true,
+                chainValid: true,
+              });
+            } catch (error) {
+              // Where a clock was wrong, two suggestions on one comment can change places: then all
+              // stays as it is.
+              if (!isClockOff) throw error;
+              expect((error as { code?: string }).code).toBe('CONVERSION_VERIFICATION_FAILED');
+              isWhole = false;
+            }
+            const readAgain = Object.fromEntries(readCurrentState(root).comments);
+            expect(withoutComputer(readAgain)).toEqual(
+              withoutComputer(Object.fromEntries(comments)),
+            );
+            expectSaid(root, said, onIts, isWhole);
+            for (let n = 0; n < 2; n += 1) {
+              fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+            }
+          },
+        ),
+        { numRuns: 40, seed: 37 },
       );
     });
   }

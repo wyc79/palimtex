@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import fsModule from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +10,7 @@ import {
   MACHINE_DIR_ENV,
   type PalimtexEvent,
   acceptRevisions,
+  cleanupPdfArchive,
   convertLegacyHistory,
   createComment,
   hasLegacy01History,
@@ -16,6 +19,7 @@ import {
   initProject,
   markLegacyConversionNoticeSeen,
   missingParts,
+  planPdfArchiveCleanup,
   projectState,
   proposeRevisions,
   readCurrentState,
@@ -31,6 +35,8 @@ import {
   mergeAs01,
   nextIdAs01,
   person,
+  readableCopyOf,
+  shown,
   writeAs01,
   writesWith,
 } from './support/history.js';
@@ -529,5 +535,417 @@ describe('Proposal D: convert 0.1 history once (convert-01)', () => {
       ? fs.readdirSync(usersDir).filter((n) => n.startsWith('legacy-'))
       : [];
     expect(legacyFiles).toEqual([]);
+  });
+});
+
+const backupsOf = (root: string) => path.join(root, 'palimtex', 'state', 'history-0.1-backup');
+const namesInHistory = (root: string) => listFiles(path.join(root, 'palimtex', 'history'));
+
+/** What of a paper's history lies on disk, every byte of it. */
+const historyOnDisk = (root: string): Map<string, string> =>
+  new Map(
+    namesInHistory(root).map((name) => [name, fs.readFileSync(historyFile(root, name), 'utf8')]),
+  );
+
+const copyOf = (root: string): string => {
+  const copy = tempDirOnly();
+  fs.cpSync(root, copy, { recursive: true });
+  return copy;
+};
+
+/** Everything a history says, as both ways of reading give it. */
+function bothReadings(root: string) {
+  const [read, look] = [readEvents(root), new HistoryReader(root).now()];
+  expect(look.events).toEqual(read.events);
+  return stateSnapshot(read.events);
+}
+
+/** Three people and a program, each with a file and its readable copy, or all in one file. */
+function legacyPaper(mode: HistoryMode): string {
+  const root = paper();
+  const write = old(mode);
+  const cara = person('Cara');
+  const first = write(root, 1, ann).comment('Is the lamp lit?');
+  const second = write(root, 2, ben).comment('Which night?');
+  write(root, 3, cara).comment('A third one.');
+  write(root, 4, ben).reply(first, 'It is.');
+  write(root, 5, { kind: 'agent', name: 'helper' }).suggestion([second], 'Every night');
+  write(root, 6, ann).resolve(first);
+  write(root, 7, cara).reply(second, 'All of them.');
+  write(root, 8, ann).reopen(first);
+  vi.useRealTimers();
+  return root;
+}
+
+/** What a cleanup says that is missing from the history of a paper with a file for each person. */
+const noteOf = (root: string) => {
+  const { problems } = checkHistory(root, readEvents(root), { isPerPerson: true });
+  const { note, notChecked } = planPdfArchiveCleanup(root);
+  return { problems, note, notChecked };
+};
+const NOTHING = { problems: [], note: undefined, notChecked: undefined };
+
+describe('KF-D197 a paper of 0.1 with a file for each person', () => {
+  it('v1: converted, no part of it is said to be missing; the readable copies are backed up and go', () => {
+    const root = legacyPaper('per-user');
+    const before = historyOnDisk(root);
+    expect([...before.keys()].filter((name) => name.endsWith('.diff.md'))).toHaveLength(4);
+    expect(noteOf(root)).toEqual(NOTHING);
+    // A cleanup notes how far each file was, and does not miss those that were converted.
+    expect(cleanupPdfArchive(root, ann)).not.toHaveProperty('notChecked');
+
+    const { backupDir, legacyFiles } = convertLegacyHistory(root);
+    expect(noteOf(root)).toEqual(NOTHING);
+    expect(cleanupPdfArchive(root, ann)).not.toHaveProperty('notChecked');
+    // Only the histories themselves are named, as before.
+    expect(legacyFiles).toEqual([...before.keys()].filter((name) => name.endsWith('.jsonl')));
+    const backup = path.join(root, ...backupDir!.split('/'));
+    expect(listFiles(backup)).toEqual([...before.keys()]);
+    for (const [name, text] of before) {
+      expect(fs.readFileSync(path.join(backup, name), 'utf8')).toBe(text);
+    }
+    expect(namesInHistory(root)).toEqual([
+      expect.stringMatching(/^users\/legacy-[0-9a-f]{8}\.jsonl$/),
+    ]);
+  });
+
+  it('v2: converted before, with the readable copies left behind: nothing is said either', () => {
+    const root = legacyPaper('per-user');
+    const before = historyOnDisk(root);
+    convertLegacyHistory(root);
+    for (const [name, text] of before) {
+      if (name.endsWith('.diff.md')) fs.writeFileSync(historyFile(root, name), text);
+    }
+    expect(noteOf(root)).toEqual(NOTHING);
+    // Written in since, too.
+    createComment(root, ann, {
+      body: 'From 0.2.',
+      anchor: { relPath: 'main.tex', from: 40, to: 50 },
+    });
+    expect(noteOf(root)).toEqual(NOTHING);
+  });
+
+  it.each(['before', 'after'] as const)(
+    'v3: a person’s file that is really away is told of, gone %s the conversion',
+    (when) => {
+      const root = legacyPaper('per-user');
+      const bens = historyFile(root, 'users/human-ben.jsonl');
+      const copy = readableCopyOf(bens);
+      const isMissing = { path: 'users/human-ben.jsonl', why: "a person's part is missing" };
+      if (when === 'before') {
+        fs.rmSync(bens);
+        expect(noteOf(root).problems).toContainEqual(isMissing);
+        convertLegacyHistory(root);
+        expect(fs.existsSync(copy)).toBe(true);
+      } else {
+        // Written on with 0.1 at his computer: here is only the readable copy of it.
+        convertLegacyHistory(root);
+        const other = legacyPaper('per-user');
+        old('per-user')(other, 9, ben).comment('One more, not here.');
+        fs.copyFileSync(readableCopyOf(historyFile(other, 'users/human-ben.jsonl')), copy);
+      }
+      const { problems, note } = noteOf(root);
+      expect(problems).toContainEqual(isMissing);
+      expect(note).toContain("a person's part is missing");
+    },
+  );
+});
+
+const CHANGING = [
+  ...(['renameSync', 'rmSync', 'unlinkSync', 'writeFileSync', 'mkdirSync', 'openSync'] as const),
+  ...(['copyFileSync', 'writeSync', 'fsyncSync', 'linkSync'] as const),
+];
+
+/**
+ * Does `act` up to its nth step that changes a file. `stopped`: nothing changes from there on, as
+ * when the program is killed; `failed`: that step fails, as on a full disk. False: it has fewer.
+ */
+function upToStep(step: number, how: 'stopped' | 'failed', act: () => void): boolean {
+  let steps = 0;
+  const spies = CHANGING.map((name) => {
+    const real = fsModule[name] as (...args: unknown[]) => unknown;
+    return vi.spyOn(fsModule, name).mockImplementation(((...args: unknown[]) => {
+      if (name === 'openSync' && !/[wa]/.test(String(args[1]))) return real(...args);
+      steps += 1;
+      if (how === 'stopped' ? steps >= step : steps === step) {
+        throw Object.assign(new Error(`no space left, step ${step}`), { code: 'ENOSPC' });
+      }
+      return real(...args);
+    }) as never);
+  });
+  syncBuiltinESMExports();
+  try {
+    act();
+  } catch {
+    // As it was left.
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    syncBuiltinESMExports();
+  }
+  return steps >= step;
+}
+
+describe('KF-D197 a conversion that stops half way', () => {
+  it.each(
+    (['per-user', 'single'] as const).flatMap((mode) =>
+      (['stopped', 'failed'] as const).map((how) => ({ mode, how })),
+    ),
+  )(
+    'v4: $how at any step ($mode), the paper reads as before, and the next one ends as one that was not',
+    ({ mode, how }) => {
+      const first = legacyPaper(mode);
+      const before = bothReadings(first);
+      const lying = historyOnDisk(first);
+      const whole = copyOf(first);
+      const { convertedFile } = convertLegacyHistory(whole);
+      const converted = historyOnDisk(whole);
+      let step = 1;
+      for (; ; step += 1) {
+        const root = copyOf(first);
+        const isCut = upToStep(step, how, () => convertLegacyHistory(root));
+        // What a killed program leaves of its lock is taken over once it is seen to be gone.
+        fs.rmSync(path.join(root, 'palimtex', 'state', 'events.lock'), { force: true });
+        if (!isCut) break;
+        expect(bothReadings(root), `step ${step}`).toEqual(before);
+
+        convertLegacyHistory(root);
+        expect(bothReadings(root), `step ${step}, then again`).toEqual(before);
+        expect(historyOnDisk(root), `step ${step}, then again`).toEqual(converted);
+        expect(noteOf(root), `step ${step}, then again`).toEqual(NOTHING);
+        const backups = fs.readdirSync(backupsOf(root)).map((name) => {
+          const dir = path.join(backupsOf(root), name);
+          return listFiles(dir).filter(
+            (file) => fs.readFileSync(path.join(dir, file), 'utf8') === lying.get(file),
+          ).length;
+        });
+        expect(backups.filter((count) => count === lying.size)).toHaveLength(1);
+        // The person is told once that it was done, and not that it was not.
+        expect(readLegacyConversionNotice(root)).toMatchObject({ convertedFile, seen: false });
+        expect(readLegacyConversionNotice(root)).not.toHaveProperty('failed');
+        expect(convertLegacyHistory(root).converted).toBe(false);
+      }
+      // The backup, the converted file, the notice and each removal, each of several steps.
+      expect(step).toBeGreaterThan(5 * lying.size);
+    },
+  );
+});
+
+describe('KF-D197 a file of 0.1 beside what was converted from it', () => {
+  /** The first lines of a history file, as an older copy of it has them. */
+  const firstLines = (text: string, count: number) =>
+    `${text.split('\n').slice(0, count).join('\n')}\n`;
+
+  it.each([
+    { mode: 'single', name: 'events.jsonl', lines: 5, what: 'an older copy' },
+    { mode: 'single', name: 'events.jsonl', lines: undefined, what: 'the same file' },
+    { mode: 'per-user', name: 'users/human-ben.jsonl', lines: 1, what: 'an older copy' },
+    { mode: 'per-user', name: 'users/human-ben.jsonl', lines: undefined, what: 'one of several' },
+    { mode: 'per-user', name: 'users/human-ben (1).jsonl', lines: 1, what: 'a sync’s copy' },
+  ] as const)(
+    'v5: $what comes back ($name): each entry is read once, and it goes when converted again',
+    ({ mode, name, lines }) => {
+      const root = legacyPaper(mode);
+      const text = fs.readFileSync(historyFile(root, name.replace(' (1)', '')), 'utf8');
+      convertLegacyHistory(root);
+      markLegacyConversionNoticeSeen(root);
+      const converted = historyOnDisk(root);
+      const before = bothReadings(root);
+      const back = historyFile(root, name);
+      fs.writeFileSync(back, lines ? firstLines(text, lines) : text);
+
+      expect(bothReadings(root)).toEqual(before);
+      expect(verifyChain(readEvents(root))).toEqual({ ok: true });
+      expect(historyProblemIn(readEvents(root))).toBeUndefined();
+      expect(noteOf(root)).toEqual(NOTHING);
+      expect(convertLegacyHistory(root, { dryRun: true })).toMatchObject({
+        ...{ converted: true, legacyFiles: [name], eventCount: 0, chainValid: true },
+      });
+
+      const again = convertLegacyHistory(root);
+      expect(again).toMatchObject({ converted: true, legacyFiles: [name], uncertain: [] });
+      const kept = path.join(root, ...again.backupDir!.split('/'), name);
+      expect(fs.readFileSync(kept, 'utf8')).toBe(lines ? firstLines(text, lines) : text);
+      expect(historyOnDisk(root)).toEqual(converted);
+      expect(bothReadings(root)).toEqual(before);
+      // There is nothing new to tell of.
+      expect(readLegacyConversionNotice(root)?.seen).toBe(true);
+    },
+  );
+
+  it.each([
+    ['single', 'events.jsonl'],
+    ['per-user', 'users/human-ben.jsonl'],
+  ] as const)(
+    'v5: an older copy comes back that ends in the middle of an entry (%s): nothing in it is new',
+    (mode, name) => {
+      const root = legacyPaper(mode);
+      const text = fs.readFileSync(historyFile(root, name), 'utf8');
+      convertLegacyHistory(root);
+      const [converted, before] = [historyOnDisk(root), bothReadings(root)];
+      const first = text.indexOf('\n') + 1;
+      fs.writeFileSync(historyFile(root, name), text.slice(0, first + 300));
+      expect(bothReadings(root)).toEqual(before);
+      expect(historyProblemIn(readEvents(root))).toBe('arriving');
+      expect(convertLegacyHistory(root)).toMatchObject({ eventCount: 0, uncertain: [] });
+      expect(historyOnDisk(root)).toEqual(converted);
+      expect(historyProblemIn(readEvents(root))).toBeUndefined();
+    },
+  );
+
+  it.each(['single', 'per-user'] as const)(
+    'v6: an older copy that 0.1 was used on elsewhere: what is new there is taken in, with its replies (%s)',
+    (mode) => {
+      const root = legacyPaper(mode);
+      const other = copyOf(root);
+      // Meanwhile here and there, with the same numbers, the one there first.
+      const here = old(mode)(root, 30, ann).comment('Later, here.');
+      old(mode)(root, 31, ben).reply(here, 'To the one here.');
+      const there = old(mode)(other, 20, ann).comment('Sooner, there.');
+      old(mode)(other, 21, ben).reply(there, 'To the one there.');
+      old(mode)(other, 22, ann).resolve(there);
+      expect(there).toBe(here);
+      vi.useRealTimers();
+      // Written with 0.2 before it was converted, on what is here.
+      const suggested = proposeRevisions(root, { kind: 'agent', name: 'helper' } as EventActor, {
+        revisions: [
+          {
+            explanation: 'On the one here',
+            commentIds: [here],
+            sourceOps: [
+              makeOp(
+                TEXT,
+                'main.tex',
+                TEXT.indexOf('lamp'),
+                TEXT.indexOf('lamp') + 4,
+                'light',
+                'replace',
+              ),
+            ],
+          },
+        ],
+      }).revisions[0]!.revisionId;
+      convertLegacyHistory(root);
+      const before = shown(readCurrentState(root));
+      for (const [name, text] of historyOnDisk(other)) {
+        if (name.endsWith('.jsonl')) fs.writeFileSync(historyFile(root, name), text);
+      }
+
+      const expected = {
+        ...before.comments,
+        'Sooner, there.': { status: 'resolved', replies: ['To the one there.'], suggestions: [] },
+      };
+      expect(before.comments['Later, here.']).toEqual({
+        ...{ status: 'proposed', replies: ['To the one here.'], suggestions: ['On the one here'] },
+      });
+      const state = bothReadings(root);
+      expect(shown(readCurrentState(root)).comments).toEqual(expected);
+      // What is here keeps its number.
+      expect(readCurrentState(root).comments.get(here)?.body).toBe('Later, here.');
+      expect(readCurrentState(root).revisions.get(suggested)?.commentIds).toEqual([here]);
+
+      expect(convertLegacyHistory(root)).toMatchObject({ converted: true, eventCount: 3 });
+      expect(hasLegacy01History(root)).toBe(false);
+      expect(bothReadings(root)).toEqual(state);
+      expect(shown(readCurrentState(root)).comments).toEqual(expected);
+      expect(noteOf(root)).toEqual(NOTHING);
+      const lying = historyOnDisk(root);
+
+      // And that one again.
+      for (const [name, text] of historyOnDisk(other)) {
+        if (name.endsWith('.jsonl')) fs.writeFileSync(historyFile(root, name), text);
+      }
+      expect(bothReadings(root)).toEqual(state);
+      expect(convertLegacyHistory(root)).toMatchObject({ converted: true, eventCount: 0 });
+      expect(historyOnDisk(root)).toEqual(lying);
+    },
+  );
+
+  it('v5: two copies converted apart, one of them older, brought together: each entry is read once', () => {
+    const root = legacyPaper('single');
+    const other = copyOf(root);
+    const text = fs.readFileSync(historyFile(other), 'utf8');
+    fs.writeFileSync(historyFile(other), firstLines(text, 5));
+    for (const each of [root, other]) convertLegacyHistory(each);
+    const before = bothReadings(root);
+    const [theirs, ...more] = [...historyOnDisk(other)];
+    expect(more).toEqual([]);
+    expect([...historyOnDisk(root).keys()]).not.toContain(theirs![0]);
+    fs.writeFileSync(historyFile(root, theirs![0]), theirs![1]);
+    expect(bothReadings(root)).toEqual(before);
+    expect(historyProblemIn(readEvents(root))).toBeUndefined();
+    expect(convertLegacyHistory(root).converted).toBe(false);
+  });
+
+  it('v7: an entry that is damaged in the converted file is read from the file of 0.1, and put back', () => {
+    const root = legacyPaper('single');
+    const text = fs.readFileSync(historyFile(root), 'utf8');
+    const { convertedFile } = convertLegacyHistory(root);
+    const converted = path.join(root, ...convertedFile!.split('/'));
+    const whole = fs.readFileSync(converted, 'utf8');
+    const before = shown(readCurrentState(root));
+    damageLine(converted, 2, 'garbled');
+    expect(Object.keys(shown(readCurrentState(root)).comments)).not.toContain('Which night?');
+    fs.writeFileSync(historyFile(root), text);
+    expect(shown(readCurrentState(root))).toEqual(before);
+    convertLegacyHistory(root);
+    expect(fs.readFileSync(converted, 'utf8')).toBe(whole);
+    expect(historyProblemIn(readEvents(root))).toBeUndefined();
+  });
+
+  it.each(['cut', 'garbled'] as const)(
+    'v8: a damaged line (%s) that was converted with the rest is there once, also with the old file back',
+    (how) => {
+      const root = legacyPaper('single');
+      damageLine(historyFile(root), 2, how);
+      const text = fs.readFileSync(historyFile(root), 'utf8');
+      convertLegacyHistory(root);
+      const converted = historyOnDisk(root);
+      const before = bothReadings(root);
+      fs.writeFileSync(historyFile(root), text);
+      expect(bothReadings(root)).toEqual(before);
+      convertLegacyHistory(root);
+      expect(historyOnDisk(root)).toEqual(converted);
+      // Damaged only in the copy that came back: the converted file has it whole.
+      const other = legacyPaper('single');
+      const wholeText = fs.readFileSync(historyFile(other), 'utf8');
+      convertLegacyHistory(other);
+      const [lying, reading] = [historyOnDisk(other), bothReadings(other)];
+      fs.writeFileSync(historyFile(other), wholeText);
+      damageLine(historyFile(other), 2, how);
+      expect(bothReadings(other)).toEqual(reading);
+      convertLegacyHistory(other);
+      expect(historyOnDisk(other)).toEqual(lying);
+    },
+  );
+});
+
+describe('KF-D197 a conversion that fails', () => {
+  it('v9: is backed up once for each state of the files, and noted once for the person', () => {
+    const root = legacyPaper('per-user');
+    const lying = historyOnDisk(root);
+    const before = bothReadings(root);
+    const fail = () =>
+      expect(() => convertLegacyHistory(root, { __failVerifyForTest: true })).toThrow(/verif/);
+    fail();
+    const notice = readLegacyConversionNotice(root)!;
+    expect(notice).toMatchObject({ failed: true, seen: false, convertedFile: '' });
+    expect(historyOnDisk(root)).toEqual(lying);
+    expect(bothReadings(root)).toEqual(before);
+    fail();
+    expect(fs.readdirSync(backupsOf(root))).toHaveLength(1);
+    markLegacyConversionNoticeSeen(root);
+    fail();
+    expect(readLegacyConversionNotice(root)).toEqual({ ...notice, seen: true });
+    // Something more was written with 0.1: that is another state, and nothing else is said.
+    old('per-user')(root, 40, ann).comment('Since then.');
+    vi.useRealTimers();
+    fail();
+    expect(fs.readdirSync(backupsOf(root))).toHaveLength(2);
+    expect(readLegacyConversionNotice(root)).toEqual({ ...notice, seen: true });
+    // Once it can be brought over, that is told.
+    expect(convertLegacyHistory(root)).toMatchObject({ converted: true });
+    expect(fs.readdirSync(backupsOf(root))).toHaveLength(2);
+    const done = readLegacyConversionNotice(root)!;
+    expect([done.failed, done.seen]).toEqual([undefined, false]);
   });
 });
