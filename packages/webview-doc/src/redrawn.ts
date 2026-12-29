@@ -8,6 +8,7 @@ import { type EditorState, NodeSelection, type Selection, TextSelection } from '
 import { Transform } from 'prosemirror-transform';
 import {
   type Block,
+  EditHistory,
   type TextChange,
   applyOps,
   applyTextChanges,
@@ -580,4 +581,220 @@ export function selectionAfter(
   // Nothing else is selected for a unit that is gone.
   const now = TextSelection.between(next.resolve(isUnit ? head : anchor), next.resolve(head));
   return now instanceof TextSelection ? now : undefined;
+}
+
+/** A range of text edited or inserted in a source file. */
+export interface SourceEditSpan {
+  from: number;
+  to: number;
+  inserted: string;
+}
+
+/** Where a source range sits in `proj`: block index range, or a pure boundary insertion offset. */
+function touchedBlockRange(
+  proj: ProjectionResult,
+  { from, to, inserted }: SourceEditSpan,
+): { blocks: [number, number] | null; boundary?: number } {
+  const { entries } = proj;
+  if (entries.length === 0) return { blocks: [0, 0] };
+  const blockAt = (place: number): number => {
+    let [low, high] = [0, entries.length];
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (entries[mid]!.contentFrom <= place) low = mid + 1;
+      else high = mid;
+    }
+    return Math.max(0, low - 1);
+  };
+  if (from === to && inserted !== '') {
+    const idx = blockAt(from);
+    const entry = entries[idx];
+    const next = entries[idx + 1];
+    const atStart = entry && (from === entry.contentFrom || from === entry.block.from);
+    const atEnd = entry && (from === entry.contentTo || from === entry.block.to);
+    const inGap = entry && next && from > entry.contentTo && from < next.contentFrom;
+    if (
+      inGap ||
+      (atStart && /\n[ \t]*\r?\n$/.test(inserted)) ||
+      (atEnd && /^\r?\n[ \t]*\r?\n/.test(inserted))
+    ) {
+      return { blocks: null, boundary: from };
+    }
+  }
+  const firstIdx = blockAt(from);
+  const first = entries[firstIdx]?.command ? firstIdx - 1 : firstIdx;
+  if (from === to) return { blocks: [first, firstIdx] };
+  const endPos = Math.max(from, to - 1);
+  let lastIdx = blockAt(endPos);
+  if (
+    entries[lastIdx + 1] &&
+    to === entries[lastIdx + 1]!.contentFrom &&
+    from >= entries[lastIdx]!.contentTo
+  ) {
+    lastIdx += 1;
+  }
+  return { blocks: [first, lastIdx] };
+}
+
+function boundaryTouchedBy(
+  proj: ProjectionResult,
+  boundary: number,
+  edit: SourceEditSpan,
+): boolean {
+  if (edit.from < boundary && edit.to > boundary) return true;
+  if (edit.from === boundary && edit.to > boundary) return true;
+  if (edit.to === boundary && edit.from < edit.to && edit.inserted === '') {
+    const idx = proj.entries.findIndex(
+      (e) => e.contentFrom <= edit.from && edit.from <= e.block.to,
+    );
+    const entry = idx >= 0 ? proj.entries[idx] : undefined;
+    if (entry && edit.from <= entry.contentFrom) return true;
+  }
+  return false;
+}
+
+/** Whether two edits on `proj` touch the same paragraph/block (Proposal C, KF-D192). */
+export function editsCollide(
+  proj: ProjectionResult,
+  a: SourceEditSpan,
+  b: SourceEditSpan,
+): boolean {
+  const ra = touchedBlockRange(proj, a);
+  const rb = touchedBlockRange(proj, b);
+  if (ra.blocks && rb.blocks) return ra.blocks[0] <= rb.blocks[1] && rb.blocks[0] <= ra.blocks[1];
+  if (ra.boundary !== undefined && rb.boundary !== undefined) return ra.boundary === rb.boundary;
+  if (ra.boundary !== undefined) return boundaryTouchedBy(proj, ra.boundary, b);
+  return boundaryTouchedBy(proj, rb.boundary!, a);
+}
+
+/** Summarize dropped typing for the conflict banner so nothing typed is silently lost. */
+export function formatDroppedTyping(
+  edits: readonly { removed: string; inserted: string }[],
+): string {
+  const insertedRaw = edits.map((e) => e.inserted).filter((s) => s.length > 0);
+  const inserted = insertedRaw.join(' ').trim();
+  if (inserted) return inserted.length > 300 ? `${inserted.slice(0, 300)}…` : inserted;
+  if (insertedRaw.some((s) => /\n/.test(s))) return 'a paragraph break';
+  const removedRaw = edits.map((e) => e.removed).filter((s) => s.length > 0);
+  const removed = removedRaw.join(' ').trim();
+  if (removed) {
+    const short = removed.length > 200 ? `${removed.slice(0, 200)}…` : removed;
+    return `deleted “${short}”`;
+  }
+  if (removedRaw.some((s) => /\n/.test(s))) return 'a deleted paragraph break';
+  return '';
+}
+
+/** Calm conflict banner copy matching D173 style when colliding unsent/unstored edits are dropped. */
+export function collisionBannerMessage(mode: 'editing' | 'suggesting', dropped: string): string {
+  const done = mode === 'editing' ? 'written' : 'suggested';
+  return `Another change arrived in this paragraph, so your unsent edits were not ${done}.${
+    dropped ? ` You had written: ${dropped}` : ''
+  }`;
+}
+
+/**
+ * Resolve an incoming `document.load` in Editing mode under Proposal C (KF-D192):
+ * - Resets `EditHistory` whenever an outside change arrives (`theirs.length > 0`).
+ * - Keeps unsent typing in untouched paragraphs, drops colliding unsent typing (and detects
+ *   in-flight edits refused due to an outside change in the same paragraph), and returns the
+ *   dropped words for the conflict banner.
+ */
+export function resolveEditingOutsideChange(params: {
+  currentSource: string;
+  sentText: string | null;
+  nextSource: string;
+  typed: readonly TextChange[];
+  editHistory: EditHistory;
+  textOfOthers: string;
+}): {
+  theirs: TextChange[];
+  keptTyped: TextChange[];
+  hasCollision: boolean;
+  droppedWords: string | null;
+  nextEditHistory: EditHistory;
+  nextTextOfOthers: string;
+} {
+  const { currentSource, sentText, nextSource, typed, editHistory, textOfOthers } = params;
+  const base = sentText ?? currentSource;
+  const theirs = textChanges(base, nextSource);
+  if (theirs.length === 0) {
+    return {
+      theirs,
+      keptTyped: [...typed],
+      hasCollision: false,
+      droppedWords: null,
+      nextEditHistory: editHistory,
+      nextTextOfOthers: textOfOthers,
+    };
+  }
+
+  const nextEditHistory = new EditHistory();
+  const nextTextOfOthers = othersText(textOfOthers, base, theirs);
+  const baseProj = projectLatexToDoc(base);
+  const theirSpans: SourceEditSpan[] = theirs.map((t) => ({
+    from: t.from,
+    to: t.from + t.removed.length,
+    inserted: t.inserted,
+  }));
+
+  const keptRaw: TextChange[] = [];
+  const droppedTyped: TextChange[] = [];
+  for (const ch of typed) {
+    const span: SourceEditSpan = {
+      from: ch.from,
+      to: ch.from + ch.removed.length,
+      inserted: ch.inserted,
+    };
+    if (theirSpans.some((t) => editsCollide(baseProj, span, t))) droppedTyped.push(ch);
+    else keptRaw.push(ch);
+  }
+
+  const keptTyped: TextChange[] = [];
+  if (keptRaw.length > 0) {
+    const rebased = changesAfter(keptRaw, theirs);
+    if (rebased) keptTyped.push(...rebased);
+    else droppedTyped.push(...keptRaw);
+  }
+
+  const droppedInFlight: TextChange[] = [];
+  if (sentText !== null && nextSource !== currentSource) {
+    const sentEdits = textChanges(currentSource, sentText);
+    const external = textChanges(currentSource, nextSource);
+    const currProj = projectLatexToDoc(currentSource);
+    const externalSpans: SourceEditSpan[] = external.map((t) => ({
+      from: t.from,
+      to: t.from + t.removed.length,
+      inserted: t.inserted,
+    }));
+    let shift = 0;
+    for (const e of sentEdits) {
+      const startInSent = e.from + shift;
+      const endInSent = startInSent + e.inserted.length;
+      shift += e.inserted.length - e.removed.length;
+      const eSpan: SourceEditSpan = {
+        from: e.from,
+        to: e.from + e.removed.length,
+        inserted: e.inserted,
+      };
+      if (!externalSpans.some((ext) => editsCollide(currProj, eSpan, ext))) continue;
+      const reverted = theirs.some((t) => {
+        const tEnd = t.from + t.removed.length;
+        if (e.inserted.length > 0) return t.from < endInSent && startInSent < tEnd;
+        return t.from <= startInSent && startInSent <= tEnd && t.inserted.includes(e.removed);
+      });
+      if (reverted) droppedInFlight.push(e);
+    }
+  }
+
+  const allDropped = [...droppedTyped, ...droppedInFlight];
+  const hasCollision = allDropped.length > 0;
+  return {
+    theirs,
+    keptTyped,
+    hasCollision,
+    droppedWords: hasCollision ? formatDroppedTyping(allDropped) : null,
+    nextEditHistory,
+    nextTextOfOthers,
+  };
 }

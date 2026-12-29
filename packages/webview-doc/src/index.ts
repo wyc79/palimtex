@@ -55,6 +55,13 @@ export {
   type HostText,
 } from './suggested-text.js';
 export {
+  collisionBannerMessage,
+  editsCollide,
+  formatDroppedTyping,
+  resolveEditingOutsideChange,
+  type SourceEditSpan,
+} from './redrawn.js';
+export {
   buildSuggestionDecorations,
   isDisplayEquationLatex,
   type StructuralBadgeSpec,

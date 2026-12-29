@@ -920,7 +920,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "after(\"noon.\") paste(\"First pasted.\\n\\nSecond pasted.\") ⌘Z",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n"
+      "text": "The slow kettle boiled over at noon.First pasted.\n\nSecond pasted.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n"
     },
     {
       "id": "S-cur-paste-plain-paragraphs-every",
@@ -947,9 +947,9 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "after(\"noon.\") paste(\"First pasted.\\n\\nSecond pasted.\") ⌘Z",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
+      "text": "The slow kettle boiled over at noon.First pasted.\n\nSecond pasted.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
       "source": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
-      "ops": []
+      "ops": ["insert@36-36:=>First pasted.\n\nSecond pasted."]
     },
     {
       "id": "E-cur-paste-caption-text-every",
@@ -1815,7 +1815,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(87) type(\"x \") spot(54) ⌘Z ⌘U ⌘Z type(\"a\") type(\" \\\\underline{cup} on\") type(\" $5\") ⌘B",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\na \\underline{cup} on \\$5Nobody saw the quiet bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nx\\underline{a cup} on \\$5Nobody saw the quiet bench outside.\n"
     },
     {
       "id": "E-rnd-plain-coauthor-04",
@@ -1855,7 +1855,7 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(15) down ⌦ ⌘Z ⌥⌫ type(\" $5\") ⌘I",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n \\$5obody saw the quiet bench outside.\n"
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk. \\$5obody saw the quiet bench outside.\n"
     },
     {
       "id": "E-rnd-plain-coauthor-09",
@@ -2447,7 +2447,7 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(10) Enter ⌘I ⌘I ⌘Z",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n"
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups w\n\naited on the tray.\n"
     },
     {
       "id": "E-rnd-heading-coauthor-08",
@@ -4199,7 +4199,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(8) ⌥⌫ ⌘Z type(\" \\\\underline{cup} on\") ⌘I ⌘Z ⌘⇧Z",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove. \\underline{cup} on\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the  \\underline{cup} on\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-02",
@@ -4335,7 +4335,7 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(34) ⌫ ⌘Z ⌫ ⌘B",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal checkby the window.\n"
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal checby the window.\n"
     },
     {
       "id": "E-rnd-math-coauthor-19",
@@ -6599,7 +6599,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(76,3) spot(32) ⌘⌫ ⌘⇧Z ⌘I ⌫ ⌘B ⌘Z",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\n\nTwo cups rested near it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-02",
@@ -6783,7 +6783,7 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(93) Enter ⌘Z Enter ⌦ Enter ⌥⌫ ⌥⌫ ⌘U",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.Two cups rested near it.\n\\end{document}\n"
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n\n\nwo cups rested near it.\n\\end{document}\n"
     },
     {
       "id": "E-rnd-preamble-coauthor-25",
@@ -7307,9 +7307,9 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(60,3) type(\" \\\\underline{cup} on\") spot(2) ⌘I Enter",
-      "text": "The slow kettle boiled over at noon.\n\n\n\nEvery station was timed twice by one clerk.\n\n \\underline{cup} onody saw the quiet bench outside.\n",
+      "text": "The slow kettle boiled over at noon.\n\n\n\nEvery station was timed twice by one clerk.\n\nNob\\underline{cup} onody saw the quiet bench outside.\n",
       "source": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
-      "ops": ["paragraph_split@36-36:=>\n\n", "replace@83-86:Nob=> \\underline{cup} on"]
+      "ops": ["paragraph_split@36-36:=>\n\n", "insert@86-86:=>\\underline{cup} on"]
     },
     {
       "id": "S-rnd-plain-coauthor-06",
@@ -7350,9 +7350,9 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(32) Enter ⌘Z type(\" 5%\") ⌫ spot(73) ⌦ ⌘Z",
-      "text": " 5The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n 5\n\nNobody saw the quiet bench outside.\n",
       "source": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
-      "ops": ["insert@0-0:=> 5"]
+      "ops": ["insert@81-81:=>\n\n 5"]
     },
     {
       "id": "S-rnd-plain-coauthor-10",
@@ -7360,9 +7360,9 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(70) type(\" $5\") type(\" _^\") type(\" _^\") Enter ⌥⌫ ⌫ Enter paste(\"Pasted note.\") Enter",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet \\$5 _^ _\n\nPasted note.\n\n bench outside.\n",
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet\\$5 _^ _\n\nPasted note.\n\n bench outside.\n",
       "source": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
-      "ops": ["insert@103-103:=> \\$5 _^ _\n\nPasted note.\n\n"]
+      "ops": ["insert@103-103:=>\\$5 _^ _\n\nPasted note.\n\n"]
     },
     {
       "id": "S-rnd-plain-coauthor-11",
@@ -7390,9 +7390,9 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(8) type(\" _^\") ⌘B down type(\" _^\") type(\"x \") ⌦ type(\"a\") ⌘U ⌘Z",
-      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside. _^\\textbf{ _^x }\n",
+      "text": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside._^\\textbf{ _^x }\n",
       "source": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
-      "ops": ["insert@118-118:=> _^\\textbf{ _^x }"]
+      "ops": ["insert@118-118:=>_^\\textbf{ _^x }"]
     },
     {
       "id": "S-rnd-plain-coauthor-14",
@@ -7450,9 +7450,9 @@
       "paper": "plain",
       "timing": "coauthor",
       "keys": "spot(69) type(\" $5\") ⌫ Enter ⌫ ⌘Z ⌦",
-      "text": "he slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n \\$\n\nNobody saw the quiet bench outside.\n",
+      "text": "he slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\n\\$\n\nNobody saw the quiet bench outside.\n",
       "source": "The slow kettle boiled over at noon.\n\nEvery station was timed twice by one clerk.\n\nNobody saw the quiet bench outside.\n",
-      "ops": ["delete@0-1:T=>", "insert@83-83:=> \\$\n\n"]
+      "ops": ["delete@0-1:T=>", "insert@83-83:=>\\$\n\n"]
     },
     {
       "id": "S-rnd-plain-coauthor-20",
@@ -8079,9 +8079,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(55,3) down ⌘U ⌘Z ⌥⌫ paste(\"Pasted note.\") ⌘B",
-      "text": "\\section{Pasted note.Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{CooPasted note.\\underline{lin}g}\nTwo painted cups waited on the tray.\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": ["insert@9-9:=>Pasted note."]
+      "ops": ["replace@102-105:lin=>Pasted note.\\underline{lin}"]
     },
     {
       "id": "S-rnd-heading-coauthor-09",
@@ -8119,11 +8119,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(16) ⌫ ⌘Z type(\" $5\") Enter ⌦ type(\" $5\") paste(\"Pasted note.\")",
-      "text": "\\section{ \\$5}\\label{sec:boiling}\n\n\\section{ \\$5Pasted note.oiling water}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly a \\$5\n\n \\$5Pasted note.ove the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": [
-        "paragraph_split@9-41:Boiling water}\\label{sec:boiling=> \\$5}\\label{sec:boiling}\n\n\\section{ \\$5Pasted note.oiling water"
-      ]
+      "ops": ["replace@63-64:b=> \\$5\n\n \\$5Pasted note."]
     },
     {
       "id": "S-rnd-heading-coauthor-13",
@@ -8161,9 +8159,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(9,3) type(\"a\") ⌥⌫ ⌦ ⌘B",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\npainted cups waited on the tray.\n",
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\n painted cups waited on the tray.\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": ["delete@108-112:Two =>"]
+      "ops": ["delete@108-111:Two=>"]
     },
     {
       "id": "S-rnd-heading-coauthor-17",
@@ -8185,9 +8183,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(94,3) type(\" 5%\") ⌘I Enter type(\" 5%\") type(\" & #\") type(\" _^\") type(\"x \") ⌘⇧Z ⌫",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups w 5\\%\n\n 5\\% & # _^xed on the tray.\n",
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups wait5\\%\n\n 5\\% & # _^xed on the tray.\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": ["replace@126-129:ait=> 5\\%\n\n 5\\% & # _^x"]
+      "ops": ["insert@129-129:=>5\\%\n\n 5\\% & # _^x"]
     },
     {
       "id": "S-rnd-heading-coauthor-19",
@@ -8205,9 +8203,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(95) type(\"x \") ⌘B ⌥⌫ ⌘Z Enter spot(9) ⌘⌫",
-      "text": "\n\n\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{}\nTwo painted cups waited on the tray.x \n",
+      "text": "\n\n\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{}\nTwo painted cups waited on the tray. \n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": ["insert@0-0:=>\n\n", "delete@99-106:Cooling=>", "insert@144-144:=>x "]
+      "ops": ["insert@0-0:=>\n\n", "delete@99-106:Cooling=>", "insert@144-144:=> "]
     },
     {
       "id": "S-rnd-heading-coauthor-21",
@@ -8215,9 +8213,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(45) type(\" \\\\underline{cup} on\") ⌘Z type(\" & #\") type(\" & #\")",
-      "text": "\\section{ & # & #Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\n \\underline{cup} oTwo painted cups waited on the tray.\n",
+      "text": "\\section{ & # & #Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\n\\underline{cup} oTwo painted cups waited on the tray.\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": ["insert@9-9:=> & # & #", "insert@108-108:=> \\underline{cup} o"]
+      "ops": ["insert@9-9:=> & # & #", "insert@108-108:=>\\underline{cup} o"]
     },
     {
       "id": "S-rnd-heading-coauthor-22",
@@ -8225,9 +8223,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(18) Enter ⌘⇧Z ⌘Z ⌘⇧Z type(\"x \")",
-      "text": "\\section{x Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\n\n\\subsection{x Cooling}\nTwo painted cups waited on the tray.\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": ["insert@9-9:=>x ", "paragraph_split@85-85:=>\n\n"]
+      "ops": ["paragraph_split@85-85:=>\n\n", "insert@99-99:=>x "]
     },
     {
       "id": "S-rnd-heading-coauthor-23",
@@ -8235,9 +8233,9 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(11,3) type(\" \\\\underline{cup} on\") ⌘I type(\" \\\\underline{cup} on\") down ⌫ ⌦ ⌫",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray. \\underline{cup} on\\emph{ \\underline{cup} }\n",
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\\underline{cup} on\\emph{ \\underline{cup} }\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
-      "ops": ["insert@144-144:=> \\underline{cup} on\\emph{ \\underline{cup} }"]
+      "ops": ["insert@144-144:=>\\underline{cup} on\\emph{ \\underline{cup} }"]
     },
     {
       "id": "S-rnd-heading-coauthor-24",
@@ -8255,12 +8253,12 @@
       "paper": "heading",
       "timing": "coauthor",
       "keys": "spot(83,3) type(\" _^\") paste(\"Pasted note.\") spot(70) Enter type(\" \\\\underline{cup} on\") spot(5) ⌫ ⌫",
-      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spou\n\n\\subsection{Cooling}\nTwo painted cups waited o\n\n \\underline{cup} onn the tray. _^Pasted note.\n",
+      "text": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spou\n\n\\subsection{Cooling}\nTwo painted cups waited o\n\n \\underline{cup} onn the tray._^Pasted note.\n",
       "source": "\\section{Boiling water}\\label{sec:boiling}\nSteam rose quickly above the copper spout.\n\n\\subsection{Cooling}\nTwo painted cups waited on the tray.\n",
       "ops": [
         "delete@83-85:t.=>",
         "insert@133-133:=>\n\n \\underline{cup} on",
-        "insert@144-144:=> _^Pasted note."
+        "insert@144-144:=>_^Pasted note."
       ]
     },
     {
@@ -9484,9 +9482,9 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(87) type(\" \\\\LaTeX \") type(\"a\") Enter type(\" _^\")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\n \\LaTeX a\n\n _^Later notes were filed neatly.\n",
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\n\\LaTeX a\n\n _^Later notes were filed neatly.\n",
       "source": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n",
-      "ops": ["insert@141-141:=> \\LaTeX a\n\n _^"]
+      "ops": ["insert@141-141:=>\\LaTeX a\n\n _^"]
     },
     {
       "id": "S-rnd-formats-coauthor-04",
@@ -9636,11 +9634,11 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(96) type(\"a\") type(\" \\\\underline{cup} on\") Enter type(\" _^\") type(\"x \") type(\" \\\\underline{cup} on\") ⌘I ⌘Z type(\" 5%\") type(\" 5%\")",
-      "text": " 5\\% 5\\%The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\na \\underline{cup} on\n\n _^x  \\underline{cup} oLater notes were filed neatly.\n",
+      "text": " 5\\% 5\\%The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater \\underline{cup} on\n\n _^x  \\underline{cup} o notes were filed neatly.\n",
       "source": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n",
       "ops": [
         "insert@0-0:=> 5\\% 5\\%",
-        "insert@141-141:=>a \\underline{cup} on\n\n _^x  \\underline{cup} o"
+        "insert@146-146:=> \\underline{cup} on\n\n _^x  \\underline{cup} o"
       ]
     },
     {
@@ -9669,9 +9667,9 @@
       "paper": "formats",
       "timing": "coauthor",
       "keys": "spot(78) ⌦ ⌘B type(\" $5\") ⌥⌫ ⌘I ⌫ ⌘I type(\" & #\")",
-      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\n\\emph{ & #}ater notes were filed neatly.\n",
+      "text": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nL\\emph{ & #}ater notes were filed neatly.\n",
       "source": "The \\textbf{heavy \\emph{brass} kettle} hummed softly, \\underline{while steam curled}.\n\nA \\emph{thin} \\textbf{linen} cloth covered the tray.\n\nLater notes were filed neatly.\n",
-      "ops": ["replace@141-142:L=>\\emph{ & #}"]
+      "ops": ["insert@142-142:=>\\emph{ & #}"]
     },
     {
       "id": "S-rnd-formats-coauthor-22",
@@ -10207,9 +10205,9 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(65,3) type(\" _^\") type(\" _^\") type(\" $5\") type(\" 5%\")",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window. _^ _^ \\$5 5\\%\n",
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window._^ _^ \\$5 5\\%\n",
       "source": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
-      "ops": ["insert@140-140:=> _^ _^ \\$5 5\\%"]
+      "ops": ["insert@140-140:=>_^ _^ \\$5 5\\%"]
     },
     {
       "id": "S-rnd-math-coauthor-04",
@@ -10260,9 +10258,9 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(99) type(\" $5\") down ⌦ ⌦",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n \\$5nal check by the window.\n",
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n\\$5nal check by the window.\n",
       "source": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
-      "ops": ["replace@114-116:Fi=> \\$5"]
+      "ops": ["replace@114-116:Fi=>\\$5"]
     },
     {
       "id": "S-rnd-math-coauthor-09",
@@ -10290,9 +10288,9 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(93) type(\" 5%\") type(\" $5\") type(\" $5\") type(\"a\") ⌥⌫ ⌘⇧Z ⌦ ⌦",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n 5\\% $5 $nal check by the window.\n",
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\n5\\% $5 $nal check by the window.\n",
       "source": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
-      "ops": ["replace@114-116:Fi=> 5\\% $5 $"]
+      "ops": ["replace@114-116:Fi=>5\\% $5 $"]
     },
     {
       "id": "S-rnd-math-coauthor-12",
@@ -10320,9 +10318,9 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(82) type(\" & #\") spot(61) ⌘Z type(\" _^\") type(\" & #\") ⌘B",
-      "text": " _^ & #Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check  & by the window.\n",
+      "text": " _^ & #Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by & the window.\n",
       "source": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
-      "ops": ["insert@0-0:=> _^ & #", "insert@126-126:=> & "]
+      "ops": ["insert@0-0:=> _^ & #", "insert@129-129:=>& "]
     },
     {
       "id": "S-rnd-math-coauthor-15",
@@ -10370,9 +10368,9 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(89) type(\" 5%\") Enter type(\" $5\") type(\" _^\") type(\" $5\") spot(94) ⌥⌫",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check  the window. 5\\%\n\n $5 _^ $5\n",
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check  the window.5\\%\n\n $5 _^ $5\n",
       "source": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
-      "ops": ["delete@126-128:by=>", "insert@140-140:=> 5\\%\n\n $5 _^ $5"]
+      "ops": ["delete@126-128:by=>", "insert@140-140:=>5\\%\n\n $5 _^ $5"]
     },
     {
       "id": "S-rnd-math-coauthor-20",
@@ -10402,9 +10400,9 @@
       "paper": "math",
       "timing": "coauthor",
       "keys": "spot(8) ⌫ ⌘I ⌘⇧Z ⌘Z ⌘I",
-      "text": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
+      "text": "Opening words of $t = 4$ pots, and $x$ on the stove\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
       "source": "Opening words of $t = 4$ pots, and $x$ on the stove.\n\n$$E = mc^2$$\n\n\\begin{equation}\n  q = 2t + 1\n\\end{equation}\n\nFinal check by the window.\n",
-      "ops": []
+      "ops": ["delete@51-52:.=>"]
     },
     {
       "id": "S-rnd-math-coauthor-23",
@@ -10925,9 +10923,9 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(52,3) type(\"a\") spot(28) ⌘B ⌫ ⌘I",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX towrite, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waitead nearby.\n",
+      "text": "We use \\LaTeX\\ and bare \\LaTeX towrite, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n",
       "source": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n",
-      "ops": ["delete@33-34: =>", "insert@141-141:=>a"]
+      "ops": ["delete@33-34: =>"]
     },
     {
       "id": "S-rnd-citations-coauthor-04",
@@ -10945,9 +10943,9 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(44) ⌫ Enter ⌘I ⌫ down ⌫ ⌥⌫",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited \n",
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited .\n",
       "source": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n",
-      "ops": ["delete@143-150:nearby.=>"]
+      "ops": ["delete@143-149:nearby=>"]
     },
     {
       "id": "S-rnd-citations-coauthor-06",
@@ -10997,9 +10995,9 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(33,3) Enter type(\" _^\") type(\"a\") ⌘Z type(\" 5%\") ⌫ type(\" _^\") ⌘⌫",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\n\n\n _^ra mugs waited nearby.\n",
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\n _^Extra mugs waited nearby.\n",
       "source": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n",
-      "ops": ["replace@125-130:Extra=>\n\n _^ra"]
+      "ops": ["insert@125-125:=> _^"]
     },
     {
       "id": "S-rnd-citations-coauthor-11",
@@ -11082,10 +11080,10 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(24,3) type(\" \\\\underline{cup} on\") ⌫ type(\"x \") ⌘B type(\" \\\\underline{cup} on\") ⌫ type(\"x \") type(\" \\\\underline{cup} on\")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\n \\underline{cup} ox \\textbf{ \\underline{cup} ox  \\underline{cup} on}ra mugs waited nearby.\n",
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExt\\underline{cup} ox \\textbf{ \\underline{cup} ox  \\underline{cup} on}ra mugs waited nearby.\n",
       "source": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n",
       "ops": [
-        "replace@125-128:Ext=> \\underline{cup} ox \\textbf{ \\underline{cup} ox  \\underline{cup} on}"
+        "insert@128-128:=>\\underline{cup} ox \\textbf{ \\underline{cup} ox  \\underline{cup} on}"
       ]
     },
     {
@@ -11134,9 +11132,9 @@
       "paper": "citations",
       "timing": "coauthor",
       "keys": "spot(17) type(\" $5\") type(\"a\") Enter Enter ⌦ Enter type(\" \\\\underline{cup} on\") ⌘I type(\" 5%\") type(\" \\\\LaTeX \")",
-      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby. \\$5a\n\n\n\n\n\n \\underline{cup} on\\emph{ 5\\% \\LaTeX }\n",
+      "text": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\\$5a\n\n\n\n\n\n \\underline{cup} on\\emph{ 5\\% \\LaTeX }\n",
       "source": "We use \\LaTeX\\ and bare \\LaTeX to write, see~\\cite{amber2020kettle} and Sec.~\\ref{sec:notes}.\n\nLine one\\\\\nline two follows.\n\nExtra mugs waited nearby.\n",
-      "ops": ["insert@150-150:=> \\$5a\n\n\n\n\n\n \\underline{cup} on\\emph{ 5\\% \\LaTeX }"]
+      "ops": ["insert@150-150:=>\\$5a\n\n\n\n\n\n \\underline{cup} on\\emph{ 5\\% \\LaTeX }"]
     },
     {
       "id": "S-rnd-citations-coauthor-24",
@@ -11831,9 +11829,9 @@
       "paper": "figure",
       "timing": "coauthor",
       "keys": "spot(85) type(\" \\\\underline{cup} on\") ⌘I ⌘U ⌥⌫ ⌘Z paste(\"Pasted note.\") ⌦ ⌫ ⌘I spot(57)",
-      "text": "Pasted note.pening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic \\underline{cup} on cups.}\n\\end{figure}\n\nQuiet tail line.\n",
+      "text": "Pasted note.pening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic\\underline{cup} on cups.}\n\\end{figure}\n\nQuiet tail line.\n",
       "source": "Opening text.\n\\begin{figure}\n  \\includegraphics{kettle}\n  \\caption{A \\emph{copper} kettle.}\n\\end{figure}\nMore text.\n\n\\begin{figure}\n  \\includegraphics{tray}\n  \\caption{Two ceramic cups.}\n\\end{figure}\n\nQuiet tail line.\n",
-      "ops": ["replace@0-1:O=>Pasted note.", "insert@179-179:=> \\underline{cup} on"]
+      "ops": ["replace@0-1:O=>Pasted note.", "insert@179-179:=>\\underline{cup} on"]
     },
     {
       "id": "S-rnd-figure-coauthor-22",
@@ -12377,9 +12375,9 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(62) type(\" \\\\LaTeX \") Enter type(\"x \") spot(95) ⌘Z type(\" 5%\") ⌘⌫",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now. \\LaTeX \n\nx\n",
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\\LaTeX \n\nx\n",
       "source": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n",
-      "ops": ["insert@167-167:=> \\LaTeX \n\nx"]
+      "ops": ["insert@167-167:=>\\LaTeX \n\nx"]
     },
     {
       "id": "S-rnd-table-coauthor-05",
@@ -12387,9 +12385,9 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(34) ⌫ ⌘U type(\" \\\\LaTeX \") ⌘B Enter Enter",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing \\underline{ \\LaTeX }\n\n\n\note now.\n",
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing \\underline{ \\LaTeX }\n\n\n\nnote now.\n",
       "source": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n",
-      "ops": ["replace@158-159:n=>\\underline{ \\LaTeX }\n\n\n\n"]
+      "ops": ["insert@158-158:=>\\underline{ \\LaTeX }\n\n\n\n"]
     },
     {
       "id": "S-rnd-table-coauthor-06",
@@ -12477,9 +12475,9 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(69) type(\" \\\\underline{cup} on\") ⌥⌫ ⌘Z type(\" 5%\") ⌥⌫ Enter type(\" _^\") ⌘Z ⌘I",
-      "text": " 5\n\n _Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\n \\underline{cup} onClosing note now.\n",
+      "text": " 5\n\n _Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\n\\underline{cup} onClosing note now.\n",
       "source": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n",
-      "ops": ["insert@0-0:=> 5\n\n _", "insert@150-150:=> \\underline{cup} on"]
+      "ops": ["insert@0-0:=> 5\n\n _", "insert@150-150:=>\\underline{cup} on"]
     },
     {
       "id": "S-rnd-table-coauthor-15",
@@ -12501,9 +12499,9 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(17) type(\" & #\") ⌘⇧Z ⌦ ⌫ ⌫ ⌦ ⌦",
-      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now. &\n",
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.&\n",
       "source": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n",
-      "ops": ["insert@167-167:=> &"]
+      "ops": ["insert@167-167:=>&"]
     },
     {
       "id": "S-rnd-table-coauthor-17",
@@ -12551,9 +12549,9 @@
       "paper": "table",
       "timing": "coauthor",
       "keys": "spot(23) ⌥⌫ ⌘Z type(\"a\") type(\" $5\") ⌦ type(\" 5%\") ⌘I ⌘Z",
-      "text": "a \\$5 5ummary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n",
+      "text": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial a \\$5 5}\n\\end{table}\n\nClosing note now.\n",
       "source": "Summary of trials.\n\n\\begin{table}\n  \\begin{tabular}{ll}\n    Pot & Time \\\\\n    Copper & 4 \\\\\n  \\end{tabular}\n  \\caption{Trial durations.}\n\\end{table}\n\nClosing note now.\n",
-      "ops": ["replace@0-1:S=>a \\$5 5"]
+      "ops": ["replace@125-135:durations.=>a \\$5 5"]
     },
     {
       "id": "S-rnd-table-coauthor-22",
@@ -13118,9 +13116,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(93,3) type(\" _^\") type(\" 5%\") ⌥⌫ ⌘I spot(81) type(\" \\\\underline{cup} on\") ⌫ type(\" \\\\underline{cup} on\") type(\" 5%\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n \\underline{cup} o \\underline{cup} on 5\\% _^ 5 cups rested near it.\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n \\underline{cup} o \\underline{cup} on 5\\%Two _^ 5cups rested near it.\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["replace@92-95:Two=> \\underline{cup} o \\underline{cup} on 5\\% _^ 5"]
+      "ops": ["insert@92-92:=> \\underline{cup} o \\underline{cup} on 5\\%", "insert@96-96:=>_^ 5"]
     },
     {
       "id": "S-rnd-preamble-coauthor-08",
@@ -13138,9 +13136,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(23) type(\" _^\") type(\" _^\") type(\"a\") type(\" 5%\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it. _^ _^a 5\\%\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it._^ _^a 5\\%\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["insert@116-116:=> _^ _^a 5\\%"]
+      "ops": ["insert@116-116:=>_^ _^a 5\\%"]
     },
     {
       "id": "S-rnd-preamble-coauthor-10",
@@ -13161,9 +13159,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(28) Enter Enter Enter ⌫ ⌘B type(\" _^\") ⌥⌫ type(\" $5\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rest\n\n\n\n\\textbf{  \\$5}ed near it.\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n\n\n\\textbf{  \\$5}Two cups rested near it.\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["insert@105-105:=>\n\n\n\n\\textbf{  \\$5}"]
+      "ops": ["insert@92-92:=>\n\n\\textbf{  \\$5}"]
     },
     {
       "id": "S-rnd-preamble-coauthor-12",
@@ -13181,9 +13179,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(29) ⌥⌫ ⌦ ⌘B type(\" 5%\") ⌫ type(\"a\") ⌥⌫ type(\" \\\\LaTeX \")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near \\textbf{  \\LaTeX }\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near \\textbf{  \\LaTeX }t.\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["replace@113-116:it.=>\\textbf{  \\LaTeX }"]
+      "ops": ["replace@113-114:i=>\\textbf{  \\LaTeX }"]
     },
     {
       "id": "S-rnd-preamble-coauthor-14",
@@ -13201,9 +13199,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(63) ⌦ type(\" $5\") spot(62) type(\" $5\") type(\"x \") ⌫ type(\"x \") Enter ⌘U",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove. \\$5xx \n\n\n\n \\$5wo cups rested near it.\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove. \\$5xx \n\n\n\nT \\$5wo cups rested near it.\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["insert@90-90:=> \\$5xx \n\n", "replace@92-93:T=> \\$5"]
+      "ops": ["insert@90-90:=> \\$5xx \n\n", "insert@93-93:=> \\$5"]
     },
     {
       "id": "S-rnd-preamble-coauthor-16",
@@ -13241,9 +13239,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(93) ⌫ type(\"x \") ⌘⌫ type(\" & #\") ⌘U ⌥⌫ type(\" $5\") type(\" $5\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n &  $5 $5Two cups rested near it.\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n &  $5 $5\n\nTwo cups rested near it.\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["paragraph_merge@62-96:One pot boiled on the stove.\n\nTwo => &  $5 $5Two "]
+      "ops": ["replace@62-90:One pot boiled on the stove.=> &  $5 $5"]
     },
     {
       "id": "S-rnd-preamble-coauthor-20",
@@ -13271,9 +13269,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(48) Enter ⌘Z type(\" \\\\underline{cup} on\") type(\"a\") Enter Enter ⌫ type(\" & #\") paste(\"Pasted note.\")",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\n \\underline{cup} ona\n\n & #Pasted note.\n\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\n\n \\underline{cup} ona\n\n & #Pasted note.One pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["insert@61-61:=>\n\n \\underline{cup} ona\n\n & #Pasted note.\n"]
+      "ops": ["insert@62-62:=>\n\n \\underline{cup} ona\n\n & #Pasted note."]
     },
     {
       "id": "S-rnd-preamble-coauthor-23",
@@ -13301,9 +13299,9 @@
       "paper": "preamble",
       "timing": "coauthor",
       "keys": "spot(87) type(\" & #\") spot(60,2) ⌥⌫ ⌘U ⌘Z",
-      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n & #Two cups rested near it.\n\\end{document}\n",
+      "text": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\n& #Two cups rested near it.\n\\end{document}\n",
       "source": "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nOne pot boiled on the stove.\n\nTwo cups rested near it.\n\\end{document}\n",
-      "ops": ["insert@92-92:=> & #"]
+      "ops": ["insert@92-92:=>& #"]
     }
   ]
 }
