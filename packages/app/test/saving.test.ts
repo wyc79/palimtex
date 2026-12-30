@@ -188,8 +188,8 @@ function answering(...answers: WhoseText[]) {
   return asked;
 }
 
-async function opened(name = 'main.tex') {
-  const doc = await host.documents.open(Uri.file(path.join(folder, name)));
+async function opened(target = file) {
+  const doc = await host.documents.open(Uri.file(target));
   host.documents.retain(doc);
   // The test says when a change on disk is noticed.
   host.documents['unwatch'](doc);
@@ -2248,7 +2248,7 @@ describe('KF-D203 after “Don’t Save” nothing more is written: the host', (
   ] as const) {
     it(`original: a save by itself of ${what} that waited in line as the question came up`, async () => {
       for (const name of names) fs.writeFileSync(path.join(folder, name), SAVED);
-      const files = await Promise.all(names.map((name) => opened(name)));
+      const files = await Promise.all(names.map((name) => opened(path.join(folder, name))));
       /** Another thing is done with each file until the test says so. */
       let goOn = () => {};
       const before = new Promise<void>((resolve) => (goOn = resolve));
@@ -2710,13 +2710,14 @@ describe('text changed while its file is being saved: the page', () => {
     }
 
     it('v7: Don’t Save: it is not saved by itself meanwhile, another file is, and opened again it shows what the file has', async () => {
-      fs.writeFileSync(path.join(folder, 'method.tex'), SAVED);
+      const method = path.join(folder, 'method.tex');
+      fs.writeFileSync(method, SAVED);
       const { doc, closing, answer, byItself } = await askedAbout();
-      const other = await opened('method.tex');
+      const other = await opened(method);
       await other.type('Kept. ');
       expect([await byItself(), await byItself(other.doc)]).toEqual([false, true]);
       expect(onDisk()).toBe(SAVED);
-      expect(fs.readFileSync(path.join(folder, 'method.tex'), 'utf8')).toBe(`Kept. ${SAVED}`);
+      expect(fs.readFileSync(method, 'utf8')).toBe(`Kept. ${SAVED}`);
       answer('discard');
       expect(await closing).toBe(true);
       expect(onDisk()).toBe(SAVED);
