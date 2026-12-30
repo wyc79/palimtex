@@ -1,7 +1,8 @@
 /**
- * The left side: its title (a menu of other papers), Go to File, and the paper or its folder
- * (files-panel.ts). The paper, shown first: its documents when it has several, then the document's contents with a change bar beside each
- * section that has suggestions and the number of comments, its figures, its references, the
+ * The left side: its title (a menu of other papers) with whether all of the paper is saved
+ * (KF D199), Go to File, and the paper or its folder (files-panel.ts). The paper, shown first: its
+ * documents when it has several, then the document's contents with a change bar beside each section
+ * that has suggestions and the number of comments, its figures, its references, the
  * versions it can be compared with, and the folder's Markdown notes. The host reads all of it
  * (`paper.read`); a click shows the place in the view the person is in.
  */
@@ -27,7 +28,9 @@ import { baseName, count, dayLabel } from './labels.js';
 import { FilesPanel, panelRow, type RowOptions } from './files-panel.js';
 import type { FindIn } from './find.js';
 import { PictureCache } from './pictures.js';
+import { SavedMark } from './saved-mark.js';
 import { readList, writeList } from './stored.js';
+import type { SavedState } from './views.js';
 
 export function fileUri(path: string): UriDto {
   const uri = URI.file(path);
@@ -96,6 +99,7 @@ export class PaperPanel {
   /** Both lists, one shown: the find box goes over them. */
   readonly lists: HTMLDivElement;
   private readonly title: HTMLSpanElement;
+  private readonly mark: SavedMark;
   private readonly sections: HTMLDivElement;
   private readonly files: FilesPanel;
   private readonly newFile: HTMLButtonElement;
@@ -120,6 +124,9 @@ export class PaperPanel {
     this.folded = new Set(readList(FOLDED_KEY));
     this.thumbnails = new PictureCache(native.thumbnail, deps.fsPathOf);
     this.title = h('span', { class: 'paper-title' }, deps.folder.name);
+    this.mark = new SavedMark(
+      `This paper has unsaved changes: ${deps.shortcut('cmdorctrl+s')} saves them`,
+    );
     const name = h(
       'button',
       {
@@ -132,6 +139,7 @@ export class PaperPanel {
         },
       },
       this.title,
+      this.mark.element,
       icon('chevronDown'),
     );
     this.sections = h('div', { class: 'paper-sections', tabIndex: -1 });
@@ -171,6 +179,7 @@ export class PaperPanel {
       'div',
       { class: 'paper-panel' },
       name,
+      this.mark.said,
       sides,
       h(
         'button',
@@ -335,6 +344,16 @@ export class PaperPanel {
     if (marked === this.placeMarked) return;
     this.placeMarked = marked;
     this.markActive(true);
+  }
+
+  /** The sign beside the title. `isSaving`: a save takes long. */
+  showSaved(state: SavedState | undefined, isSaving: boolean): void {
+    this.mark.show(state, isSaving);
+  }
+
+  /** ⌘S is done: the check answers it, where it is here. */
+  savedAsAsked(): void {
+    this.mark.answer();
   }
 
   setUnsaved(relPaths: readonly string[]): void {

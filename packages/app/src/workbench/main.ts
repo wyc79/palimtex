@@ -71,7 +71,14 @@ import { KeptTextView } from './kept-text.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
-import { paperViewOf, savedView, viewName, waitingView, type LastView } from './views.js';
+import {
+  paperViewOf,
+  savedView,
+  titleSavedState,
+  viewName,
+  waitingView,
+  type LastView,
+} from './views.js';
 import { papersHome, paperStart } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
@@ -230,7 +237,11 @@ async function start(): Promise<void> {
       picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
       notSaved: (label) =>
         notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
-      savedAsAsked: () => header.savedAsAsked(),
+      // The check is in one of them, and only a check answers.
+      savedAsAsked: () => {
+        header.savedAsAsked();
+        panel?.savedAsAsked();
+      },
       focusState: () => focus,
       changed: () => updateChrome(),
       movedOn: () => movedOn(),
@@ -419,7 +430,9 @@ async function start(): Promise<void> {
     if (part === 'auxbar') side.visibilityChanged();
     // What is gone has no keys: the middle is always there.
     if (!visible && keysIn === (part === 'sidebar' ? 'left' : 'right')) setFocus('editor');
-    findFollows();
+    // The check goes where it is in sight (KF D199).
+    if (part === 'sidebar') updateChrome();
+    else findFollows();
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -477,13 +490,20 @@ async function start(): Promise<void> {
       .flatMap((open) => paperViewOf(open) ?? []);
     const shownFile = view?.uri && relPathOf(view.uri);
     const dirty = editors.dirtyUris();
+    const hasPaper = folder !== undefined && (place !== undefined || Boolean(view));
+    const files = {
+      unsaved: dirty,
+      isSaving: editors.beingSaved.takesLong,
+      isTitleShown: panel !== undefined && layout.isVisible('sidebar'),
+    };
     header.update(
       view,
       unseen,
-      folder !== undefined && (place !== undefined || Boolean(view)),
+      hasPaper,
       paper?.unused.find(({ file }) => file === shownFile),
-      { unsaved: dirty, isSaving: editors.beingSaved.takesLong },
+      files,
     );
+    panel?.showSaved(titleSavedState({ ...files, hasPaper }), files.isSaving);
     openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
     emptyState.classList.toggle('hidden', view !== undefined);
     document.title = [

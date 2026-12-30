@@ -1,8 +1,9 @@
 /**
  * The middle's header: the Document, PDF and Source switch, what is shown and whether it is saved
- * (KF D199; a close button on anything that is not a view of the paper; Add to the paper on a .tex
- * file no document reads, KF D83), and the window's actions: Refresh, which says what it
- * found (KF D130), Settings and Send to Agent (KF D55), with how much waits to be sent (KF D87).
+ * (KF D199; of the whole paper only while the left side is hidden; a close button on anything that
+ * is not a view of the paper; Add to the paper on a .tex file no document reads, KF D83), and the
+ * window's actions: Refresh, which says what it found (KF D130), Settings and Send to Agent
+ * (KF D55), with how much waits to be sent (KF D87).
  */
 import type { Contributions } from '../shared/contributions.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
@@ -77,7 +78,7 @@ export class ViewHeader {
       this.switchElement.append(button);
     }
     this.name = h('span', { class: 'view-name' });
-    this.mark = new SavedMark(deps.shortcut('cmdorctrl+s'));
+    this.mark = new SavedMark(`Unsaved changes: ${deps.shortcut('cmdorctrl+s')} saves them`);
     this.unsavedBehind = h('span', {
       class: 'unsaved-behind hidden',
       title: `Save with ${deps.shortcut('cmdorctrl+s')}`,
@@ -111,14 +112,14 @@ export class ViewHeader {
 
   /**
    * `unused`: what is shown, when it is a .tex file no document reads. `files`: this window's that
-   * are not saved, and whether a save takes long.
+   * are not saved, whether a save takes long, and whether the paper's title is in sight.
    */
   update(
     active: OpenView | undefined,
     unseen: readonly PaperView[],
     hasPaper: boolean,
     unused: UnusedFile | undefined,
-    files: { unsaved: readonly UriDto[]; isSaving: boolean },
+    files: { unsaved: readonly UriDto[]; isSaving: boolean; isTitleShown: boolean },
   ): void {
     const shown = paperViewOf(active);
     this.switchElement.classList.toggle('hidden', !hasPaper);
@@ -129,7 +130,7 @@ export class ViewHeader {
     this.name.textContent = active ? viewName(active.label) : '';
     this.name.title = active?.uri?.path ?? '';
     this.mark.element.classList.toggle('hidden', !hasPaper);
-    const state = savedState({ hasPaper, shown: active?.uri, unsaved: files.unsaved });
+    const state = savedState({ ...files, hasPaper, shown: active?.uri });
     this.mark.show(state, files.isSaving);
     const unsavedBehind = unsavedElsewhere(active?.uri, files.unsaved);
     this.unsavedBehind.textContent = unsavedBehind;
@@ -149,7 +150,7 @@ export class ViewHeader {
     this.renderActions();
   }
 
-  /** ⌘S is done: the check answers it. */
+  /** ⌘S is done: the check answers it, where it is here. */
   savedAsAsked(): void {
     this.mark.answer();
   }
