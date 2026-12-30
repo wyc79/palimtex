@@ -188,7 +188,8 @@ export function isOtherCopy(
     if (!endsAs(text, at, copy)) return false;
     const places = findAllOccurrences(text, copy.words)
       .map((end) => end - copy.from)
-      .filter((place) => place >= 0 && text.startsWith(words, place) && endsAs(text, place, copy));
+      .filter((place) => place >= 0 && place <= text.length && text.startsWith(words, place))
+      .filter((place) => endsAs(text, place, copy));
     return places.length <= copies.filter((other) => isSameEnd(other, copy)).length;
   });
 }

@@ -916,6 +916,15 @@ describe('KF-D200 words marked in a pasted copy, whole or where it begins or end
     }
   });
 
+  it('nor when the file ends with the words the other copy follows at its start', () => {
+    const [above, below] = ['One.\n\n', 'Two.\n\nOne'];
+    const text = `${above}${PARA}\n\n${PARA}\n\n${below}`;
+    const at = text.lastIndexOf(PARA) + PARA.length;
+    const op = makeOp(text, 'a.tex', at, at, ' More.', 'insert');
+    expect(op.otherCopies).toEqual([{ from: -112, words: 'One' }]);
+    expect(rebaseOp(`${above}${PARA}\n\n${below}`, op).status).toBe('conflict');
+  });
+
   it('are found while it stands: moved, with other words beside it, and once it is back', () => {
     for (const { what, text, gone, from, op, anchor } of papers) {
       const at = (now: string, wanted: number) => {
