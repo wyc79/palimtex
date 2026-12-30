@@ -406,6 +406,138 @@ describe('KF-D202 words moved in Suggesting are one suggestion', () => {
     expect(accepted(view)).toBe(movedPaper(MOVES[1]!));
   });
 
+  /** What each open suggestion changes, one string for each. */
+  const changes = (view: Suggesting): string[] =>
+    open(view).map((rev) =>
+      rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`).join(' & '),
+    );
+  const moveTo = (words: string, after: string) => (view: Suggesting) =>
+    view.select(words).cut().after(after).pasteCut();
+  const POT = ' The pot was cold.';
+
+  // As KF-D133 v96 has it in the browser.
+  it.each([
+    ['an item taken out of its list', (v: Suggesting) => v.before('The kettle').backspace()],
+    ['a paragraph joined to the list', (v: Suggesting) => v.before('The end').backspace()],
+    ['words moved to an item’s end', moveTo('lid fell ', 'twice.')],
+    ['a sentence moved to another item', moveTo(POT, 'was old.')],
+  ] as const)(
+    'v33: %s, drawn anew: a word typed in that list is a suggestion by itself',
+    (_name, move) => {
+      for (const [name, drawAnew] of [
+        ['another mode and back', (view: Suggesting) => view.reopened()],
+        ['⌘Z ⌘⇧Z', (view: Suggesting) => view.undo().redo()],
+        ['a pull', (view: Suggesting) => view.others(['Before', 'After'])],
+      ] as const) {
+        const view = drawAnew(move(new Suggesting(LIST)).stored()).stored();
+        const [moved, ...others] = changes(view);
+        expect([name, others]).toEqual([name, []]);
+        view.after('pans hung').type(' up').stored();
+        // Whether the space before the word or the one after it is new cannot be told.
+        const now = changes(view).map((change) => (change === ' > up ' ? ' >  up' : change));
+        expect([name, ...now.sort()]).toEqual([name, ...[moved!, ' >  up'].sort()]);
+      }
+    },
+  );
+
+  it('v34: a new item, or words made bold, in a list words were moved out of, or into', () => {
+    for (const move of [
+      moveTo(POT, 'came late.'),
+      moveTo(' Then it rained.', 'twice.'),
+      moveTo(POT, 'was old.'),
+    ])
+      for (const change of [
+        (view: Suggesting) => view.after('Two pans').enter(),
+        (view: Suggesting) => view.select('A lid').bold(),
+      ]) {
+        const view = move(new Suggesting(LIST)).stored();
+        const [moved] = changes(view);
+        change(view).stored();
+        expect(changes(view)).toHaveLength(2);
+        expect(changes(view)).toContain(moved);
+      }
+  });
+
+  const later = (view: Suggesting, at: string) =>
+    view.select('cold').type('cool').after(at).type(' T').stored();
+  it.each([
+    [
+      'taken back with ⌘Z',
+      () => {
+        const view = moveTo(POT, 'the door.')(new Suggesting(LIST)).stored().undo().stored();
+        return later(view.undo().stored(), 'the door.');
+      },
+      ['cold > cool', ' >  T'],
+    ],
+    [
+      'taken back before it was stored, the other place first',
+      () => {
+        const view = moveTo(POT, 'the door.')(new Suggesting(LIST)).undo().undo();
+        return view.after('the door.').type(' T').select('cold').type('cool').stored();
+      },
+      ['cold > cool', ' >  T'],
+    ],
+    [
+      'rejected',
+      () => {
+        const view = moveTo(POT, 'the door.')(new Suggesting(LIST)).stored();
+        return later(view.decide('', 'rejected').stored(), 'the door.');
+      },
+      ['cold > cool', ' >  T'],
+    ],
+    [
+      'accepted',
+      () => {
+        const view = moveTo(POT, 'the door.')(new Suggesting(LIST)).stored();
+        view.decide('', 'accepted').stored().select('sang. Nobody').run(deleteSelection, true);
+        return view.after('the door.').type(' T').stored();
+      },
+      ['sang. Nobody > ', ' >  T'],
+    ],
+    [
+      'whose cut was taken back, so that the paste is a copy',
+      () => {
+        const view = new Suggesting(LIST).select(POT).cut().undo().after('was old.').pasteCut();
+        return view.stored().select('cold').type('cool').stored();
+      },
+      ['cold > cool', ` > ${POT}`],
+    ],
+    [
+      'of words the paper never had',
+      () => {
+        const view = new Suggesting(LIST).after('sang.').type(' A new idea came. It stayed.');
+        view.stored().select(' It stayed.').cut().after('the door.').pasteCut().stored();
+        return view.across('kettle sang.', ' The pot was').run(deleteSelection, true).stored();
+      },
+      ['kettle sang. The pot was > ', ' >  It stayed.'],
+    ],
+  ] as const)(
+    'v35: a move %s is over: what is changed there later is not tied',
+    (_name, act, expected) => {
+      expect(changes(act()).sort()).toEqual([...expected].sort());
+    },
+  );
+
+  it('v35: a move only ⌘Z brings back is one still, whatever was done in between', () => {
+    for (const isStored of [false, true]) {
+      const look = (view: Suggesting) => (isStored ? view.stored() : view);
+      const view = look(moveTo(POT, 'the door.')(new Suggesting(LIST)));
+      const moved = view.text;
+      // Struck where it was put in, and more typed elsewhere: both taken back.
+      const { to } = view.state.selection;
+      look(
+        view
+          .at(to - POT.length)
+          .selectOn(POT.length)
+          .run(deleteSelection, true),
+      );
+      look(view.after('A lid').type(' q'));
+      expect(view.undo().undo().text).toBe(moved);
+      expect(changes(view.stored())).toHaveLength(1);
+      expect(accepted(view)).toBe(movedPaper({ paper: LIST, words: POT, after: 'the door.' }));
+    }
+  });
+
   it('v12: two halves an earlier version stored stay the two suggestions they were', () => {
     const { words, after } = MOVES[1]!;
     const view = new Suggesting(LIST).suggestedBeside([words, '']);

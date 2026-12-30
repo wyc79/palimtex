@@ -207,14 +207,15 @@ export interface MovedWords {
 interface MovedIn {
   source: string;
   moves: MovedWords[];
-  cut?: Omit<MovedWords, 'put'>;
+  /** `letters`: how many the strike took out, to know it by while it is there. */
+  cut?: Omit<MovedWords, 'put'> & { letters: number };
 }
 
 /**
- * Whether an edit takes words of the file out that `put` has. An edit of a list can change a letter
- * in another item too; words it puts back, or only gives a format, are not taken out.
+ * The words of the file an edit takes out, each stretch by itself: an edit of a list can change a
+ * letter in another item too. Not those it puts back, or only gives a format.
  */
-function takesOut(were: string, now: string, put: string): boolean {
+function takenOut(were: string, now: string): string[] {
   const taken: string[] = [];
   let end = 0;
   for (const { from, removed, inserted } of textChanges(were, now)) {
@@ -224,6 +225,12 @@ function takesOut(were: string, now: string, put: string): boolean {
     taken.push(taken.length > 0 && !space.trim() ? taken.pop()! + space + removed : removed);
     end = from + removed.length;
   }
+  return taken;
+}
+
+/** Whether an edit takes words of the file out that `put` has. */
+function takesOut(were: string, now: string, put: string): boolean {
+  const taken = takenOut(were, now);
   if (taken.some((words) => isSameSaid(words, put))) return true;
   const longest = taken.reduce((a, b) => (b.length > a.length ? b : a), '');
   if (hasMoved(put, longest) || hasMoved(longest, put)) return true;
@@ -231,6 +238,13 @@ function takesOut(were: string, now: string, put: string): boolean {
   const lost = addedWords(were, now);
   return lost.length > 2 && hasWords(put, lost);
 }
+
+/** Whether some of a suggestion's changes only strike words that others of them put in (KF D202). */
+const isMove = (ops: readonly SourceOp[]): boolean =>
+  ops.some(
+    ({ expectedOriginal, replacement }) =>
+      replacement === '' && ops.some((other) => takesOut(expectedOriginal, '', other.replacement)),
+  );
 
 /**
  * Whether `text` has what was cut in it, one word after another: pasted, an item can bring its list
@@ -250,6 +264,16 @@ const isPutBy = ({ words, put }: MovedWords, { replacement, ...edit }: Suggested
   replacement !== '' &&
   put.some((place) => isBeside(asEdit(place), asEdit(edit))) &&
   (hasMoved(replacement, words) || hasMoved(words, replacement));
+
+const isStruckAt = (edit: SuggestedEdit, { struck }: Pick<MovedWords, 'struck'>): boolean =>
+  edit.from < edit.to && struck.some((place) => clash(edit, asEdit(place)));
+
+/** The edits that strike the words of a move and those that put them in; none without both. */
+function bothOf<T extends SuggestedEdit>(move: MovedWords, edits: readonly T[]): T[] {
+  const come = edits.filter((edit) => isPutBy(move, edit));
+  const gone = edits.filter((edit) => !come.includes(edit) && isStruckAt(edit, move));
+  return gone.length > 0 && come.length > 0 ? [...gone, ...come] : [];
+}
 
 /** What was kept as held text, without what is none. */
 export const parseHeldTexts = (kept: unknown): HeldText[] =>
@@ -539,11 +563,30 @@ export class SuggestedText {
       this.stored().some((rev) => this.opsOf(rev).some((one) => isSameEdit(one, op)));
     if (ops.every(isStored)) return undefined;
     const isThere = this.isInBlocksOf({ from: ops[0]!.from, to: ops.at(-1)!.to });
-    const there = this.open()
-      .map((rev) => ({ ...rev, sourceOps: this.opsOf(rev).filter(isThere) }))
-      .filter((rev) => rev.sourceOps.length > 0);
+    // Of words moved, those struck and those put in are told apart one without the other (KF D202).
+    const parts = this.open().flatMap((rev) => {
+      const ops = this.opsOf(rev);
+      const both = isMove(ops)
+        ? [ops.filter((op) => !op.replacement), ops.filter((op) => op.replacement)]
+        : [ops];
+      return both
+        .filter((some) => some.some(isThere))
+        .map((some) => ({ ...rev, sourceOps: some.filter(isThere), all: some }));
+    });
+    const there: Revision[] = parts;
     const inText = there.filter((rev) => inDoc.has(rev.revisionId));
-    const asDrawn = untouchedOn(this.proj, this.relPath, doc, inText);
+    // As they were drawn, also in other blocks: their words are marked there too.
+    const isAsDrawn = untouchedOn(
+      this.proj,
+      this.relPath,
+      doc,
+      parts
+        .filter((rev) => inDoc.has(rev.revisionId))
+        .map(({ all, ...rev }) => {
+          const whole = { ...rev, sourceOps: all };
+          return isHydratableInlineRevision(whole, this.relPath, this.proj) ? whole : rev;
+        }),
+    );
     // Paragraphs or items joined: only the blocks change by it, no words are taken out.
     const ofBlocks = inText.filter(
       (rev) =>
@@ -562,11 +605,17 @@ export class SuggestedText {
       );
     let untouched = there
       .map((here) => ({ here, isOver: !inText.includes(here) }))
-      .filter(({ here, isOver }) => isOver || asDrawn.has(here.revisionId));
+      .filter(({ here, isOver }) => isOver || isAsDrawn(here));
     while (untouched.length > 0) {
       const opsOf = (some: typeof untouched) => some.flatMap(({ here }) => here.sourceOps);
       const inIt = untouched.filter(({ isOver }) => !isOver);
-      const without = withoutSuggestions(doc, new Set(inIt.map(({ here }) => here.revisionId)));
+      const idsOf = (isOfIt: (op: SourceOp) => boolean) =>
+        new Set(inIt.flatMap(({ here }) => (here.sourceOps.some(isOfIt) ? [here.revisionId] : [])));
+      const without = withoutSuggestions(
+        doc,
+        idsOf(({ replacement }) => replacement !== ''),
+        idsOf(({ from, to }) => from < to),
+      );
       const others = opsOf(untouched);
       const read = extractTrackedRuns(this.source, this.relPath, this.proj, without);
       const opsIn = (ofBlocks: boolean) =>
@@ -686,7 +735,7 @@ export class SuggestedText {
           struck: inNow(move.struck),
           put: inNow(move.put),
         })),
-        ...(cut ? { cut: { words: cut.words, struck: inNow(cut.struck) } } : {}),
+        ...(cut ? { cut: { ...cut, struck: inNow(cut.struck) } } : {}),
       };
     }
     this.movedIn.set(relPath, now);
@@ -699,14 +748,8 @@ export class SuggestedText {
    */
   private movesIn<T extends SuggestedEdit>(edits: readonly T[]): T[][] {
     const bothIn = (some: readonly T[]) => (move: MovedWords) => {
-      const come = some.filter((edit) => isPutBy(move, edit));
-      const gone = some.filter(
-        (edit) =>
-          edit.from < edit.to &&
-          !come.includes(edit) &&
-          move.struck.some((place) => clash(edit, asEdit(place))),
-      );
-      return gone.length > 0 && come.length > 0 ? [[...gone, ...come]] : [];
+      const both = bothOf(move, some);
+      return both.length > 0 ? [both] : [];
     };
     // Those typed in, or taken back, since they were stored.
     const changed = this.goneInto().filter(
@@ -760,6 +803,13 @@ export class SuggestedText {
             : words,
         this.source.slice(from, to),
       );
+    /** The most letters of the file struck in one stretch where a cut struck some. */
+    const lettersOf = (some: readonly SuggestedEdit[], struck: Place[]) =>
+      some
+        .filter((edit) => isStruckAt(edit, { struck }))
+        .flatMap(({ from, to, replacement }) => takenOut(this.source.slice(from, to), replacement))
+        .reduce((most, words) => Math.max(most, onlyWords(words).length), 0);
+    this.forgetMoves(before, after, made, lettersOf);
     const { moves, cut } = this.movesHere;
     /** Moved before, and what puts them in is another edit now, or none. */
     const again = moves.filter((move) => gone.some((edit) => isPutBy(move, edit)));
@@ -795,14 +845,12 @@ export class SuggestedText {
     // Where a format ends in what is cut, its end is put in again.
     if (onlyWords(removed) && !onlyWords(inserted)) {
       if (typing) return;
-      this.movesHere.cut = {
-        words: removed,
-        struck: [...made, ...again.flatMap((move) => move.struck)],
-      };
+      const struck = [...made, ...again.flatMap((move) => move.struck)];
+      this.movesHere.cut = { words: removed, struck, letters: lettersOf(after, struck) };
       return;
     }
     // A letter alone can be typed that was cut before.
-    if (!cut || cut.struck.length === 0 || (typing && inserted.length < 2)) return;
+    if (!cut || (typing && inserted.length < 2)) return;
     const put = made.filter(({ replacement }) => replacement !== '');
     // A few words can bring their list along.
     const alone = textChanges(text(before) ?? '', text(after) ?? '')
@@ -819,6 +867,33 @@ export class SuggestedText {
         before.some((edit) => isPutBy(move, edit)),
     );
     if (!isThere) moves.push({ words: cut.words, struck: cut.struck, put });
+  }
+
+  /**
+   * A move that was accepted, rejected or taken back is over, and so is a cut taken back: what is
+   * changed in those places later is no part of it. ⌘Z and ⌘⇧Z can bring one back, a new change
+   * cannot, so it is forgotten once one would.
+   */
+  private forgetMoves(
+    before: readonly SuggestedEdit[],
+    after: readonly SuggestedEdit[],
+    made: readonly SuggestedEdit[],
+    lettersOf: (edits: readonly SuggestedEdit[], struck: Place[]) => number,
+  ): void {
+    const here = this.movesHere;
+    const isThere = (move: MovedWords, edits: readonly SuggestedEdit[]) =>
+      bothOf(move, edits).length > 0 ||
+      // Or as one edit, with what else is changed between the two places.
+      edits.some((edit) => isPutBy(move, edit) && isStruckAt(edit, move));
+    here.moves = here.moves.filter(
+      (move) =>
+        !made.some((edit) => isPutBy(move, edit) || isStruckAt(edit, move)) ||
+        isThere(move, before) ||
+        !isThere(move, after),
+    );
+    const { cut } = here;
+    if (cut && (cut.letters === 0 || lettersOf(before, cut.struck) * 2 < cut.letters))
+      delete here.cut;
   }
 
   private editsOf(revisions: readonly Revision[]): SourceOp[] {
@@ -1002,6 +1077,12 @@ export class SuggestedText {
         const ops = this.opsOf(rev);
         // Words only taken out are struck.
         if (this.isIn(rev, given) || ops.every(isStruck)) continue;
+        // Moved out of their block, as both halves above: what is typed there next would be read as
+        // one change with them (KF D133).
+        const isOutOfBlock = (op: SourceOp) =>
+          isStruck(op) &&
+          !isHydratableInlineRevision({ ...rev, sourceOps: [op] }, this.relPath, this.proj);
+        if (isMove(ops) && ops.some(isOutOfBlock)) continue;
         // All of its changes or none: one alone would be there twice, in the text and over it. With
         // what is in the text already: a block has every change made in it (KF D143).
         const there = [...kept, ...drafts].filter((one) => this.isIn(one, given));

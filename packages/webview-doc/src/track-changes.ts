@@ -1602,40 +1602,57 @@ export function extractTrackedRuns(
 const idOfPending = (node: PMNode): string =>
   String((getPendingInsertMark(node) ?? getPendingDeleteMark(node))?.attrs.revisionId ?? '');
 
-/** The words `doc` marks as each suggestion's, struck and put in, with their formats, as they stand. */
+/** The words `doc` marks as each suggestion's, struck or put in, with their formats, as they stand. */
 function wordsMarked(doc: PMNode): Map<string, string> {
   const marked = new Map<string, { words: string; end: number; how: string }>();
   doc.descendants((node, pos) => {
     const id = node.isInline ? idOfPending(node) : '';
     if (!id) return;
-    const formats = getFormatMarks(node.marks).map((mark) => JSON.stringify(mark));
-    const how = [getPendingInsertMark(node) ? 'put' : 'struck', ...formats].join(' ');
-    const last = marked.get(id);
+    const key = `${getPendingInsertMark(node) ? 'put' : 'struck'} ${id}`;
+    const how = getFormatMarks(node.marks)
+      .map((mark) => JSON.stringify(mark))
+      .join(' ');
+    const last = marked.get(key);
     let words = last?.words ?? '';
     if (last?.end !== pos) words += '\n\n';
     if (last?.end !== pos || last.how !== how) words += `\n${how}\n`;
     words += node.isText ? node.text : String(node.attrs.raw ?? '');
-    marked.set(id, { words, end: pos + node.nodeSize, how });
+    marked.set(key, { words, end: pos + node.nodeSize, how });
   });
-  return new Map([...marked].map(([id, { words }]) => [id, words]));
+  return new Map([...marked].map(([key, { words }]) => [key, words]));
 }
 
-/** Those of some suggestions whose words are on the page as they were drawn there, by their ids. */
+/**
+ * Whether the words of one of `revisions` are on the page as they were drawn there: those it strikes
+ * and those it puts in, where it has both.
+ */
 export function untouchedOn(
   proj: ProjectionResult,
   relPath: string,
   doc: PMNode,
   revisions: Revision[],
-): Set<string> {
+): (rev: Revision) => boolean {
   const drawn = hydrateInlineRevisionsIntoDoc(proj.source, relPath, proj, revisions);
   const [before, now] = [wordsMarked(drawn.doc), wordsMarked(doc)];
-  // One that only cuts a paragraph has no words to tell it by.
-  return new Set([...before.keys()].filter((id) => before.get(id) === now.get(id)));
+  return ({ revisionId, sourceOps }) => {
+    const keys = [
+      ...(sourceOps.some((op) => op.from < op.to) ? [`struck ${revisionId}`] : []),
+      ...(sourceOps.some((op) => op.replacement) ? [`put ${revisionId}`] : []),
+    ];
+    // One that only cuts a paragraph has no words to tell it by.
+    return (
+      keys.some((key) => before.has(key)) && keys.every((key) => before.get(key) === now.get(key))
+    );
+  };
 }
 
-/** `doc` as it is without some of the suggestions marked in it. */
-export function withoutSuggestions(doc: PMNode, ids: ReadonlySet<string>): PMNode {
-  const isGone = (node: PMNode) => getPendingInsertMark(node) && ids.has(idOfPending(node));
+/** `doc` without the words some suggestions `put` in it, and with those some others `struck` whole. */
+export function withoutSuggestions(
+  doc: PMNode,
+  put: ReadonlySet<string>,
+  struck: ReadonlySet<string>,
+): PMNode {
+  const isGone = (node: PMNode) => getPendingInsertMark(node) && put.has(idOfPending(node));
   const blocks: PMNode[] = [];
   doc.forEach((block) => {
     const words = wordsOf(block, 0);
@@ -1643,7 +1660,7 @@ export function withoutSuggestions(doc: PMNode, ids: ReadonlySet<string>): PMNod
     if (block.isTextblock && words.length > 0 && words.every(({ node }) => isGone(node))) return;
     const inIt = new Set<string>();
     collectTouchedRevisionIdsFromNode(block, inIt);
-    if (![...inIt].some((id) => ids.has(id))) {
+    if (![...inIt].some((id) => put.has(id) || struck.has(id))) {
       blocks.push(block);
       return;
     }
@@ -1652,7 +1669,7 @@ export function withoutSuggestions(doc: PMNode, ids: ReadonlySet<string>): PMNod
         const kept: PMNode[] = [];
         container.forEach((child) => {
           if (isGone(child)) return;
-          kept.push(ids.has(idOfPending(child)) ? stripPendingDelete(child) : child);
+          kept.push(struck.has(idOfPending(child)) ? stripPendingDelete(child) : child);
         });
         return container.type.create(container.attrs, kept, container.marks);
       }),
