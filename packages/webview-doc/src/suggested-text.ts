@@ -1647,6 +1647,8 @@ export class SuggestedText {
         }),
       );
     }
+    // Taken back with ⌘Z: what is typed there since is none of its words (KF D205).
+    if (decided.status === 'rejected' && this.dropped.get(id) === 'undone') return undefined;
     if (decided.status === 'rejected')
       return byEach(
         lastFirst.map((op) => (edit) => {
