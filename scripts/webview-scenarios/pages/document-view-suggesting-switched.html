@@ -1,0 +1,153 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        answer,
+        caretIn,
+        deliver,
+        drawn,
+        isStored,
+        loadDoc,
+        settleHost,
+        showFile,
+        takeSyncs,
+        text as PAPER,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Another file and back while what was typed is being stored (KF D204): the host's answer is
+      // held until the scenario lets it go. Real keys. Invented content only.
+      await wait(300);
+      const OTHER = 'Another file has a line.\n\nIt has two.\n';
+      const nextSync = async () => {
+        for (let i = 0; i < 40; i++) {
+          const [sync] = takeSyncs();
+          if (sync) return sync;
+          await wait(50);
+        }
+        throw new Error('nothing was sent to be stored');
+      };
+      /** “quickly” typed in a file and on its way to be stored; `store` has the host answer. */
+      const storing = async (relPath) => {
+        await loadDoc(relPath, PAPER);
+        await caretIn('in half.', 'in half.'.length);
+        await type(' quickly');
+        const sync = await nextSync();
+        return {
+          store: async () => {
+            for (const msg of answer(sync)) deliver(msg);
+            await wait(100);
+          },
+          refuse: async () => {
+            const refused = sync.ops.map((_op, i) => i);
+            deliver({
+              type: 'suggest.synced',
+              syncId: sync.syncId,
+              created: [],
+              settled: [],
+              refused,
+            });
+            await wait(100);
+          },
+        };
+      };
+      const isShown = (words, when) =>
+        check(drawn().includes(`in half.{+${words}+}`), `${when}: ${visible(drawn())}`);
+      const nothingSent = (when) => {
+        const sent = takeSyncs();
+        check(sent.length === 0, `${when}: ${visible(sent)} was sent while one is being stored`);
+      };
+
+      scenario(
+        'KF-D204 original: another file and back, and only then the answer: the words are stored once',
+        async () => {
+          const { store } = await storing('d204-original.tex');
+          await showFile('d204-other.tex', OTHER);
+          await showFile('d204-original.tex', PAPER);
+          isShown(' quickly', 'back again');
+          await wait(1200);
+          nothingSent('back again');
+          await store();
+          await settleHost();
+          isStored('d204-original.tex', ['me: > quickly'], 'stored');
+          isShown(' quickly', 'stored');
+        },
+      );
+
+      scenario(
+        'KF-D204 v1: the answer comes while the other file is shown: the words are stored once, and what is typed there too',
+        async () => {
+          const { store } = await storing('d204-v1.tex');
+          await showFile('d204-v1-other.tex', OTHER);
+          await caretIn('a line.', 'a line.'.length);
+          await type(' Softly.');
+          await store();
+          await settleHost();
+          await showFile('d204-v1.tex', PAPER);
+          isShown(' quickly', 'back again');
+          await settleHost();
+          isStored('d204-v1.tex', ['me: > quickly'], 'back again');
+          isStored('d204-v1-other.tex', ['me: > Softly.'], 'in the other file');
+        },
+      );
+
+      scenario(
+        'KF-D204 v2: typed on before the other file, in it, and back again, all before the answer: nothing is lost, nothing is there twice',
+        async () => {
+          const { store } = await storing('d204-v2.tex');
+          await type(' now');
+          await showFile('d204-v2-other.tex', OTHER);
+          await caretIn('a line.', 'a line.'.length);
+          await type(' Softly.');
+          await showFile('d204-v2.tex', PAPER);
+          isShown(' quickly now', 'back again');
+          await caretIn('quickly now', 'quickly now'.length);
+          await type(' again');
+          nothingSent('typed on');
+          await store();
+          await settleHost();
+          isStored('d204-v2.tex', ['me: > quickly now again'], 'stored');
+          await showFile('d204-v2-other.tex', OTHER);
+          await settleHost();
+          isStored('d204-v2-other.tex', ['me: > Softly.'], 'in the other file');
+        },
+      );
+
+      scenario(
+        'KF-D204 v3: not stored after all, in either order: the words are kept, and stored once when they are sent again',
+        async () => {
+          for (const isBack of [false, true]) {
+            const file = `d204-v3-${isBack}.tex`;
+            const { refuse } = await storing(file);
+            await showFile('d204-v3-other.tex', OTHER);
+            if (!isBack) await refuse();
+            await showFile(file, PAPER);
+            isShown(' quickly', 'back again');
+            if (isBack) await refuse();
+            await settleHost();
+            isStored(file, ['me: > quickly'], isBack ? 'refused, back' : 'refused, away');
+          }
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>
