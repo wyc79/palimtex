@@ -511,6 +511,8 @@ export class DocumentRegistry {
     this.leave = () => resolve('later');
   });
   private isLeft = false;
+  /** The files the person is asked whether to save, or gave up; undefined: every one. */
+  private readonly askedToSave = new Set<string | undefined>();
   /** A file has one number while it stays the same; not on every network drive (KF D130). */
   private inodesTell = true;
   /** How time passes while a file is looked at; tests have their own. */
@@ -726,11 +728,12 @@ export class DocumentRegistry {
    * written over: without unsaved changes its text is taken, else the person is asked, and false
    * says that both stay as they are. `unasked`: nobody asked for this save, so nothing is asked
    * either; where the person has to say something first, it is false: a file another program
-   * changed, one that is gone, or one a late write may still come to.
+   * changed, one that is gone, one a late write may still come to, or one they are asked whether to
+   * save (`setAskedToSave`).
    */
   save(doc: TextDocumentImpl, { unasked = false } = {}): Promise<boolean> {
     // What the person did not save before the window closed, they may have given up.
-    if (unasked && this.isLeft) return Promise.resolve(false);
+    if (unasked && (this.isLeft || this.isAskedToSave(doc))) return Promise.resolve(false);
     const nth = ++doc.savesAsked;
     if (doc.saving++ === 0) this.clients?.saving?.(doc.uri, true);
     const saved = this.inTurn(doc.uri.toString(), () => this.write(doc, nth, unasked))
@@ -751,6 +754,21 @@ export class DocumentRegistry {
     );
     this.saves.add(over);
     return saved;
+  }
+
+  /**
+   * The person is asked whether to save a file, or, as the window closes, every one (no `uri`).
+   * Until that is over, which it never is for a window they close with Don't Save, only what they
+   * ask for is written, also when a save by itself waits in line already; one that is being
+   * written is written whole (KF D203).
+   */
+  setAskedToSave(isAsked: boolean, uri?: Uri): void {
+    if (isAsked) this.askedToSave.add(uri?.toString());
+    else this.askedToSave.delete(uri?.toString());
+  }
+
+  private isAskedToSave(doc: TextDocumentImpl): boolean {
+    return this.askedToSave.has(undefined) || this.askedToSave.has(doc.uri.toString());
   }
 
   /** The window is gone: once every file being saved is, with nobody left to ask. */
@@ -779,7 +797,7 @@ export class DocumentRegistry {
         if (doc.isLossy) throw new LettersMissingError();
         if (!isExact(doc.file)) throw new NotUtf8Error(doc.fileName);
       }
-      if (unasked && (!isThere || doc.changedElsewhere)) return false;
+      if (unasked && (!isThere || doc.changedElsewhere || this.isAskedToSave(doc))) return false;
       if (isThere && doc.changedElsewhere) {
         if (doc.isLeftAsIs && nth <= doc.leftAsIs!.upTo) return false;
         const kept = mayKeep && ((await this.clients?.keepsText?.(doc.uri)) ?? false);

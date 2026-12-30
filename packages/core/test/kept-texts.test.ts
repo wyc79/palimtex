@@ -52,6 +52,7 @@ import { findBlob } from '../src/snapshots/blobs.js';
 import { startClock, stopClock } from './support/clock.js';
 import { setRulesInFile } from './support/damage.js';
 import { damageLine, filesOfComputers, ownFile } from './support/history.js';
+import { MARKS, PASTED } from './support/pasted-copies.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const SYSTEM: EventActor = { kind: 'system', name: 'palimtex' };
@@ -785,4 +786,45 @@ describe('a kept text and what cleanups remove', () => {
     expect(restored.revisions.get(revisions[0]!.revisionId)!.sourceOps[0]!.from).toBe(secondKappa);
     expect(restored.comments.get(commentId)!.anchor.current.from).toBe(secondKappa);
   });
+
+  it.each(PASTED)(
+    'KF-D200 v6: marks on a copy pasted $where, whole or where it begins or ends, are on no words of the first after Put This Text Back',
+    async (paper_) => {
+      const dir = paper();
+      fs.writeFileSync(path.join(dir, INTRO), paper_.text);
+      const marks = Object.entries(MARKS).map(([what, [start, end]]) => {
+        const [from, to] = [paper_.at + start, paper_.at + end];
+        const kind = start === end ? 'insert' : 'replace';
+        const op = makeOp(paper_.text, INTRO, from, to, 'NEW', kind);
+        const { revisions } = proposeRevisions(dir, PERSON, {
+          revisions: [{ sourceOps: [op], explanation: what }],
+        });
+        const anchor = { relPath: INTRO, from, to };
+        const comment =
+          start === end ? undefined : createComment(dir, PERSON, { body: what, anchor });
+        return { what, from, id: revisions[0]!.revisionId, commentId: comment?.commentId };
+      });
+      const { replaced } = await putKeptTextBack(dir, PERSON, await keep(dir, INTRO, paper_.gone));
+      const isGone = () => {
+        const { revisions, comments } = readCurrentState(dir);
+        for (const { what, id, commentId } of marks) {
+          expect(revisions.get(id)!.status, what).toBe('conflicting');
+          if (commentId)
+            expect(comments.get(commentId)!.anchor.current.status, what).toBe('orphaned');
+        }
+      };
+      isGone();
+      checkRevisionsAgainstDisk(dir, { actor: SYSTEM });
+      isGone();
+      await putKeptTextBack(dir, PERSON, replaced.id);
+      const { revisions, comments } = readCurrentState(dir);
+      for (const { what, from, id, commentId } of marks) {
+        expect(revisions.get(id), what).toMatchObject({
+          status: 'pending',
+          sourceOps: [{ from }],
+        });
+        if (commentId) expect(comments.get(commentId)!.anchor.current.from, what).toBe(from);
+      }
+    },
+  );
 });

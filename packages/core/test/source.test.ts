@@ -8,12 +8,15 @@ import {
   type SourceOp,
   applyOps,
   buildDiffSourceOps,
+  createSourceAnchor,
+  followAnchor,
   invertOp,
   locateTextAnchor,
   makeOp,
   offsetToLineCol,
   offsetToOneBasedLineCol,
   partition,
+  rebaseAnchor,
   rebaseOp,
   tokenizeInline,
   withDollarSigns,
@@ -25,6 +28,7 @@ import { readingAt } from '../src/source/inline.js';
 import { changedMiddle, linePatch } from '../src/source/line-diff.js';
 import { opFits, replacementRangesOverlap, transformThrough } from '../src/source/ops.js';
 import { holdsWords } from '../src/source/partition.js';
+import { MARKS, PARA, PASTED } from './support/pasted-copies.js';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
 
@@ -883,5 +887,239 @@ describe('comparing texts line by line', () => {
       (opSecond as unknown as { occurrence?: { index: number; total: number } }).occurrence,
     );
     expect(locGone).toMatchObject({ status: 'not_found', confidence: 0, candidateCount: 0 });
+  });
+});
+
+describe('KF-D200 words marked in a pasted copy, whole or where it begins or ends', () => {
+  const papers = PASTED.flatMap((paper) =>
+    Object.entries(MARKS).map(([what, [start, end]]) => {
+      const [from, to] = [paper.at + start, paper.at + end];
+      const op = makeOp(paper.text, 'a.tex', from, to, 'NEW', start === end ? 'insert' : 'replace');
+      const anchor =
+        start === end ? undefined : createSourceAnchor('ANC-1', 'a.tex', paper.text, from, to);
+      return { ...paper, what: `${what}, ${paper.where}`, from, to, op, anchor };
+    }),
+  );
+  const isFound = ({ status }: { status: string }) => status === 'valid' || status === 'rebased';
+
+  it('are not found on another copy once their own is gone', () => {
+    for (const { what, gone, op, anchor } of papers) {
+      expect(isFound(rebaseOp(gone, op)), what).toBe(false);
+      expect(validateOp(gone, op).ok, what).toBe(false);
+      expect(() => applyOps(gone, [op]), what).toThrowError(OpError);
+      if (!anchor) continue;
+      expect(followAnchor(anchor, gone).current, what).toMatchObject({
+        status: 'orphaned',
+        confidence: 0,
+      });
+      expect(isFound(rebaseAnchor(anchor, gone).current), what).toBe(false);
+    }
+  });
+
+  it('nor when the file ends with the words the other copy follows at its start', () => {
+    const [above, below] = ['One.\n\n', 'Two.\n\nOne'];
+    const text = `${above}${PARA}\n\n${PARA}\n\n${below}`;
+    const at = text.lastIndexOf(PARA) + PARA.length;
+    const op = makeOp(text, 'a.tex', at, at, ' More.', 'insert');
+    expect(op.otherCopies).toEqual([{ from: -112, words: 'One' }]);
+    expect(rebaseOp(`${above}${PARA}\n\n${below}`, op).status).toBe('conflict');
+  });
+
+  it('are found while it stands: moved, with other words beside it, and once it is back', () => {
+    for (const { what, text, gone, from, op, anchor } of papers) {
+      const at = (now: string, wanted: number) => {
+        expect(rebaseOp(now, op).op?.from, what).toBe(wanted);
+        if (!anchor) return;
+        const { current } = followAnchor(anchor, now);
+        expect(current, what).toMatchObject({ status: 'valid', confidence: 1, from: wanted });
+      };
+      at(text, from);
+      at(`Typed above.\n\n${text}`, from + 14);
+      at(`${text}Typed below.\n`, from);
+      if (anchor)
+        expect(followAnchor(followAnchor(anchor, gone), text).current, what).toMatchObject({
+          from,
+        });
+    }
+  });
+
+  it('are recorded with what stands where the other copy ends; words that stand once are not', () => {
+    const [{ text, at }] = PASTED as [(typeof PASTED)[number]];
+    const mark = (from: number, to: number) => {
+      const { occurrence, otherCopies } = makeOp(text, 'a.tex', from, to, '', 'delete');
+      const { historical, current } = createSourceAnchor('ANC-1', 'a.tex', text, from, to);
+      for (const kept of [historical, current])
+        expect([kept.occurrence, kept.otherCopies]).toEqual([occurrence, otherCopies]);
+      return { occurrence, otherCopies };
+    };
+    const [last, middle] = [text.lastIndexOf('tau'), text.lastIndexOf('kappa')];
+    const above = { words: '\\section{Intro}' };
+    expect(mark(at, at + 5)).toEqual({
+      occurrence: undefined,
+      otherCopies: [{ from: -17, ...above }],
+    });
+    expect(mark(last, last + 3).otherCopies).toEqual([{ from: -111, ...above }]);
+    expect(mark(middle, middle + 5)).toEqual({
+      occurrence: { index: 1, total: 2 },
+      otherCopies: undefined,
+    });
+    // The first of the two is told by what follows the second.
+    const first = text.indexOf('Alpha');
+    expect(mark(first, first + 5).otherCopies).toEqual([
+      { from: PARA.length + 2, words: '\\section{Outro}\n' },
+    ]);
+    const outro = text.indexOf('Outro');
+    expect(Object.keys(makeOp(text, 'a.tex', outro, outro + 5, 'End', 'replace'))).not.toContain(
+      'otherCopies',
+    );
+  });
+
+  it('are told by the other copy as it is now, reworded since; one recorded without that, as before', () => {
+    const [{ text, at }] = PASTED as [(typeof PASTED)[number]];
+    const from = text.lastIndexOf('tau');
+    const op = makeOp(text, 'a.tex', from, from + 12, 'NEW', 'replace');
+    const anchor = createSourceAnchor('ANC-1', 'a.tex', text, from, from + 12);
+    // The first one begins otherwise now: the copy is where it was, and that is noted.
+    const reworded = text.replace('Alpha beta', 'Omega zeta');
+    const now = rebaseOp(reworded, op);
+    expect(now).toMatchObject({ status: 'rebased', confidence: 1, op: { from } });
+    const followed = followAnchor(anchor, reworded);
+    expect(followed.current).toMatchObject({ status: 'valid', confidence: 1, from });
+    expect(followed.current.otherCopies).toEqual(now.op!.otherCopies);
+    expect(rebaseOp(reworded, now.op!).status).toBe('valid');
+    expect(followAnchor(followed, reworded)).toBe(followed);
+    const gone = reworded.slice(0, at) + reworded.slice(at + PARA.length + 2);
+    expect(rebaseOp(gone, now.op!).status).toBe('conflict');
+    expect(followAnchor(followed, gone).current.status).toBe('orphaned');
+
+    const { otherCopies, ...older } = op;
+    expect(otherCopies).toHaveLength(1);
+    expect(rebaseOp(PASTED[0]!.gone, older)).toMatchObject({
+      status: 'rebased',
+      op: { from: PASTED[0]!.gone.indexOf('tau') },
+    });
+  });
+
+  it('are still theirs when both copies are made to read the same further on', () => {
+    const figure = (file: string) =>
+      `\\begin{figure}[ht]\n\\includegraphics[width=0.8\\textwidth]{${file}}\n\\caption{The kettle at noon, drawn from memory.}\n\\end{figure}\n\n`;
+    const text = `One.\n\n${figure('lamp')}Two.\n\n${figure('dial')}Three.\n`;
+    const from = text.lastIndexOf('ht');
+    const op = makeOp(text, 'a.tex', from, from + 2, 't', 'replace');
+    const anchor = createSourceAnchor('ANC-1', 'a.tex', text, from, from + 2);
+    expect(op.otherCopies).toHaveLength(1);
+    const same = text.replace('dial', 'lamp');
+    expect(rebaseOp(same, op).op?.from).toBe(from);
+    expect(followAnchor(anchor, same).current).toMatchObject({ status: 'valid', from });
+  });
+
+  it('are found as before the record was kept, whatever is typed, copied and taken out (property)', () => {
+    const vocabulary =
+      'the kettle timer lamp sings a yard before noon of red bell rope kept while rain shows under slow model'.split(
+        ' ',
+      );
+    const words = (minLength: number, maxLength: number) =>
+      fc.shuffledSubarray(vocabulary, { minLength, maxLength }).map((list) => `${list.join(' ')}.`);
+    const blocks = fc.array(
+      fc.oneof(
+        words(6, 20),
+        words(1, 3).map((title) => `\\section{${title}}`),
+      ),
+      { minLength: 2, maxLength: 6 },
+    );
+    const chosen = fc.record({
+      blocks,
+      copied: fc.nat(),
+      to: fc.nat(),
+      hasCopy: fc.boolean(),
+      isFirst: fc.boolean(),
+      cut: fc.tuple(fc.nat(), fc.nat(5)),
+      side: fc.constantFrom('whole', 'start', 'end', 'inside'),
+      what: fc.constantFrom('typed', 'struck', 'other gone', 'own gone'),
+      where: fc.nat(),
+    });
+    const joined = (parts: readonly string[]) => `${parts.join('\n\n')}\n`;
+    const startOf = (parts: readonly string[], n: number) =>
+      parts.slice(0, n).reduce((at, part) => at + part.length + 2, 0);
+    let [copies, same] = [0, 0];
+    fc.assert(
+      fc.property(chosen, (drawn) => {
+        const { hasCopy, isFirst, side, what } = drawn;
+        const parts = [...drawn.blocks];
+        let own = drawn.copied % parts.length;
+        const unit = parts[own]!;
+        let other: number | undefined;
+        if (hasCopy) {
+          const put = drawn.to % (parts.length + 1);
+          parts.splice(put, 0, unit);
+          const both = [put, put <= own ? own + 1 : own].sort((a, b) => a - b);
+          [own, other] = isFirst ? [both[0]!, both[1]!] : [both[1]!, both[0]!];
+        }
+        const places = [...unit.matchAll(/[a-z]+/g)].map((m) => [m.index, m.index + m[0].length]);
+        const i = drawn.cut[0] % places.length;
+        const j = Math.min(places.length - 1, i + drawn.cut[1]);
+        const [start, end] = [
+          side === 'whole' || side === 'start' ? 0 : places[i]![0]!,
+          side === 'whole' || side === 'end' ? unit.length : places[j]![1]!,
+        ];
+        const text = joined(parts);
+        const from = startOf(parts, own) + start;
+        const to = startOf(parts, own) + end;
+        const op = makeOp(text, 'a.tex', from, to, 'NEW', 'replace');
+        const anchor = createSourceAnchor('ANC-1', 'a.tex', text, from, to);
+
+        const without = (n: number) => joined(parts.filter((_, k) => k !== n));
+        let now = text;
+        let truth: number | undefined = from;
+        if (what === 'own gone') [now, truth] = [without(own), undefined];
+        else if (what === 'other gone' && other !== undefined) {
+          now = without(other);
+          if (other < own) truth = from - unit.length - 2;
+        } else {
+          const all = [...text.matchAll(/[a-z]+/g)].filter(
+            (m) => m.index + m[0].length < from || m.index > to,
+          );
+          if (all.length === 0) return;
+          const word = all[drawn.where % all.length]!;
+          const [gone, put] = what === 'struck' ? [word[0].length, ''] : [0, 'warm '];
+          now = text.slice(0, word.index) + put + text.slice(word.index + gone);
+          if (word.index < from) truth = from + put.length - gone;
+        }
+
+        // As it was: the same mark without the record.
+        const { otherCopies, ...olderOp } = op;
+        const olderAnchor = structuredClone(anchor);
+        delete olderAnchor.historical.otherCopies;
+        delete olderAnchor.current.otherCopies;
+        const [was, is] = [rebaseOp(now, olderOp), rebaseOp(now, op)];
+        const wasOn = followAnchor(olderAnchor, now).current;
+        const isOn = followAnchor(anchor, now).current;
+        if (!otherCopies) {
+          expect(is).toEqual(was);
+          expect(isOn).toEqual(wasOn);
+          return;
+        }
+        copies += 1;
+        if (truth === undefined) {
+          // One of fewer letters is no copy: any text repeats such.
+          if (other === undefined || unit.length < 20) return;
+          const onOther = startOf(parts, other) + start - (own < other ? unit.length + 2 : 0);
+          expect(is.op?.from).not.toBe(onOther);
+          if (isOn.from === onOther) expect(isOn.confidence).toBeLessThan(0.95);
+          return;
+        }
+        // Letter for letter what is left when its own copy goes: nobody can tell.
+        if (other !== undefined && now === without(own)) {
+          same += 1;
+          return;
+        }
+        if (was.op?.from === truth) expect(is.op?.from).toBe(truth);
+        if (wasOn.status !== 'orphaned' && wasOn.from === truth)
+          expect([isOn.from, isOn.confidence]).toEqual([truth, wasOn.confidence]);
+      }),
+      { numRuns: 3000 },
+    );
+    expect(copies).toBeGreaterThan(500);
+    expect(same).toBeGreaterThan(20);
   });
 });

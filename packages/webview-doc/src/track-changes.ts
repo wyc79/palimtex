@@ -1602,40 +1602,104 @@ export function extractTrackedRuns(
 const idOfPending = (node: PMNode): string =>
   String((getPendingInsertMark(node) ?? getPendingDeleteMark(node))?.attrs.revisionId ?? '');
 
-/** The words `doc` marks as each suggestion's, struck and put in, with their formats, as they stand. */
+/** The words the page shows put in and those it shows struck, each stretch by itself. */
+export function marksIn(doc: PMNode): { put: string[]; struck: string[] } {
+  const marks = { put: [] as string[], struck: [] as string[] };
+  let last: { end: number; kind: 'put' | 'struck' } | undefined;
+  doc.descendants((node, pos) => {
+    if (!node.isInline) return;
+    const isPut = getPendingInsertMark(node) !== undefined;
+    if (!isPut && !getPendingDeleteMark(node)) return;
+    const kind = isPut ? 'put' : 'struck';
+    const words = node.isText ? node.text! : String(node.attrs.raw ?? '');
+    const all = marks[kind];
+    if (last?.end === pos && last.kind === kind) all.push(all.pop()! + words);
+    else all.push(words);
+    last = { end: pos + node.nodeSize, kind };
+  });
+  return marks;
+}
+
+/**
+ * Words only put in, or only struck, between two that begin or end alike, where the page has them
+ * marked: a space and a word, or the word and the space after it, make the same text.
+ */
+export function asMarked(
+  source: string,
+  op: SourceOp,
+  { put, struck }: { put: readonly string[]; struck: readonly string[] },
+): SourceOp {
+  if (op.from < op.to && op.replacement) return op;
+  const marked = op.replacement ? put : struck;
+  const places = [-1, 1].flatMap((by) => {
+    let { from, to } = op;
+    let words = op.replacement || op.expectedOriginal;
+    const all = [{ from, to, words }];
+    for (;;) {
+      const passed = by < 0 ? source[from - 1] : source[to];
+      if (!passed || passed !== (by < 0 ? words.at(-1) : words[0]) || all.length > words.length)
+        return all;
+      words = by < 0 ? passed + words.slice(0, -1) : words.slice(1) + passed;
+      [from, to] = [from + by, to + by];
+      all.push({ from, to, words });
+    }
+  });
+  const place = places.find(({ words }) => marked.includes(words));
+  if (!place || place.from === op.from) return op;
+  return makeOp(source, op.relPath, place.from, place.to, op.replacement && place.words, op.kind);
+}
+
+/** The words `doc` marks as each suggestion's, struck or put in, with their formats, as they stand. */
 function wordsMarked(doc: PMNode): Map<string, string> {
   const marked = new Map<string, { words: string; end: number; how: string }>();
   doc.descendants((node, pos) => {
     const id = node.isInline ? idOfPending(node) : '';
     if (!id) return;
-    const formats = getFormatMarks(node.marks).map((mark) => JSON.stringify(mark));
-    const how = [getPendingInsertMark(node) ? 'put' : 'struck', ...formats].join(' ');
-    const last = marked.get(id);
+    const key = `${getPendingInsertMark(node) ? 'put' : 'struck'} ${id}`;
+    const how = getFormatMarks(node.marks)
+      .map((mark) => JSON.stringify(mark))
+      .join(' ');
+    const last = marked.get(key);
     let words = last?.words ?? '';
     if (last?.end !== pos) words += '\n\n';
     if (last?.end !== pos || last.how !== how) words += `\n${how}\n`;
     words += node.isText ? node.text : String(node.attrs.raw ?? '');
-    marked.set(id, { words, end: pos + node.nodeSize, how });
+    marked.set(key, { words, end: pos + node.nodeSize, how });
   });
-  return new Map([...marked].map(([id, { words }]) => [id, words]));
+  return new Map([...marked].map(([key, { words }]) => [key, words]));
 }
 
-/** Those of some suggestions whose words are on the page as they were drawn there, by their ids. */
+/**
+ * Whether the words of one of `revisions` are on the page as they were drawn there: those it strikes
+ * and those it puts in, where it has both.
+ */
 export function untouchedOn(
   proj: ProjectionResult,
   relPath: string,
   doc: PMNode,
   revisions: Revision[],
-): Set<string> {
+): (rev: Revision) => boolean {
   const drawn = hydrateInlineRevisionsIntoDoc(proj.source, relPath, proj, revisions);
   const [before, now] = [wordsMarked(drawn.doc), wordsMarked(doc)];
-  // One that only cuts a paragraph has no words to tell it by.
-  return new Set([...before.keys()].filter((id) => before.get(id) === now.get(id)));
+  return ({ revisionId, sourceOps }) => {
+    const keys = [
+      ...(sourceOps.some((op) => op.from < op.to) ? [`struck ${revisionId}`] : []),
+      ...(sourceOps.some((op) => op.replacement) ? [`put ${revisionId}`] : []),
+    ];
+    // One that only cuts a paragraph has no words to tell it by.
+    return (
+      keys.some((key) => before.has(key)) && keys.every((key) => before.get(key) === now.get(key))
+    );
+  };
 }
 
-/** `doc` as it is without some of the suggestions marked in it. */
-export function withoutSuggestions(doc: PMNode, ids: ReadonlySet<string>): PMNode {
-  const isGone = (node: PMNode) => getPendingInsertMark(node) && ids.has(idOfPending(node));
+/** `doc` without the words some suggestions `put` in it, and with those some others `struck` whole. */
+export function withoutSuggestions(
+  doc: PMNode,
+  put: ReadonlySet<string>,
+  struck: ReadonlySet<string>,
+): PMNode {
+  const isGone = (node: PMNode) => getPendingInsertMark(node) && put.has(idOfPending(node));
   const blocks: PMNode[] = [];
   doc.forEach((block) => {
     const words = wordsOf(block, 0);
@@ -1643,7 +1707,7 @@ export function withoutSuggestions(doc: PMNode, ids: ReadonlySet<string>): PMNod
     if (block.isTextblock && words.length > 0 && words.every(({ node }) => isGone(node))) return;
     const inIt = new Set<string>();
     collectTouchedRevisionIdsFromNode(block, inIt);
-    if (![...inIt].some((id) => ids.has(id))) {
+    if (![...inIt].some((id) => put.has(id) || struck.has(id))) {
       blocks.push(block);
       return;
     }
@@ -1652,7 +1716,7 @@ export function withoutSuggestions(doc: PMNode, ids: ReadonlySet<string>): PMNod
         const kept: PMNode[] = [];
         container.forEach((child) => {
           if (isGone(child)) return;
-          kept.push(ids.has(idOfPending(child)) ? stripPendingDelete(child) : child);
+          kept.push(struck.has(idOfPending(child)) ? stripPendingDelete(child) : child);
         });
         return container.type.create(container.attrs, kept, container.marks);
       }),
@@ -1759,6 +1823,78 @@ export function besideStored(source: string, edit: SourceOp, stored: SourceOp): 
     );
   if (sides.some((side) => leavesHalf(source, [side]))) return [edit];
   return [stored, ...sides].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+/**
+ * `edits` of the file, read from a page that shows it with `stored` made already: each of those, as
+ * it is or with what is changed in its words or right beside them, and every other change by itself.
+ * A join strikes words in one place and puts them in in another, so such a page is compared with the
+ * text the join makes, not with the file (KF D202). Undefined when that does not tell them apart.
+ */
+export function besideMade(
+  source: string,
+  edits: readonly SourceOp[],
+  stored: readonly SourceOp[],
+): SourceOp[] | undefined {
+  const all = [...edits, ...stored];
+  const from = Math.min(...all.map((op) => op.from));
+  const to = Math.max(...all.map((op) => op.to));
+  const was = redoneIn(source, from, to, stored);
+  const now = redoneIn(source, from, to, edits);
+  if (was === undefined || now === undefined) return undefined;
+  // Where `was` has the words of each stored one, and how much further on the file is around them.
+  let after = from;
+  const made = [...stored]
+    .sort((a, b) => a.from - b.from || a.to - b.to)
+    .map((op) => {
+      const [start, before] = [op.from - after, after];
+      after += op.to - op.from - op.replacement.length;
+      return { op, start, end: start + op.replacement.length, before, after };
+    });
+  type Made = (typeof made)[number];
+  const groups: { changes: TextChange[]; its: Made[] }[] = [];
+  for (const change of textChanges(was, now)) {
+    const end = change.from + change.removed.length;
+    const its = made.filter((one) => one.start <= end && change.from <= one.end);
+    const last = groups.at(-1);
+    if (last && its.some((one) => last.its.includes(one))) {
+      last.changes.push(change);
+      last.its.push(...its.filter((one) => !last.its.includes(one)));
+    } else groups.push({ changes: [change], its });
+  }
+  const furtherAt = (at: number) => made.filter((one) => one.end <= at).at(-1)?.after ?? from;
+  const opOf = ({ changes, its }: (typeof groups)[number]): SourceOp => {
+    const [first, last] = [changes[0]!, changes.at(-1)!];
+    const start = Math.min(first.from, ...its.map((one) => one.start));
+    const end = Math.max(last.from + last.removed.length, ...its.map((one) => one.end));
+    const words = applyTextChanges(
+      was.slice(start, end),
+      changes.map((change) => ({ ...change, from: change.from - start })),
+    );
+    const [begin, stop] = [
+      start + (its[0]?.before ?? furtherAt(first.from)),
+      end + (its.at(-1)?.after ?? furtherAt(first.from)),
+    ];
+    const kind = begin === stop ? 'insert' : words ? 'replace' : 'delete';
+    return makeOp(source, all[0]!.relPath, begin, stop, words, kind);
+  };
+  // Half of a pair goes with the other half: bold is put before some words and after them.
+  for (let i = 0; i < groups.length;) {
+    if (!leavesHalf(source, [opOf(groups[i]!)])) {
+      i += 1;
+      continue;
+    }
+    const next = groups[i + 1];
+    const isBeside = next && groups[i]!.its.length === 0 && next.its.length === 0;
+    if (!isBeside || furtherAt(groups[i]!.changes[0]!.from) !== furtherAt(next.changes[0]!.from))
+      return undefined;
+    groups[i]!.changes.push(...next.changes);
+    groups.splice(i + 1, 1);
+  }
+  const touched = groups.flatMap(({ its }) => its);
+  return [...made.filter((one) => !touched.includes(one)).map(({ op }) => op), ...groups.map(opOf)]
+    .filter((op) => op.expectedOriginal !== op.replacement)
+    .sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
 /** An edit that leaves the words it is on and puts others in before or after them, as those alone. */
@@ -1879,6 +2015,8 @@ export function planSuggestingSync(
     /** Those this view had stored; when it is not said, all are. */
     own?: ReadonlySet<string>;
     runs?: readonly ExtractedTrackedRun[];
+    /** Words moved: each the edits that strike them and put them in, which are one suggestion. */
+    moved?: readonly (readonly SuggestedEdit[])[];
   } = {},
 ): SuggestingSyncPlan {
   const extractedRuns = [
@@ -1887,10 +2025,18 @@ export function planSuggestingSync(
   ];
   /** Whether this view had a suggestion stored. */
   const isOwn = (id: string) => beside.own?.has(id) ?? true;
+  const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
+  /** Whether a suggestion only strikes, or only puts in, what is moved: the cut, stored before. */
+  const isHalfMoved = (rev: Revision) =>
+    (beside.moved ?? []).some((edits) => {
+      const its = edits.filter((edit) => opsOf(rev).some((op) => isSameEdit(op, edit)));
+      return its.length > 0 && its.length < edits.length;
+    });
   const ownedIds = new Set([
     ...hydratedRevisionIds,
     ...(sessionTrackedRevisionIds ?? []),
     ...(beside.dropped?.keys() ?? []),
+    ...currentRevisions.filter(isHalfMoved).map((rev) => rev.revisionId),
   ]);
   // Already in the file (KF D25): no mark to match, and not rejected for having none.
   const candidateRevs = currentRevisions.filter((r) => {
@@ -1911,10 +2057,9 @@ export function planSuggestingSync(
   const syncOps: SuggestSyncAction[] = [];
   const matchedRevIds = new Set<string>();
 
-  const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
   // A stored suggestion whose edits all stand is as it was: no other edit takes its place.
   for (const rev of candidateRevs) {
-    if (beside.dropped?.has(rev.revisionId)) continue;
+    if (beside.dropped?.has(rev.revisionId) || isHalfMoved(rev)) continue;
     const stands = (op: SourceOp) => extractedRuns.some((run) => isSameEdit(run.op, op));
     if (opsOf(rev).length > 0 && opsOf(rev).every(stands)) matchedRevIds.add(rev.revisionId);
   }
@@ -2020,6 +2165,25 @@ export function planSuggestingSync(
       }
     toStore.push({ suggestions, matches });
   }
+  // Words moved are struck and put in by one suggestion: either half alone would lose them, or have
+  // them twice (KF D202).
+  for (const edits of beside.moved ?? []) {
+    const isOfIt = (run: ExtractedTrackedRun) => edits.some((edit) => isSameEdit(edit, run.op));
+    const its = toStore.filter(({ suggestions }) => suggestions.flat().some(isOfIt));
+    const [first, ...others] = its;
+    if (!first) continue;
+    const all = its.flatMap(({ suggestions }) => suggestions);
+    first.suggestions = [
+      all.filter((runs) => runs.some(isOfIt)).flat(),
+      ...all.filter((runs) => !runs.some(isOfIt)),
+    ];
+    first.matches.push(...others.flatMap(({ matches }) => matches));
+    toStore = toStore.filter((one) => !others.includes(one));
+  }
+  const isMoved = (runs: readonly ExtractedTrackedRun[]) =>
+    beside.moved?.some((edits) =>
+      edits.every((edit) => runs.some((run) => isSameEdit(run.op, edit))),
+    ) ?? false;
   // One that leaves half of a pair goes with those that take out, or put in, the other half. What
   // has none is stored without the blocks the half is in, which stay as they were stored.
   const opsIn = (some: readonly ExtractedTrackedRun[][]) => some.flat().map(({ op }) => op);
@@ -2031,6 +2195,8 @@ export function planSuggestingSync(
   const withoutHeld = ({ suggestions, matches }: ToStore): ToStore | undefined => {
     const before = matches.flatMap(opsOf);
     const left = suggestions
+      // Nor is a move without the words it puts in.
+      .filter((runs) => !isMoved(runs) || !runs.some((run) => leavesHalf(source, [run.op])))
       .map((runs) =>
         runs.flatMap((run) => {
           if (!leavesHalf(source, [run.op])) return [run];
@@ -2081,7 +2247,7 @@ export function planSuggestingSync(
   for (const [i, { suggestions, matches }] of toStore.entries()) {
     const revisions = suggestions.map((runs) => ({
       sourceOps: runs.map(({ op }) => op).sort((a, b) => a.from - b.from),
-      explanation: `Suggested ${runs[0]!.op.kind} in ${relPath}`,
+      explanation: `Suggested ${isMoved(runs) ? 'move' : runs[0]!.op.kind} in ${relPath}`,
     }));
     if (matches.length >= 1) {
       syncOps.push({

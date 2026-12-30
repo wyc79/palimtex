@@ -427,6 +427,44 @@
         );
       });
 
+      scenario(
+        'KF-D202 v31: in VS Code too, a sentence moved is one card with its words once',
+        async () => {
+          const relPath = 'src/article.tex';
+          const rev = {
+            revisionId: 'REV-050',
+            batchId: 'BATCH-005',
+            status: 'pending',
+            explanation: `Suggested move in ${relPath}`,
+            commentIds: [],
+            citedHistoryIds: [],
+            verificationFindings: [],
+            diffPreview: '-The pot was cold.\n+The pot was cold.',
+            changes: [
+              { relPath, removed: ' The pot was cold.', inserted: '' },
+              { relPath, removed: '', inserted: ' The pot was cold.' },
+            ],
+            suggestedBy: { name: 'ana', agent: false },
+            updatedAt: '2026-12-01T00:00:00Z',
+            documents: [relPath],
+          };
+          const batch = {
+            batchId: 'BATCH-005',
+            name: 'Typed',
+            origin: 'manual_suggesting',
+            provenance: { author: 'ana', createdAt: '2026-12-01T00:00:00Z' },
+            status: 'open',
+            revisions: [rev],
+          };
+          const shown = { ...snapshot, me: 'ana', pendingBatches: [batch] };
+          window.postMessage({ type: 'sidebar.snapshot', snapshot: shown }, '*');
+          await wait(50);
+          const card = body.querySelector('[data-revision-id="REV-050"]');
+          check(card.innerText.includes('Moved: The pot was cold.'), card.innerText);
+          check(card.innerText.split('The pot was cold.').length === 2, 'its words twice');
+        },
+      );
+
       await finish();
     </script>
   </body>

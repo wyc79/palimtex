@@ -52,6 +52,8 @@ import {
   writeAs01,
 } from '../../core/test/support/history.js';
 import { full, plain, plainIds } from '../../core/test/support/numbers.js';
+import { MOVES, WAYS, movedPaper } from '../../webview-doc/test/support/moves.js';
+import { FILE, Suggesting } from '../../webview-doc/test/support/suggesting.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -6259,4 +6261,48 @@ describe('KF-D197 a paper of 0.1 converted by `palimtex history convert`', () =>
     },
     120_000,
   );
+});
+
+describe('KF-D202 words moved in Document View are one suggestion, which the CLI accepts and rejects whole', () => {
+  /** What Document View stores for a move, in a paper on disk. */
+  function moved(move: (typeof MOVES)[number], way: (typeof WAYS)[number][1]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-'));
+    tempDirs.push(dir);
+    const root = `\\documentclass{article}\n\\begin{document}\n\\input{${FILE}}\n\\end{document}\n`;
+    fs.writeFileSync(path.join(dir, 'main.tex'), root);
+    fs.writeFileSync(path.join(dir, FILE), move.paper);
+    initProject(dir, { rootTex: 'main.tex' });
+    const view = way(new Suggesting(move.paper).select(move.words), move.after).stored();
+    const open = view.revisions.filter(({ status }) => status === 'pending');
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'human', name: 'ana' },
+      {
+        origin: 'manual_suggesting',
+        revisions: open.map(({ sourceOps, explanation }) => ({ sourceOps, explanation })),
+      },
+    );
+    return { dir, ids: revisions.map((rev) => rev.revisionId) };
+  }
+  const read = (dir: string) => fs.readFileSync(path.join(dir, FILE), 'utf8');
+
+  it.each(MOVES)('v18: a sentence $name', (move) => {
+    const byPerson = moved(move, WAYS[1]![1]);
+    expect(byPerson.ids).toHaveLength(1);
+    data(cli(byPerson.dir, 'revisions', 'accept', byPerson.ids[0]!, '--human-confirm'));
+    expect(read(byPerson.dir)).toBe(movedPaper(move));
+
+    const byAgent = moved(move, WAYS[2]![1]);
+    expect(byAgent.ids).toHaveLength(1);
+    const asked = ['--on-behalf-of', 'ana', '--instruction', 'accept the move'];
+    const agent = ['--actor-kind', 'agent', '--author', 'review-agent', ...asked];
+    data(cli(byAgent.dir, 'revisions', 'accept', byAgent.ids[0]!, ...agent));
+    expect(read(byAgent.dir)).toBe(movedPaper(move));
+  });
+
+  it('v19: rejected, it stays where it was', () => {
+    const { dir, ids } = moved(MOVES[1]!, WAYS[0]![1]);
+    data(cli(dir, 'revisions', 'reject', ids[0]!, '--author', 'ana'));
+    expect(read(dir)).toBe(MOVES[1]!.paper);
+  });
 });

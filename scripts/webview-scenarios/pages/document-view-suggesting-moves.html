@@ -1,0 +1,223 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        accept,
+        acceptAll,
+        activeOn,
+        answerAfter,
+        caretIn,
+        changeText,
+        deliver,
+        drawn,
+        editor,
+        loadDoc,
+        press,
+        select,
+        settleHost,
+        stateUpdate,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // A sentence of a list moved in Suggesting, by cut and paste and with the mouse (KF D202): one
+      // suggestion, accepted or rejected whole. Invented content only.
+      await wait(300);
+      const PAPER = [
+        'Before it.',
+        '',
+        '\\begin{itemize}',
+        '  \\item The kettle sang. The pot was cold. Nobody looked.',
+        '  \\item Two pans hung by the door.',
+        '\\end{itemize}',
+        '',
+        'The end came late.',
+        '',
+      ].join('\n');
+      const POT = ' The pot was cold.';
+      const movedAfter = (words) => PAPER.replace(POT, '').replace(words, words + POT);
+      const clipboard = (kind, clipboardData) => {
+        const event = { clipboardData, bubbles: true, cancelable: true };
+        editor().dispatchEvent(new ClipboardEvent(kind, event));
+        return clipboardData;
+      };
+      const cutAndPaste = async (words, after, meanwhile = async () => {}) => {
+        await select(words);
+        const data = clipboard('cut', new DataTransfer());
+        await meanwhile();
+        await caretIn(after, after.length);
+        clipboard('paste', data);
+        await wait(60);
+      };
+      /** The words selected taken with the mouse and let go right after others. */
+      const drag = async (words, after) => {
+        await select(words);
+        const { left, top, height } = getSelection().getRangeAt(0).getClientRects()[0];
+        const dataTransfer = new DataTransfer();
+        const fire = (kind, x, y) => {
+          const event = { dataTransfer, bubbles: true, cancelable: true, clientX: x, clientY: y };
+          document.elementFromPoint(x, y).dispatchEvent(new DragEvent(kind, event));
+        };
+        fire('dragstart', left + 12, top + height / 2);
+        const walker = document.createTreeWalker(editor(), NodeFilter.SHOW_TEXT);
+        while (walker.nextNode() && !walker.currentNode.data.includes(after));
+        const last = document.createRange();
+        const end = walker.currentNode.data.indexOf(after) + after.length;
+        last.setStart(walker.currentNode, end - 1);
+        last.setEnd(walker.currentNode, end);
+        const to = last.getBoundingClientRect();
+        const at = [to.right - 0.5, to.top + to.height / 2];
+        fire('dragover', ...at);
+        fire('drop', ...at);
+        fire('dragend', ...at);
+        await wait(60);
+      };
+      /** One suggestion is open, and with it the paper is `expected`. */
+      const isOne = (relPath, expected, when) => {
+        const open = activeOn(relPath);
+        const edits = open.map((rev) =>
+          rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`),
+        );
+        check(open.length === 1, `${when}: ${open.length} suggestions, ${visible(edits)}`);
+        const made = [...open[0].sourceOps]
+          .sort((a, b) => b.from - a.from)
+          .reduce((all, op) => all.slice(0, op.from) + op.replacement + all.slice(op.to), PAPER);
+        check(made === expected, `${when}, accepted: ${visible(made)}`);
+        return open[0];
+      };
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const plain = () => editor().textContent;
+
+      for (const [name, move] of [
+        ['v24: a sentence cut and pasted in the item below', cutAndPaste],
+        [
+          'v25: the same, with the cut stored before it is pasted',
+          (words, after) => cutAndPaste(words, after, settleHost),
+        ],
+        ['v26: a sentence dragged to the item below', drag],
+      ])
+        scenario(`KF-D202 ${name} is one suggestion, accepted whole`, async () => {
+          const relPath = `d202-${name.slice(0, 3)}.tex`;
+          await loadDoc(relPath, PAPER);
+          await move(POT, 'the door.');
+          await settleHost();
+          const rev = isOne(relPath, movedAfter('the door.'), 'moved');
+          check(drawn().includes(`[-${POT}-]`), `not struck: ${drawn()}`);
+          check(drawn().includes(`the door.{+${POT}+}`), `not put in: ${drawn()}`);
+          await accept(rev);
+          check(activeOn(relPath).length === 0, 'a suggestion is still open');
+          check(plain().split('The pot was cold.').length === 2, `accepted: ${plain()}`);
+          check(plain().includes('the door. The pot was cold.'), `accepted: ${plain()}`);
+        });
+
+      scenario('KF-D202 v27: Reject leaves the sentence where it was', async () => {
+        await loadDoc('d202-v27.tex', PAPER);
+        const before = drawn();
+        await cutAndPaste(POT, 'came late.');
+        await settleHost();
+        isOne('d202-v27.tex', movedAfter('came late.'), 'moved out of the list').status =
+          'rejected';
+        deliver(stateUpdate());
+        await wait(300);
+        isDrawn(before, 'rejected');
+        await settleHost();
+        check(activeOn('d202-v27.tex').length === 0, 'something is suggested again');
+      });
+
+      scenario(
+        'KF-D202 v28: ⌘Z takes a dragged sentence back at once, ⌘⇧Z moves it again',
+        async () => {
+          await loadDoc('d202-v28.tex', PAPER);
+          const before = drawn();
+          await drag(POT, 'the door.');
+          await settleHost();
+          const moved = drawn();
+          check(moved !== before, 'nothing was moved');
+          await press('z');
+          isDrawn(before, 'after ⌘Z');
+          await settleHost();
+          check(activeOn('d202-v28.tex').length === 0, 'a suggestion is still open');
+          await press('z', true);
+          isDrawn(moved, 'after ⌘⇧Z');
+          await settleHost();
+          isOne('d202-v28.tex', movedAfter('the door.'), 'moved again');
+        },
+      );
+
+      scenario(
+        'KF-D202 v29: typed in the moved words, with a slow host and a co-author’s change elsewhere',
+        async () => {
+          await loadDoc('d202-v29.tex', PAPER);
+          const stop = answerAfter(300);
+          await cutAndPaste(POT, 'the door.');
+          await type(' It sang.');
+          await wait(1500);
+          stop();
+          await settleHost();
+          const more = movedAfter('the door.').replace('door. The pot was cold.', '$& It sang.');
+          isOne('d202-v29.tex', more, 'typed after it');
+          await changeText((all) => all.replace('Before', 'After'));
+          await settleHost();
+          const [rev, ...others] = activeOn('d202-v29.tex');
+          check(others.length === 0, `${others.length + 1} suggestions after a pull`);
+          await accept(rev);
+          check(plain().includes('the door. The pot was cold. It sang.'), plain());
+          check(plain().split('The pot was cold.').length === 2, plain());
+        },
+      );
+
+      scenario(
+        'KF-D202 v37: an item taken out of its list, another mode and back: a word struck in it is gone, one typed in the list is by itself',
+        async () => {
+          await loadDoc('d202-v37.tex', PAPER);
+          await caretIn('The kettle', 0);
+          await pressKey('Backspace');
+          await settleHost();
+          const modes = document.querySelector('[data-action="mode"]');
+          for (const mode of ['reviewing', 'suggesting']) {
+            modes.value = mode;
+            modes.dispatchEvent(new Event('change', { bubbles: true }));
+            await wait(100);
+          }
+          await select('cold');
+          await pressKey('Delete');
+          await settleHost();
+          await caretIn('pans hung', 'pans hung'.length);
+          await type(' up');
+          await settleHost();
+          const open = activeOn('d202-v37.tex');
+          const edits = open.map((rev) =>
+            rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`),
+          );
+          check(open.length === 2, `${open.length} suggestions: ${visible(edits)}`);
+          check(visible(edits).includes(' >  up'), `typed: ${visible(edits)}`);
+          const paper = await acceptAll('d202-v37.tex');
+          const expected = [
+            'Before it.\n\nThe kettle sang. The pot was . Nobody looked.\n\n\\begin{itemize}',
+            '  \\item Two pans hung up by the door.\n\\end{itemize}\n\nThe end came late.\n',
+          ].join('\n');
+          check(paper === expected, `accepted: ${visible(paper)}`);
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

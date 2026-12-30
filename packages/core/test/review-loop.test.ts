@@ -797,6 +797,52 @@ describe('KF-D118 a change brought back from History: reverted, or a rejected on
     );
   });
 
+  describe('KF-D202 a sentence moved', () => {
+    const MOVED =
+      ' In this paper, we present \\textbf{\\method{}}, an architecture that separates editorial proposals from canonical source files until explicit human approval.';
+    const AFTER = 'in document length \\cite{vaswani2017attention}.';
+    /** Struck in one place and put in in another by one suggestion, as Document View stores it. */
+    function moved(dir: string) {
+      const text = read(dir, INTRO);
+      const [from, to] = [text.indexOf(MOVED), text.indexOf(AFTER) + AFTER.length];
+      const sourceOps = [
+        makeOp(text, INTRO, from, from + MOVED.length, '', 'delete'),
+        makeOp(text, INTRO, to, to, MOVED, 'insert'),
+      ];
+      const { revisions } = proposeRevisions(dir, person, {
+        revisions: [{ explanation: `Suggested move in ${INTRO}`, sourceOps }],
+      });
+      return {
+        id: revisions[0]!.revisionId,
+        before: text,
+        after: text.replace(MOVED, '').replace(AFTER, AFTER + MOVED),
+      };
+    }
+
+    it('v15: is reverted whole, by one change', () => {
+      const dir = project();
+      const { id, before, after } = moved(dir);
+      accept(dir, id);
+      expect(read(dir, INTRO)).toBe(after);
+      const { revision } = restoreChange(dir, person, id);
+      expect(revision!.sourceOps).toHaveLength(2);
+      expect(read(dir, INTRO)).toBe(after);
+      accept(dir, revision!.revisionId);
+      expect(read(dir, INTRO)).toBe(before);
+    });
+
+    it('v16: once its words changed, the agent is asked for both halves', () => {
+      const dir = project();
+      const { id } = moved(dir);
+      accept(dir, id);
+      accept(dir, suggest(dir, 'editorial proposals', 'proposals'));
+      const start = `“${MOVED.trim().slice(0, 59)}…”`;
+      expect(restoreChange(dir, person, id).comment!.body).toBe(
+        `Revert this change: put back ${start} and take out ${start}. Its words have changed since, so it cannot simply be undone.`,
+      );
+    });
+  });
+
   it('v5: refused: what is still waiting, what is already being brought back, and what was', () => {
     const dir = project();
     const waiting = suggest(dir, 'requires reconciling', 'demands reconciling');

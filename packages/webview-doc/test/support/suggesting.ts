@@ -29,6 +29,7 @@ import {
   TextSelection,
   type Transaction,
 } from 'prosemirror-state';
+import { dropPoint } from 'prosemirror-transform';
 import { expect } from 'vitest';
 import {
   SuggestedText,
@@ -160,6 +161,15 @@ export class Suggesting {
   across(from: string, to: string): this {
     return this.put(this.find(from), this.find(to) + to.length);
   }
+  /** From right after some words to right after others: an item with its bullet, for one. */
+  acrossAfter(from: string, to: string): this {
+    return this.put(this.find(from) + from.length, this.find(to) + to.length);
+  }
+  /** The next `length` letters after the cursor. */
+  selectOn(length: number): this {
+    const { from } = this.state.selection;
+    return this.put(from, from + length);
+  }
   after(words: string): this {
     return this.put(this.find(words) + words.length);
   }
@@ -171,6 +181,10 @@ export class Suggesting {
   }
   at(pos: number): this {
     return this.put(pos);
+  }
+  /** All from one place of the text to another. */
+  span(from: number, to: number): this {
+    return this.put(from, to);
   }
   all(): this {
     const { doc, tr } = this.state;
@@ -236,8 +250,38 @@ export class Suggesting {
       ),
     );
   }
+  /** What was cut last, as the clipboard has it: the words alone, without those struck in them. */
+  private clipboard = Slice.empty;
   cut(): this {
+    this.clipboard = this.chosenWords();
     return this.act(false, (dispatch) => dispatch(this.state.tr.deleteSelection()));
+  }
+  private chosenWords(): Slice {
+    const { content, openStart, openEnd } = this.state.selection.content();
+    const words = (fragment: Fragment): Fragment => {
+      const nodes: PMNode[] = [];
+      fragment.forEach((node) => {
+        if (node.marks.some(({ type }) => type.name === 'pending_delete')) return;
+        const marks = node.marks.filter(({ type }) => type.name !== 'pending_insert');
+        nodes.push(node.isLeaf ? node.mark(marks) : node.copy(words(node.content)));
+      });
+      return Fragment.from(nodes);
+    };
+    return new Slice(words(content), openStart, openEnd);
+  }
+  /** What was cut pasted where the cursor is. */
+  pasteCut = (): this => this.pasteSlice(this.clipboard);
+  /** What is selected dragged to right before or after some words, as ProseMirror drops it. */
+  drag(side: 'before' | 'after', words: string): this {
+    const slice = this.chosenWords();
+    const to = this.find(words) + (side === 'after' ? words.length : 0);
+    return this.act(false, (dispatch) => {
+      const { tr, doc } = this.state;
+      const at = dropPoint(doc, to, slice) ?? to;
+      tr.deleteSelection();
+      const pos = tr.mapping.map(at);
+      dispatch(tr.replaceRange(pos, pos, slice).setMeta('uiEvent', 'drop'));
+    });
   }
   bold(): this {
     return this.act(false, (dispatch) => toggleBoldCommand(this.state, dispatch));
@@ -446,6 +490,13 @@ export class Suggesting {
     const ops = this.beginSync();
     meanwhile();
     return this.told(this.commitSync(ops));
+  }
+  /** The same where none of it could be stored: PalimTeX's records cannot be written just then. */
+  notStored(meanwhile: () => void = () => {}): this {
+    const refused = this.beginSync().map((_op, i) => i);
+    meanwhile();
+    this.refused += refused.length;
+    return this.told({ created: new Set(), refused });
   }
   /** How many suggestions could not be stored as the text was then. */
   refused = 0;

@@ -2418,7 +2418,10 @@ describe('for any two projects', () => {
     expect(unknown.map(([key]) => key).sort()).toEqual([]);
   });
 
-  it('KF-D188: inner-folder merge preserves occurrence on suggestions and comments', () => {
+  it.each([
+    ['KF-D188: inner-folder merge preserves occurrence on suggestions and comments', 'kappa'],
+    ['KF-D200 v7: and what tells the last words of a copy from another’s', 'tau upsilon.'],
+  ])('%s', (_, words) => {
     const outerDir = tempDir();
     fs.writeFileSync(
       path.join(outerDir, 'main.tex'),
@@ -2439,15 +2442,16 @@ describe('for any two projects', () => {
     fs.writeFileSync(partPath, twoCopies);
     initProject(innerDir);
 
-    const secondKappa = twoCopies.lastIndexOf('kappa');
-    const op = makeOp(twoCopies, 'part.tex', secondKappa, secondKappa + 5, 'KAPPA', 'replace');
+    const from = twoCopies.lastIndexOf(words);
+    const to = from + words.length;
+    const op = makeOp(twoCopies, 'part.tex', from, to, words.toUpperCase(), 'replace');
     const writer = person('Ann');
     proposeRevisions(innerDir, writer, {
       revisions: [{ explanation: 'Edit copy 2', sourceOps: [op] }],
     });
     createComment(innerDir, writer, {
       body: 'Check copy 2.',
-      anchor: { relPath: 'part.tex', from: secondKappa, to: secondKappa + 5 },
+      anchor: { relPath: 'part.tex', from, to },
     });
 
     expect(consolidateNestedPalimtex(outerDir, { actor: writer })).toMatchObject({
