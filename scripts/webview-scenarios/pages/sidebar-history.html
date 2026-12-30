@@ -328,6 +328,21 @@
         await show();
       });
 
+      scenario('KF-D202 v32: a sentence that was moved is said once in its row', async () => {
+        const words = ' The pot was cold.';
+        const changes = [
+          { relPath: FINDINGS, removed: words, inserted: '' },
+          { relPath: FINDINGS, removed: '', inserted: words },
+        ];
+        await show({ history: [item('REV-014', { changes })] });
+        const all = [...row('REV-014').querySelectorAll('.ptx-sb-change')].map(
+          (el) => el.innerText,
+        );
+        check(all.join(' | ').trim() === 'Moved: The pot was cold.', all.join(' | '));
+        check(restoreOf('REV-014')?.textContent === 'Revert', row('REV-014').innerText);
+        await show();
+      });
+
       finish();
     </script>
   </body>

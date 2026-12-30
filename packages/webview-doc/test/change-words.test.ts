@@ -1,7 +1,13 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { Writer, WrittenWords } from '@palimtex/core/browser';
-import { type ChangePart, changeParts, correctionParts, writtenParts } from '@palimtex/webview-doc';
+import {
+  type ChangePart,
+  changeParts,
+  correctionParts,
+  movedChange,
+  writtenParts,
+} from '@palimtex/webview-doc';
 
 const read = (removed: string, inserted: string) =>
   changeParts(removed, inserted).map((part) => `${part.kind}: ${part.text}`);
@@ -174,5 +180,47 @@ describe('KF-D132 a change that several people wrote, word by word', () => {
         expect(text('ins')).toBe(all(put));
       }),
     );
+  });
+});
+
+describe('KF-D202 a suggestion that only moves words says them once', () => {
+  const struck = (removed: string) => ({ removed, inserted: '' });
+  const put = (inserted: string) => ({ removed: '', inserted });
+
+  it('v20: whichever of the two places comes first', () => {
+    const words = ' The pot was cold.';
+    for (const changes of [
+      [struck(words), put(words)],
+      [put(words), struck(words)],
+    ])
+      expect(movedChange(changes)).toEqual({ removed: words, inserted: words });
+  });
+
+  it('v21: with the bullet it had, or told from the other end of the words', () => {
+    const put1 = 'The pot sang.\n\n';
+    expect(movedChange([put(put1), struck('he pot sang.\n  \\item T')])).toEqual({
+      removed: put1,
+      inserted: put1,
+    });
+  });
+
+  it('v22: words typed among them are told as a change of them', () => {
+    const moved = movedChange([struck(' The pot was cold.'), put(' The big pot was cold.')])!;
+    expect(changeParts(moved.removed, moved.inserted, Infinity).map(({ kind }) => kind)).toEqual([
+      'same',
+      'ins',
+      'same',
+    ]);
+  });
+
+  it('v23: any other suggestion is none', () => {
+    for (const changes of [
+      [struck('The pot.')],
+      [struck('a'), put('A banana for the kettle.')],
+      [struck('The pot was cold.'), put('Nobody ever looked at it.')],
+      [struck('One.'), put('One.'), put('Two.')],
+      [{ removed: 'One.', inserted: 'Two.' }, put('One.')],
+    ])
+      expect(movedChange(changes)).toBeUndefined();
   });
 });
