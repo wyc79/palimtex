@@ -108,22 +108,33 @@ export function viewName(label: string): string {
   return label.replace(/^PDF:\s*(.*?)(?: · BLD-\d+)?$/, '$1').replace(/^PalimTeX:?\s+(?=\S)/, '');
 }
 
-/** What the header's sign says of this window's files (KF D199). */
+/** What a sign says of this window's files (KF D199). */
 export type SavedState = 'saved' | 'unsaved';
 
-/**
- * The sign beside the name of what is shown (KF D199): `unsaved` is the file shown. There is none
- * without a paper, nor while only files behind the view shown are unsaved: `unsavedElsewhere`
- * names those.
- */
-export function savedState(window: {
+/** What the signs go by. `isTitleShown`: the left side, with the paper's title, is in sight. */
+export interface FilesOfWindow {
   hasPaper: boolean;
-  shown: UriDto | undefined;
   unsaved: readonly UriDto[];
-}): SavedState | undefined {
-  const { hasPaper, shown, unsaved } = window;
+  isTitleShown: boolean;
+}
+
+/** The sign beside the paper's title (KF D199), of all its files; none without a paper. */
+export function titleSavedState(window: FilesOfWindow): SavedState | undefined {
+  if (!window.hasPaper || !window.isTitleShown) return undefined;
+  return window.unsaved.length === 0 ? 'saved' : 'unsaved';
+}
+
+/**
+ * The sign beside the name of what is shown (KF D199): `unsaved` is the file shown; `saved` is the
+ * whole paper, so it is here only while the paper's title is not in sight. There is none without a
+ * paper, nor while only files behind the view shown are unsaved: `unsavedElsewhere` names those.
+ */
+export function savedState(
+  window: FilesOfWindow & { shown: UriDto | undefined },
+): SavedState | undefined {
+  const { hasPaper, shown, unsaved, isTitleShown } = window;
   if (!hasPaper) return undefined;
-  if (unsaved.length === 0) return 'saved';
+  if (unsaved.length === 0) return isTitleShown ? undefined : 'saved';
   return unsaved.some((uri) => uri.path === shown?.path) ? 'unsaved' : undefined;
 }
 

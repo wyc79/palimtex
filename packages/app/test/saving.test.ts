@@ -38,7 +38,7 @@ import { RpcEndpoint, memoryTransportPair } from '../src/shared/rpc.js';
 import type { ContextKeys } from '../src/workbench/commands.js';
 import type { EditorAreaDeps, OpenView } from '../src/workbench/editors.js';
 import { connectLeftSide } from '../src/workbench/left-side.js';
-import type { PaperPanel } from '../src/workbench/paper-panel.js';
+import { PaperPanel, type PaperPanelDeps } from '../src/workbench/paper-panel.js';
 import { onlyRead } from '../src/workbench/read-only.js';
 import {
   FilesBeingSaved,
@@ -47,7 +47,7 @@ import {
   askWhoseText,
 } from '../src/workbench/saving.js';
 import { ViewHeader, type ViewHeaderDeps } from '../src/workbench/view-header.js';
-import { DOCUMENT_VIEW_TYPE, savedState } from '../src/workbench/views.js';
+import { DOCUMENT_VIEW_TYPE, savedState, titleSavedState } from '../src/workbench/views.js';
 import type { WebviewFrames } from '../src/workbench/webviews.js';
 import { FakeElement, fakeGlobals } from './support/fake-page.js';
 import { windowHost } from './support/window-host.js';
@@ -219,36 +219,75 @@ async function opened(target = file) {
   return { doc, insert, remove, type };
 }
 
-/** The middle's header, and what a person sees and hears of saving in it. */
-function headerOn() {
+/**
+ * The paper's title on the left side and the middle's header, drawn as main.ts does, and what a
+ * person sees and hears of saving in them. The left side is shown, as at every start.
+ */
+function windowOn() {
   const title = new FakeElement('div');
   const actions = new FakeElement('div');
+  const shortcut = () => '⌘S';
   const header = new ViewHeader(
     title as unknown as HTMLElement,
     actions as unknown as HTMLElement,
     {
       context: { onChange: () => {}, get: () => undefined, lookup: () => undefined },
       contributions: () => undefined,
-      shortcut: () => '⌘S',
+      shortcut,
     } as unknown as ViewHeaderDeps,
   );
-  const mark = title.querySelector('.saved-mark')!;
+  const panel = new PaperPanel({
+    folder: { name: 'paper', path: '/paper' },
+    shortcut,
+  } as unknown as PaperPanelDeps);
+  const left = panel.element as unknown as FakeElement;
+  /** The sign in one of them, with any word in it; '' where it is empty, undefined where there is none. */
+  const signIn = (part: FakeElement) => {
+    const mark = part.querySelector('.saved-mark')!;
+    return {
+      seen: () => {
+        if (mark.hidden) return undefined;
+        const check = mark.querySelector('.icon') ? '✓' : '';
+        const dot = mark.querySelector('.unsaved-dot')!.hidden ? '' : '●';
+        return check + dot + mark.textContent;
+      },
+      pointedAt: () => (mark as unknown as { title: string }).title,
+      /** The check that is being drawn anew, a new one each time. */
+      drawn: () => mark.querySelector('.drawn'),
+    };
+  };
+  let isTitleShown = true;
+  let last: Parameters<typeof update> = [undefined, { unsaved: [], isSaving: false }];
+  function update(
+    active: OpenView | undefined,
+    files: { unsaved: readonly UriDto[]; isSaving: boolean },
+    hasPaper = true,
+  ): void {
+    last = [active, files, hasPaper];
+    header.update(active, [], hasPaper, undefined, { ...files, isTitleShown });
+    panel.showSaved(titleSavedState({ ...files, hasPaper, isTitleShown }), files.isSaving);
+  }
   return {
-    header,
-    /** The sign beside the name, with any word in it; '' where it is empty, undefined where there is none. */
-    seen: () => {
-      if (mark.hidden) return undefined;
-      const check = mark.querySelector('.icon') ? '✓' : '';
-      const dot = mark.querySelector('.unsaved-dot')!.hidden ? '' : '●';
-      return check + dot + mark.textContent;
+    update,
+    savedAsAsked: () => {
+      header.savedAsAsked();
+      panel.savedAsAsked();
     },
-    pointedAt: () => (mark as unknown as { title: string }).title,
+    showLeftSide: (shown: boolean) => {
+      isTitleShown = shown;
+      update(...last);
+    },
+    /** Beside the paper's title. */
+    ...signIn(left),
+    /** Beside the name of what is shown. */
+    inHeader: signIn(title),
     /** What is not saved behind the view shown, in words. */
     behind: () => title.querySelector('.unsaved-behind')!.textContent,
-    /** The check that is being drawn anew, a new one each time. */
-    drawn: () => mark.querySelector('.drawn'),
-    /** What is read out of saving; what Refresh found is the line before it. */
-    readOut: () => actions.querySelectorAll('.only-read-out').at(-1)!.textContent,
+    /** What is read out of saving, wherever; what Refresh found is the line before the header's. */
+    readOut: () =>
+      [left, actions]
+        .map((part) => part.querySelectorAll('.only-read-out').at(-1)!.textContent)
+        .join(''),
   };
 }
 
@@ -2408,9 +2447,9 @@ describe('text changed while its file is being saved: the page', () => {
     const nothing = () => {};
     /** Whether files are saved by themselves, and how often the page said the person moved on. */
     const byItself = { on: false, moves: 0 };
-    const mark = headerOn();
+    const page = windowOn();
     const changed = () =>
-      mark.header.update(editors.active, [], true, undefined, {
+      page.update(editors.active, {
         unsaved: editors.dirtyUris(),
         isSaving: editors.beingSaved.takesLong,
       });
@@ -2432,7 +2471,7 @@ describe('text changed while its file is being saved: the page', () => {
         },
         noteOf: () => undefined,
         notSaved: (label) => notSaved.push(label),
-        savedAsAsked: () => mark.header.savedAsAsked(),
+        savedAsAsked: () => page.savedAsAsked(),
         picture: async () => undefined,
         focusState: () => 'editor',
         changed,
@@ -2467,7 +2506,7 @@ describe('text changed while its file is being saved: the page', () => {
     /** The files a closing window asks about, and Save All before it closes leaves unsaved. */
     const unsaved = () => editors.dirtyUris().map((uri) => path.basename(uri.path));
     await settled();
-    return { ...document, ...mark, editors, view, asked, notSaved, unsaved, byItself };
+    return { ...document, ...page, editors, view, asked, notSaved, unsaved, byItself };
   }
 
   it('typed in Source during a save: still marked, and closing it or the window asks', async () => {
@@ -2800,18 +2839,27 @@ describe('text changed while its file is being saved: the page', () => {
   });
 
   describe('KF-D199 "if I hit Command S … nothing indicates that save was successful"', () => {
+    const NOT_SAVED = 'This paper has unsaved changes: ⌘S saves them';
+
     it('original: ⌘S after typing, the dot gives way to the check, which answers', async () => {
-      const { type, editors, seen, pointedAt, drawn, readOut } = await shown();
+      const { type, editors, seen, pointedAt, drawn, readOut, inHeader } = await shown();
       expect([seen(), pointedAt()]).toEqual(['✓', 'Every file of this paper is saved']);
       expect(drawn()).toBeNull();
+      expect([inHeader.seen(), inHeader.pointedAt()]).toEqual(['', '']);
       await type('One. ');
       await settled();
-      expect([seen(), pointedAt()]).toEqual(['●', 'Unsaved changes: ⌘S saves them']);
+      expect([seen(), pointedAt()]).toEqual(['●', NOT_SAVED]);
+      expect([inHeader.seen(), inHeader.pointedAt()]).toEqual([
+        '●',
+        'Unsaved changes: ⌘S saves them',
+      ]);
       expect(readOut()).toBe('');
       await editors.save();
       expect(onDisk()).toBe(`One. ${SAVED}`);
       expect([seen(), readOut()]).toEqual(['✓', 'Saved']);
       expect(drawn()).not.toBeNull();
+      // One check in the window, one answer.
+      expect([inHeader.seen(), inHeader.drawn()]).toEqual(['', null]);
     });
 
     it('v1: ⌘S and Save All answer with nothing to save too, each time anew', async () => {
@@ -2881,7 +2929,7 @@ describe('text changed while its file is being saved: the page', () => {
     });
 
     it('v5: with the PDF, Settings or a picture shown it is the paper’s, and what is not saved is named', async () => {
-      const { type, editors, seen, pointedAt, behind, drawn } = await shown();
+      const { type, editors, seen, pointedAt, behind, drawn, inHeader } = await shown();
       const over = (viewType: string) =>
         editors.openWebview({
           id: viewType,
@@ -2904,7 +2952,8 @@ describe('text changed while its file is being saved: the page', () => {
         expect([null, before]).not.toContain(drawn());
         await type('One. ');
         await settled();
-        expect([seen(), pointedAt(), behind()]).toEqual(['', '', 'main.tex not saved']);
+        expect([seen(), pointedAt()]).toEqual(['●', NOT_SAVED]);
+        expect([inHeader.seen(), behind()]).toEqual(['', 'main.tex not saved']);
         await editors.save();
         expect([seen(), behind()]).toEqual(['✓', '']);
         expect(drawn()).not.toBeNull();
@@ -2915,25 +2964,60 @@ describe('text changed while its file is being saved: the page', () => {
       }
     });
 
-    it('v6: what the sign says of the window’s files, and none without a paper', () => {
+    it('v6: what each sign says of the window’s files, and none without a paper', () => {
       const [main, intro] = ['/paper/main.tex', '/paper/intro.tex'].map((file) =>
         uriToDto(Uri.file(file)),
       );
-      const state = (shownFile: UriDto | undefined, unsaved: UriDto[], hasPaper = true) =>
-        savedState({ hasPaper, shown: shownFile, unsaved });
-      expect(state(main, [])).toBe('saved');
-      expect(state(main, [main!])).toBe('unsaved');
-      expect(state(main, [intro!, main!])).toBe('unsaved');
-      expect(state(undefined, [])).toBe('saved');
-      // Named in words.
-      expect(state(main, [intro!])).toBeUndefined();
-      expect(state(undefined, [main!])).toBeUndefined();
-      expect(state(undefined, [], false)).toBeUndefined();
-      // The Papers window's header.
-      const { header, seen } = headerOn();
-      header.update(undefined, [], false, undefined, { unsaved: [], isSaving: false });
-      header.savedAsAsked();
-      expect(seen()).toBeUndefined();
+      /** Beside the title, and beside the name in the header. */
+      const signs = (
+        isTitleShown: boolean,
+        shownFile: UriDto | undefined,
+        unsaved: UriDto[],
+        hasPaper = true,
+      ) => {
+        const files = { hasPaper, unsaved, isTitleShown };
+        return [titleSavedState(files), savedState({ ...files, shown: shownFile })];
+      };
+      const none = undefined;
+      expect(signs(true, main, [])).toEqual(['saved', none]);
+      expect(signs(true, undefined, [])).toEqual(['saved', none]);
+      expect(signs(true, main, [main!])).toEqual(['unsaved', 'unsaved']);
+      expect(signs(true, main, [intro!, main!])).toEqual(['unsaved', 'unsaved']);
+      // Named in words in the header.
+      expect(signs(true, main, [intro!])).toEqual(['unsaved', none]);
+      expect(signs(true, undefined, [main!])).toEqual(['unsaved', none]);
+      // The left side hidden: all of it in the header.
+      expect(signs(false, main, [])).toEqual([none, 'saved']);
+      expect(signs(false, undefined, [])).toEqual([none, 'saved']);
+      expect(signs(false, main, [intro!, main!])).toEqual([none, 'unsaved']);
+      expect(signs(false, main, [intro!])).toEqual([none, none]);
+      for (const isTitleShown of [true, false]) {
+        expect(signs(isTitleShown, undefined, [], false)).toEqual([none, none]);
+        // A window without a paper, also after ⌘S.
+        const { update, showLeftSide, savedAsAsked, seen, readOut, inHeader } = windowOn();
+        update(undefined, { unsaved: [], isSaving: false }, false);
+        showLeftSide(isTitleShown);
+        savedAsAsked();
+        expect([seen(), inHeader.seen(), readOut()]).toEqual(['', undefined, '']);
+      }
+    });
+
+    it('v11: with the left side hidden the check and its answer are in the header, and go back with it', async () => {
+      const { type, editors, seen, drawn, readOut, inHeader, showLeftSide } = await shown();
+      await editors.save();
+      expect([drawn() === null, inHeader.drawn()]).toEqual([false, null]);
+      showLeftSide(false);
+      // It only moved: nothing is answered.
+      expect([seen(), inHeader.seen(), inHeader.drawn()]).toEqual(['', '✓', null]);
+      expect(inHeader.pointedAt()).toBe('Every file of this paper is saved');
+      await type('One. ');
+      await settled();
+      expect([seen(), inHeader.seen()]).toEqual(['', '●']);
+      await editors.save();
+      expect([seen(), drawn(), inHeader.seen(), readOut()]).toEqual(['', null, '✓', 'Saved']);
+      expect(inHeader.drawn()).not.toBeNull();
+      showLeftSide(true);
+      expect([seen(), drawn(), inHeader.seen()]).toEqual(['✓', null, '']);
     });
 
     describe('on a slow drive', () => {
@@ -2944,39 +3028,37 @@ describe('text changed while its file is being saved: the page', () => {
 
       /** main.tex shown, unsaved as `edited` says. */
       function saving(edited = true) {
-        const mark = headerOn();
+        const page = windowOn();
         const uri = uriToDto(Uri.file('/paper/main.tex'));
         const window = { edited };
         const changed = () =>
-          mark.header.update(
-            { kind: 'text', label: 'main.tex', uri, dirty: window.edited } as OpenView,
-            [],
-            true,
-            undefined,
-            { unsaved: window.edited ? [uri] : [], isSaving: files.takesLong },
-          );
+          page.update({ kind: 'text', label: 'main.tex', uri, dirty: window.edited } as OpenView, {
+            unsaved: window.edited ? [uri] : [],
+            isSaving: files.takesLong,
+          });
         const files = new FilesBeingSaved(undefined, changed);
         const edit = (now: boolean) => {
           window.edited = now;
           changed();
         };
         changed();
-        return { ...mark, files, edit };
+        return { ...page, files, edit };
       }
 
       it('v7: the dot until it has succeeded, said to be saving once it takes long, then the check', async () => {
-        const { header, files, edit, seen, drawn, pointedAt } = saving();
+        const { savedAsAsked, files, edit, seen, drawn, pointedAt, inHeader } = saving();
         files.mark(MAIN, true);
         await pass(250);
-        expect([seen(), pointedAt()]).toEqual(['●', 'Unsaved changes: ⌘S saves them']);
+        expect([seen(), pointedAt()]).toEqual(['●', NOT_SAVED]);
         await pass(100);
         expect([seen(), pointedAt()]).toEqual(['●', 'Saving…']);
+        expect([inHeader.seen(), inHeader.pointedAt()]).toEqual(['●', 'Saving…']);
         await pass(5000);
         expect([seen(), pointedAt()]).toEqual(['●', 'Saving…']);
         edit(false);
         files.mark(MAIN, false);
         expect([seen(), pointedAt()]).toEqual(['✓', 'Every file of this paper is saved']);
-        header.savedAsAsked();
+        savedAsAsked();
         expect(drawn()).not.toBeNull();
         // A fast one after it does not flicker.
         edit(true);
@@ -2996,7 +3078,7 @@ describe('text changed while its file is being saved: the page', () => {
           expect(pointedAt()).toBe('Saving…');
           over();
           expect([seen(), drawn()]).toEqual(['●', null]);
-          expect(pointedAt()).toBe('Unsaved changes: ⌘S saves them');
+          expect(pointedAt()).toBe(NOT_SAVED);
         }
       });
 
@@ -3007,7 +3089,7 @@ describe('text changed while its file is being saved: the page', () => {
         let answered = () => {};
         const asking = files.whileAsked(MAIN, () => new Promise<void>((done) => (answered = done)));
         await pass(5000);
-        expect(pointedAt()).toBe('Unsaved changes: ⌘S saves them');
+        expect(pointedAt()).toBe(NOT_SAVED);
         answered();
         await asking;
         await pass(350);
@@ -3015,13 +3097,13 @@ describe('text changed while its file is being saved: the page', () => {
       });
 
       it('v10: with nothing unsaved the check stays meanwhile, and the answer is read out once for each ⌘S', async () => {
-        const { header, files, edit, seen, pointedAt, readOut } = saving(false);
+        const { savedAsAsked, files, edit, seen, pointedAt, readOut } = saving(false);
         files.mark(MAIN, true);
         await pass(350);
         expect([seen(), pointedAt(), readOut()]).toEqual(['✓', 'Saving…', '']);
         files.mark(MAIN, false);
         for (let press = 0; press < 2; press++) {
-          header.savedAsAsked();
+          savedAsAsked();
           expect(readOut()).toBe('Saved');
           // Typing says nothing, and neither does what is saved by itself.
           for (const now of [true, true, false]) edit(now);

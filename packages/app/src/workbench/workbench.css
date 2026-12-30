@@ -1043,13 +1043,18 @@ select {
   background: var(--hover);
 }
 
-.paper-name .icon {
-  margin-top: 2px;
+.paper-name > .icon {
+  margin: 2px 0 0 auto;
   color: var(--text-3);
 }
 
+/* Beside the title's first line, right after a short one (KF D199). */
+.paper-name > .saved-mark {
+  margin-top: 2px;
+}
+
 .paper-title {
-  flex: 1;
+  flex: 0 1 auto;
   font: 600 15px/20px var(--serif);
   display: -webkit-box;
   -webkit-box-orient: vertical;

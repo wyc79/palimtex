@@ -31,7 +31,11 @@
       await settled();
       const refresh = () => document.querySelector('.header-actions .refresh');
       const actions = () => [...document.querySelectorAll('.header-actions button')];
-      const status = () => document.querySelector('[role="status"].only-read-out');
+      // The header's: the paper's title on the left has one too, for its check (KF D199).
+      const status = () =>
+        document
+          .querySelector('.header-actions')
+          .parentElement.querySelector('[role="status"].only-read-out');
       const asked = () =>
         window.__asked.filter(
           ([what, given]) => what === 'commands.execute' && given.id === 'palimtex.refresh',
