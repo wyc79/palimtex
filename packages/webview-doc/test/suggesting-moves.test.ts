@@ -299,15 +299,18 @@ describe('KF-D202 words moved in Suggesting are one suggestion', () => {
   });
 
   it('v10: others change the words before the move is stored: it goes back whole, and the person is told', () => {
-    const paper = 'Two pans hung there.\n\n\\begin{itemize}\n  \\item One pot.\n\\end{itemize}\n';
-    const joined = (view: Suggesting) => view.before('One pot').backspace();
-    const { words, after } = MOVES[1]!;
-    for (const [name, view, sentence] of [
-      ['cut and pasted', new Suggesting(LIST).select(words).cut().after(after).pasteCut(), 'pot'],
-      ['dragged', new Suggesting(LIST).select(words).drag('after', after), 'pot'],
-      ['out of the list with Backspace', joined(new Suggesting(paper)), 'One pot'],
+    const { words, after } = MOVES[3]!;
+    for (const [name, move, change, sentence] of [
+      ['cut and pasted', WAYS[0]![1], ['was cold', 'was hot'], 'The pot was hot.'],
+      ['dragged', WAYS[2]![1], ['was cold', 'was hot'], 'The pot was hot.'],
+      [
+        'joined to the list before it with Backspace',
+        (view: Suggesting) => view.before('The end came').backspace(),
+        ['came late', 'came soon'],
+        'The end came',
+      ],
     ] as const) {
-      view.others(sentence === 'pot' ? ['was cold', 'was hot'] : ['One pot', 'One pot here']);
+      const view = move(new Suggesting(LIST).select(words), after).others([...change]);
       expect([name, view.droppedBanner !== null]).toEqual([name, true]);
       expect([name, view.stored().open()]).toEqual([name, []]);
       expect([name, count(accepted(view), sentence)]).toEqual([name, 1]);
