@@ -38,7 +38,7 @@ PalimTeX lets you review and revise a LaTeX paper like a modern document instead
 <details>
 <summary>Checksum, compatibility &amp; what’s not yet in 0.2.0</summary>
 
-- **SHA-256 (`PalimTeX-0.2.0-mac-arm64.zip`):** `5de227f5a04d7d88c1cead36ec42d3babcf3d0e7200f2fa1a532d60a485c4adc`
+- **SHA-256 (`PalimTeX-0.2.0-mac-arm64.zip`):** `3de822fc8d8f63bfe033291098eaa9be0ee3dac0873212bb785a4df104936a76`
 - **macOS:** Declares macOS 13+; built and checked on macOS 26 (Apple silicon). Not yet notarized or tested on older macOS.
 - **Not yet included:** Windows and Intel Mac builds, Claude Code / Codex inside the built-in **Agent** chat tab (use the **Terminal** tab for now), automatic updates, and Developer ID signing.
 
