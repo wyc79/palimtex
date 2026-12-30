@@ -52,10 +52,12 @@ export function isSameSaid(a: string, b: string): boolean {
 
 /** Whether `text` has the words of `moved`, also with more typed among them. */
 export const hasMoved = (text: string, moved: string): boolean => {
-  const [words, all] = [onlyWords(moved), moved.match(WORDS) ?? []];
-  return (
-    (words !== '' && onlyWords(text).includes(words)) || (all.length > 2 && hasWords(text, all))
-  );
+  const all = moved.match(WORDS) ?? [];
+  if (all.length > 2 && hasWords(text, all)) return true;
+  const words = onlyWords(moved);
+  // A full stop both texts end with is in neither of what differs between them.
+  const inside = words.replace(/^\p{P}+|\p{P}+$/gu, '') || words;
+  return inside !== '' && onlyWords(text).includes(inside);
 };
 
 /** One change of a suggestion, as its card has it. */

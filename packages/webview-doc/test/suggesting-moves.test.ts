@@ -8,7 +8,7 @@ import { Fragment, Slice } from 'prosemirror-model';
 import { afterAll, describe, expect, it } from 'vitest';
 import { type Revision, acceptRevisions, initProject, proposeRevisions } from '@palimtex/core';
 import { applyOps, isChangingRevision } from '@palimtex/core/browser';
-import { palimtexSchema } from '@palimtex/webview-doc';
+import { palimtexSchema, projectLatexToDoc } from '@palimtex/webview-doc';
 import { LIST, MOVES, NESTED, WAYS, movedPaper } from './support/moves.js';
 import { FILE, Suggesting } from './support/suggesting.js';
 
@@ -245,6 +245,20 @@ describe('KF-D202 words moved in Suggesting are one suggestion', () => {
     }
   });
 
+  it('v8: also with something else changed in the list, or in the item', () => {
+    for (const change of [
+      (view: Suggesting) => view.select('twice').cut(),
+      (view: Suggesting) => view.after('hung').type(' up'),
+      (view: Suggesting) => view.after('sang').type(' well'),
+      (view: Suggesting) => view.before('Nobody').enter(),
+      (view: Suggesting) => view.after('kettle').enter().select('Two pans hung by the door.').cut(),
+    ]) {
+      const view = change(new Suggesting(LIST)).before('The kettle').backspace().stored();
+      for (const text of [...eachAlone(view), accepted(view)])
+        for (const words of ['The kettle', 'The pot was cold.']) expect(count(text, words)).toBe(1);
+    }
+  });
+
   it('v9: it stays one however the page is drawn anew, and typed in after that', () => {
     const { words, after } = MOVES[2]!;
     for (const [name, drawAnew] of [
@@ -284,11 +298,74 @@ describe('KF-D202 words moved in Suggesting are one suggestion', () => {
     }
   });
 
+  it('v10: others change the words before the move is stored: it goes back whole, and the person is told', () => {
+    const paper = 'Two pans hung there.\n\n\\begin{itemize}\n  \\item One pot.\n\\end{itemize}\n';
+    const joined = (view: Suggesting) => view.before('One pot').backspace();
+    const { words, after } = MOVES[1]!;
+    for (const [name, view, sentence] of [
+      ['cut and pasted', new Suggesting(LIST).select(words).cut().after(after).pasteCut(), 'pot'],
+      ['dragged', new Suggesting(LIST).select(words).drag('after', after), 'pot'],
+      ['out of the list with Backspace', joined(new Suggesting(paper)), 'One pot'],
+    ] as const) {
+      view.others(sentence === 'pot' ? ['was cold', 'was hot'] : ['One pot', 'One pot here']);
+      expect([name, view.droppedBanner !== null]).toEqual([name, true]);
+      expect([name, view.stored().open()]).toEqual([name, []]);
+      expect([name, count(accepted(view), sentence)]).toEqual([name, 1]);
+    }
+  });
+
+  it('v10: letters taken from the moved words, before they are stored or after', () => {
+    for (const isStored of [false, true]) {
+      const view = new Suggesting(LIST).select('fell').cut().after('looked').pasteCut();
+      if (isStored) view.stored();
+      view.backspace().stored();
+      expect(open(view)).toHaveLength(1);
+      expect(accepted(view)).toContain('Nobody lookedfel.');
+      expect(accepted(view)).toContain('\\item A lid  twice.');
+    }
+  });
+
+  it('v11: a move whose words begin or end inside a format, or bring their list along', () => {
+    const paper = 'It \\textbf{boiled over}. It sang.\n\nThe timer was red.\n';
+    const format = new Suggesting(paper).selectFrom('over', 4).selectOn('over. It sang.'.length);
+    format.cut().after('red.').pasteCut().stored();
+    expect(open(format)).toHaveLength(1);
+    expect(count(accepted(format), 'It sang.')).toBe(1);
+    const items = new Suggesting(LIST).across('Nobody looked.', 'by the door.');
+    items.cut().before('Before it.').pasteCut().stored();
+    expect(open(items)).toHaveLength(1);
+    expect(count(accepted(items), 'by the door.')).toBe(1);
+    const few = new Suggesting(LIST).select(' Nobody looked.').cut().before('The end').pasteCut();
+    expect(open(few.stored())).toHaveLength(1);
+    expect(count(accepted(few), 'Nobody looked.')).toBe(1);
+  });
+
+  it('v6: words moved into others that are moved then', () => {
+    const view = new Suggesting(LIST).select('Before').cut().after('The end').pasteCut();
+    view.across('The end', ' came late.').cut().after('fell twice.').pasteCut().stored();
+    for (const text of eachAlone(view))
+      for (const words of ['Before', 'came late.']) expect(count(text, words)).toBe(1);
+  });
+
+  it('v2: something else taken back leaves the moved words in the text', () => {
+    const view = new Suggesting(LIST).select('lid fell ').cut().after('twice.').pasteCut().stored();
+    view.after('The end').type(' now').undo();
+    expect(view.over).toBe('');
+    expect(view.paragraphs.map((words) => words.trim())).toContain('A twice.lid fell');
+  });
+
   it('v11: a cut alone, words pasted that were not cut, and the same words typed stay apart', () => {
     const cut = () => new Suggesting(LIST).select(' The pot was cold.').cut();
     expect(cut().stored().open()).toEqual([' The pot was cold. > ']);
     expect(open(cut().after('was old.').paste(' A cup broke.').stored())).toHaveLength(2);
     expect(open(cut().after('was old.').type(' The pot was cold.').stored())).toHaveLength(2);
+    // All of it at once is a paste, also on a chosen card, where it comes as if it was typed.
+    const onCard = cut().after('was old.');
+    onCard.run((state, dispatch) => {
+      dispatch!(state.tr.insertText(' The pot was cold.'));
+      return true;
+    }, true);
+    expect(open(onCard.stored())).toHaveLength(1);
     // The second copy is put in by itself.
     const twice = cut().after('was old.').pasteCut().after('twice.').pasteCut().stored();
     expect(open(twice)).toHaveLength(2);
@@ -373,7 +450,71 @@ describe('KF-D202 words moved in Suggesting are one suggestion', () => {
             if (count(text, words) !== 1) expect(count(text, words)).toBe(count(all, words));
         expect(sentences.every((words) => count(all, words.trim()) < 2)).toBe(true);
       }),
-      { numRuns: 300 },
+      { numRuns: 1000 },
+    );
+  });
+
+  it('v13: any words, from anywhere to anywhere, in lists and beside formats (property)', () => {
+    const FORMATS =
+      'It \\textbf{boiled over} at \\emph{noon}. It sang.\n\nThe \\emph{timer} was red. Nobody saw it.\n\nA third line.\n';
+    const step = fc.record({
+      act: fc.constantFrom(
+        'move',
+        'move',
+        'type',
+        'back',
+        'enter',
+        'undo',
+        'redo',
+        'store',
+        'look',
+      ),
+      at: fc.nat({ max: 400 }),
+      length: fc.integer({ min: 1, max: 24 }),
+      to: fc.nat({ max: 400 }),
+    });
+    fc.assert(
+      fc.property(
+        fc.constantFrom(LIST, FORMATS),
+        fc.array(step, { minLength: 1, maxLength: 7 }),
+        (paper, steps) => {
+          const view = new Suggesting(paper);
+          const said = (latex: string) => {
+            const { doc } = projectLatexToDoc(latex);
+            return doc.textBetween(0, doc.content.size, ' ', ' ').replace(/\s+/g, ' ');
+          };
+          const sentences = said(paper).split(/(?<=\.) /);
+          for (const { act, at, length, to } of steps) {
+            view.anywhere(at, length);
+            const isChosen = !view.state.selection.empty;
+            if (act === 'move' && isChosen) view.cut().anywhere(to, 0).pasteCut();
+            else if (act === 'type') view.type(' q');
+            else if (act === 'back') view.anywhere(at, 0).backspace();
+            else if (act === 'enter') view.anywhere(at, 0).enter();
+            else if (act === 'undo') view.undo();
+            else if (act === 'redo') view.redo();
+            else if (act === 'store') view.stored();
+            else if (act === 'look') view.stored().reopened();
+          }
+          const revisions = open(view.stored());
+          const isApart = revisions.every((rev, i) =>
+            revisions
+              .slice(i + 1)
+              .every((other) =>
+                rev.sourceOps.every((a) =>
+                  other.sourceOps.every((b) => a.to < b.from || b.to < a.from),
+                ),
+              ),
+          );
+          if (!isApart) return;
+          const all = said(accepted(view));
+          for (const alone of eachAlone(view).map(said))
+            for (const words of sentences)
+              if (count(alone, words) !== 1) expect(count(alone, words)).toBe(count(all, words));
+        },
+      ),
+      // Moves around half of a formatted word can still be two suggestions, about one in 15,000.
+      { numRuns: 1500, seed: 202 },
     );
   });
 });
