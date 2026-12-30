@@ -30,7 +30,7 @@ PalimTeX lets you review and revise a LaTeX paper like a modern document instead
 
 ## Install for Mac (Preview `app-v0.2.0`)
 
-1. Download **`PalimTeX-0.2.0-mac-arm64.zip`** (`123.43 MiB`, Apple silicon) from [GitHub Releases](https://github.com/wyc79/palimtex/releases/tag/app-v0.2.0), unzip, and move **`PalimTeX.app`** to `/Applications`.
+1. Download **`PalimTeX-0.2.0-mac-arm64.zip`** (`123.44 MiB`, Apple silicon) from [GitHub Releases](https://github.com/wyc79/palimtex/releases/tag/app-v0.2.0), unzip, and move **`PalimTeX.app`** to `/Applications`.
 2. **First launch:** Control-click (or right-click) `PalimTeX.app` → **Open** → **Open** (or **System Settings → Privacy & Security → Open Anyway**).
 3. Allow **Keychain** access when prompted so macOS can store agent sign-ins and API keys encrypted.
 4. *(For rendering PDFs)* Install **MacTeX** from [tug.org/mactex](https://tug.org/mactex/), then quit and reopen PalimTeX. Without TeX installed, text review and editing still work, and PalimTeX reminds you at start and in **Settings**.
@@ -38,7 +38,7 @@ PalimTeX lets you review and revise a LaTeX paper like a modern document instead
 <details>
 <summary>Checksum, compatibility &amp; what’s not yet in 0.2.0</summary>
 
-- **SHA-256 (`PalimTeX-0.2.0-mac-arm64.zip`):** `d742f85a48535216ec52a9d3da8df982f8d38c921665101880018b1e25789592`
+- **SHA-256 (`PalimTeX-0.2.0-mac-arm64.zip`):** `5de227f5a04d7d88c1cead36ec42d3babcf3d0e7200f2fa1a532d60a485c4adc`
 - **macOS:** Declares macOS 13+; built and checked on macOS 26 (Apple silicon). Not yet notarized or tested on older macOS.
 - **Not yet included:** Windows and Intel Mac builds, Claude Code / Codex inside the built-in **Agent** chat tab (use the **Terminal** tab for now), automatic updates, and Developer ID signing.
 

@@ -10,7 +10,7 @@ import {
   WebviewPictureDesk,
   createDiscardPrompt,
   createDocSnippetEditor,
-  drawChange,
+  drawChanges,
   drawCheckedQuote,
   drawSaid,
   followColors,
@@ -20,6 +20,7 @@ import {
   hasDraftText,
   keepEditHistoryInTextFields,
   mergeDrafts,
+  movedChange,
   parseDrafts,
   pictureRow,
 } from '@palimtex/webview-doc';
@@ -63,6 +64,7 @@ import type {
   BulkReviewAction,
   SendDestination,
   SidebarCardRef,
+  SidebarChange,
   SidebarCommentItem,
   SidebarCommentSurface,
   SidebarDraftBox,
@@ -1995,17 +1997,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   /**
    * A suggestion's change in VS Code's list: its lines as the file has them, in the colours of
-   * whoever wrote it; one that several people changed, word by word, by whose each is (KF D132).
+   * whoever wrote it; one that several people changed, word by word, by whose each is (KF D132),
+   * and one that moves words, those words once (KF D202).
    */
   function drawDiff(rev: SidebarRevisionItem): HTMLElement[] {
-    if (rev.changes?.some((change) => change.writers?.struck)) {
-      return rev.changes.map((change) => {
+    const { changes = [], format } = rev;
+    const isMove = !format && movedChange(changes) !== undefined;
+    if (isMove || changes.some((change) => change.writers?.struck)) {
+      const row = ({ relPath }: SidebarChange) => {
         const words = document.createElement('div');
         words.className = 'ptx-sb-change';
-        words.title = change.relPath;
-        drawChange(words, change, undefined, snapshot?.me);
+        words.title = relPath;
         return words;
-      });
+      };
+      return drawChanges(changes, row, undefined, snapshot?.me);
     }
     if (rev.format) return [drawFormatChange(rev.format, rev, linesShown.has(rev.revisionId))];
     if (!rev.diffPreview) return [];

@@ -141,6 +141,32 @@ describe('bulk review actions (#15)', () => {
     expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('Gamma delta.');
   });
 
+  it('KF-D202 v17: Accept all and Reject all take a sentence that was moved as one suggestion', async () => {
+    for (const action of ['acceptSuggestions', 'rejectSuggestions'] as const) {
+      const { root, text } = makeProject();
+      const [from, to] = [text.indexOf('Alpha beta. '), text.indexOf('delta.') + 'delta.'.length];
+      const sourceOps = [
+        makeOp(text, 'main.tex', from, from + 'Alpha beta. '.length, '', 'delete'),
+        makeOp(text, 'main.tex', to, to, ' Alpha beta.', 'insert'),
+      ];
+      const { revisions } = proposeRevisions(root, ACTOR, {
+        batchName: 'Moved',
+        origin: 'manual_suggesting',
+        revisions: [{ sourceOps, explanation: 'Suggested move in main.tex' }],
+      });
+      const asked: string[] = [];
+      const yes = async (message: string) => asked.push(message) > 0;
+      const ids = revisions.map((rev) => rev.revisionId);
+      expect(await runBulkReview(root, ACTOR, { action, ids }, yes)).toBe(1);
+      expect(asked[0]).toMatch(/ 1 suggestion\b/);
+      expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toBe(
+        action === 'rejectSuggestions'
+          ? text
+          : text.replace('Alpha beta. Gamma delta.', 'Gamma delta. Alpha beta.'),
+      );
+    }
+  });
+
   it('does nothing and asks nothing when no listed item applies', async () => {
     const { root } = makeProject();
     let asked = false;

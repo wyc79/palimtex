@@ -348,14 +348,12 @@ export class EditorArea {
     }
     if (view.dirty && view.uri && this.isLastOf(view)) {
       if (await this.deps.saveByItself?.(view.uri)) return this.close(view);
-      const choice = await this.deps.confirmClose(view.label);
+      const choice = await this.askToSave(view.label, view.uri);
       if (choice === 'cancel') return false;
       if (choice === 'save') {
         if (!(await this.save(view.uri))) return false;
         // Changed again while it was saved.
         if (view.dirty) return this.close(view);
-      } else {
-        await this.deps.host()?.request(HostMethods.docRevert, { uri: view.uri });
       }
     }
     if (!this.view(view.id)) return true;
@@ -369,6 +367,23 @@ export class EditorArea {
     if (wasShown && this.shown) this.focus(this.shown);
     this.report();
     return true;
+  }
+
+  /**
+   * What the person says of a file with unsaved changes, which are gone once they give them up. It
+   * is not saved by itself in the meantime (KF D203).
+   */
+  private async askToSave(label: string, uri: UriDto): Promise<'save' | 'discard' | 'cancel'> {
+    const host = this.deps.host();
+    const setAsked = (asked: boolean) => host?.notify(HostMethods.docAskedToSave, { uri, asked });
+    setAsked(true);
+    try {
+      const choice = await this.deps.confirmClose(label);
+      if (choice === 'discard') await host?.request(HostMethods.docRevert, { uri });
+      return choice;
+    } finally {
+      setAsked(false);
+    }
   }
 
   private isLastOf(view: OpenView): boolean {

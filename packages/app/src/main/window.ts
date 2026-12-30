@@ -159,8 +159,11 @@ export class ProjectWindow {
       });
       env.onCloseAnswer(choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel');
       if (choice === 1) event.preventDefault();
-      else if (choice === 0)
-        this.window.webContents.send(IpcChannels.menuCommand, 'palimtex.app.saveAllAndClose');
+      else
+        this.window.webContents.send(
+          IpcChannels.menuCommand,
+          choice === 0 ? 'palimtex.app.saveAllAndClose' : 'palimtex.app.staysOpen',
+        );
     });
   }
 

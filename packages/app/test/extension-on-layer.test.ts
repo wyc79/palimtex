@@ -1887,6 +1887,66 @@ describe('the extension on the app layer', () => {
       expect(read(name)).toBe(oneCopy);
     }, 60_000);
 
+    it('KF-D200 v9: in the app, marks on the whole of a pasted paragraph and on its last words are on none of the first after Put This Text Back, and on the copy again once that is undone', async () => {
+      const name = 'pasted-whole.tex';
+      const para =
+        'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+      const oneCopy = `\\section{Intro}\n\n${para}\n\n\\section{Outro}\n`;
+      const view = await editingView(name, oneCopy);
+      const shown = await view.edit(oneCopy, [para, `${para}\n\n${para}`]);
+      const marks: { from: number; id: string; body: string }[] = [];
+      for (const words of [para, 'tau upsilon.']) {
+        const from = shown.lastIndexOf(words);
+        const op = makeOp(shown, name, from, from + words.length, 'Omega.', 'replace');
+        const revisions = [{ sourceOps: [op], explanation: 'Edit copy 2' }];
+        const { created } = await view.sync({ action: 'propose', revisions });
+        const body = `On copy 2 at ${from}`;
+        view.send({
+          type: 'comment.create',
+          requestId: `app-d200-${from}`,
+          relPath: name,
+          ...{ from, to: from + words.length, baseSha256: sha256(shown), body },
+        });
+        marks.push({ from, id: created[0]!.revisionId, body });
+      }
+      const onIt = (body: string) =>
+        [...readCurrentState(folder).comments.values()].find((c) => c.body === body)?.anchor
+          .current;
+      await vi.waitFor(
+        () => expect(marks.map(({ body }) => onIt(body)?.from)).toEqual(marks.map((m) => m.from)),
+        10_000,
+      );
+      const statuses = () =>
+        marks.map(({ id }) => readCurrentState(folder).revisions.get(id)!.status);
+
+      // Put This Text Back puts the kept text in the place of the editor's; then it is saved.
+      const putBack = async (text: string) => {
+        const change = new WorkspaceEdit();
+        const end = view.doc.positionAt(view.doc.getText().length);
+        change.replace(view.doc.uri, new Range(new Position(0, 0), end), text);
+        await services.documents.applyEdit(change);
+        await services.documents.save(view.doc);
+        checkRevisionsAgainstDisk(folder, { relPaths: [name] });
+      };
+      await putBack(oneCopy);
+      expect(statuses()).toEqual(['conflicting', 'conflicting']);
+      for (const { body, id } of marks) {
+        expect(onIt(body)).toMatchObject({ status: 'orphaned', confidence: 0 });
+        expect(() => acceptRevisions(folder, { kind: 'human', name: 'A. Writer' }, [id])).toThrow(
+          /conflicting/i,
+        );
+      }
+      expect(read(name)).toBe(oneCopy);
+
+      await putBack(shown);
+      expect(statuses()).toEqual(['pending', 'pending']);
+      expect(marks.map(({ body }) => onIt(body)!.from)).toEqual(marks.map((m) => m.from));
+      acceptRevisions(folder, { kind: 'human', name: 'A. Writer' }, [marks[1]!.id]);
+      expect(read(name)).toBe(
+        oneCopy.replace(para, `${para}\n\n${para.replace(/tau .*/, 'Omega.')}`),
+      );
+    }, 60_000);
+
     it('KF-D136 v19: a note on a change of one’s own is written on its card, its words not saved yet', async () => {
       const name = 'noted.tex';
       const { shown, sync, suggest, doc } = await typedIn(name, ['cold', 'very cold']);

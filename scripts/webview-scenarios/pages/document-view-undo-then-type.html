@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        caretIn,
+        drawn,
+        loadDoc,
+        settleHost,
+        storedAs,
+        takeBack,
+        text as PAPER,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // Typed where a stored suggestion was taken back with ⌘Z, before the host has answered that
+      // it is stored (KF D205): the answer waits until the scenario lets it go. Real keys.
+      await wait(300);
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      /** “ quickly” typed at the end of the first sentence, stored, and taken back with ⌘Z. */
+      const quicklyTakenBack = async (relPath) => {
+        await loadDoc(relPath, PAPER);
+        const before = drawn();
+        await caretIn('in half.', 'in half.'.length);
+        await type(' quickly');
+        await storedAs(relPath, 'me: > quickly');
+        const withWords = (words) => before.replace('in half.', `in half.{+${words}+}`);
+        return { ...(await takeBack(before)), withWords };
+      };
+
+      scenario(
+        'KF-D205 original: other words typed right after ⌘Z are stored letter for letter',
+        async () => {
+          const { store, withWords } = await quicklyTakenBack('d205-original.tex');
+          await type(' quietly');
+          isDrawn(withWords(' quietly'), 'typed');
+          await store();
+          isDrawn(withWords(' quietly'), 'once ⌘Z is stored');
+          await storedAs('d205-original.tex', 'me: > quietly');
+          await settleHost();
+          await storedAs('d205-original.tex', 'me: > quietly');
+          isDrawn(withWords(' quietly'), 'stored');
+        },
+      );
+
+      for (const [name, words] of [
+        ['v11: words that end or begin like the old ones', [' softly', ' now']],
+        ['v12: the same word again, and one letter', [' quickly', 'y']],
+      ])
+        scenario(`KF-D205 ${name}: all of it is stored`, async () => {
+          for (const [i, typed] of words.entries()) {
+            const relPath = `d205-${name.slice(0, 3)}-${i}.tex`;
+            const { store, withWords } = await quicklyTakenBack(relPath);
+            await type(typed);
+            await store();
+            isDrawn(withWords(typed), 'once ⌘Z is stored');
+            await storedAs(relPath, `me: >${typed}`);
+            isDrawn(withWords(typed), 'stored');
+          }
+        });
+
+      scenario(
+        'KF-D205 v13: the answer comes between two letters, or before the first: the same',
+        async () => {
+          for (const [i, [first, rest]] of [
+            [' qui', 'etly'],
+            ['', ' quietly'],
+          ].entries()) {
+            const relPath = `d205-v13-${i}.tex`;
+            const { store, withWords } = await quicklyTakenBack(relPath);
+            await type(first);
+            await store();
+            await type(rest);
+            isDrawn(withWords(' quietly'), `the answer after “${first}”`);
+            await storedAs(relPath, 'me: > quietly');
+          }
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

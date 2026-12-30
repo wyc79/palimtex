@@ -719,6 +719,7 @@ async function start(): Promise<void> {
       const uris = editors.dirtyUris().filter((uri) => unsaved.includes(uriKey(uri)));
       return Promise.all(uris.map(saveByItself));
     },
+    (asked) => host?.notify(HostMethods.docAskedToSave, { asked }),
   );
   window.addEventListener('beforeunload', (event) => {
     const next = held.closing(editors.dirtyUris().map(uriKey));
@@ -1080,7 +1081,9 @@ async function start(): Promise<void> {
     'workbench.view.extension.palimtex': () => showView(review.id ?? '', false),
     'palimtex.app.showView': (viewId, preserveFocus) =>
       showView(String(viewId), Boolean(preserveFocus)),
+    'palimtex.app.staysOpen': () => held.notGivenUp(),
     'palimtex.app.saveAllAndClose': async () => {
+      held.notGivenUp();
       await editors.saveAll();
       await editors.beingSaved.done();
       if (editors.dirtyUris().length === 0) {

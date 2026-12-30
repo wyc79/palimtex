@@ -234,6 +234,7 @@ function hostOn(port) {
         if (/^(?:comment\.|pdf\.)?dictate$/.test(message.p.message.type)) dictate();
       } else if (message.m === 'terminal.input') window.__asked.push(['shell', message.p.data]);
       else if (message.m === 'editor.movedOn') movedOn();
+      else if (message.m === 'doc.askedToSave') window.__asked.push([message.m, message.p]);
       return;
     }
     if (message.k !== 'req') return;

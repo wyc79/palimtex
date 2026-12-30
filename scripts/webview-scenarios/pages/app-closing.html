@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app/xterm.css" />
+    <link rel="stylesheet" href="/app/workbench.css" />
+  </head>
+  <body>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="app-window.js"></script>
+    <script type="module" src="app-paper.js"></script>
+    <script type="module">
+      // The desktop app's window closing with unsaved text (KF-D203): what its page tells the host
+      // before the question comes up, and once the person has answered.
+      await appWindow(await stationPaper());
+      await viewPage('palimtex.documentView', '.ProseMirror p');
+      await settled();
+      const run = (id) => window.__palimtexWorkbench.run(id);
+      const told = () =>
+        window.__asked.filter(([what]) => what === 'doc.askedToSave').map(([, says]) => says);
+      const isTold = (expected, when) =>
+        check(
+          JSON.stringify(told()) === JSON.stringify(expected.map((asked) => ({ asked }))),
+          `${when}: ${JSON.stringify(told())}`,
+        );
+      /** The window is asked to close; whether its page holds it. */
+      const closing = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
+      scenario(
+        'KF-D203 v14: the host is told as the question comes up, and again after Cancel or Save All',
+        async () => {
+          check(!closing(), 'held with nothing unsaved');
+          isTold([], 'nothing unsaved');
+          const [source] = [...document.querySelectorAll('.view-option')].filter(
+            (option) => option.textContent.trim() === 'Source',
+          );
+          await clickOn(source);
+          await settled();
+          await clickOn(document.querySelector('.view-pane.active .cm-line'));
+          await typeKeys('Words ', 20);
+          await settled();
+          // It tries to save them by itself first, which this host does not.
+          check(closing(), 'not held while it saves by itself');
+          await settled();
+          isTold([], 'before the question');
+          check(closing(), 'not held for the question');
+          await settled();
+          isTold([true], 'the question');
+          await run('palimtex.app.staysOpen');
+          await settled();
+          isTold([true, false], 'after Cancel');
+          closing();
+          await settled();
+          check(closing(), 'not held the next time');
+          await settled();
+          isTold([true, false, true], 'asked again');
+          await run('palimtex.app.saveAllAndClose');
+          await settled();
+          isTold([true, false, true, false], 'after Save All');
+          const asked = window.__asked.map(([what]) => what);
+          check(
+            asked.lastIndexOf('doc.askedToSave') < asked.lastIndexOf('doc.save'),
+            'saved before the host was told',
+          );
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

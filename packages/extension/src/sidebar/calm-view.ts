@@ -1,5 +1,5 @@
 import { listed } from '@palimtex/core/browser';
-import { drawChange, drawCorrection } from '@palimtex/webview-doc';
+import { drawChange, drawChanges, drawCorrection } from '@palimtex/webview-doc';
 import { calmNotice, quoteWords } from './calm-list.js';
 import { drawFormatChange } from './format-card.js';
 import type { SidebarCommentItem, SidebarRevisionItem } from './protocol.js';
@@ -471,14 +471,17 @@ export function drawCalmRevision(
   // The agent's correction is one change: the paper's words, the person's in amber, its own
   // (KF D118).
   const yours = corrected ? check.yours : undefined;
-  (rev.changes ?? []).forEach((change, index) => {
-    const words = el('div', 'ptx-sb-change');
-    const theirs = yours?.[index];
-    const most = parts.open || parts.whole ? undefined : 240;
-    if (theirs != null) drawCorrection(words, change.removed, theirs, change.inserted, most);
-    else drawChange(words, change, most, parts.me);
-    card.append(words);
-  });
+  const most = parts.open || parts.whole ? undefined : 240;
+  const row = () => el('div', 'ptx-sb-change');
+  if (yours?.some((theirs) => theirs != null)) {
+    (rev.changes ?? []).forEach((change, index) => {
+      const words = row();
+      const theirs = yours[index];
+      if (theirs != null) drawCorrection(words, change.removed, theirs, change.inserted, most);
+      else drawChange(words, change, most, parts.me);
+      card.append(words);
+    });
+  } else card.append(...drawChanges(rev.changes ?? [], row, most, parts.me));
   if (rev.format) card.append(drawFormatChange(rev.format, rev, parts.sources === true));
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
