@@ -774,7 +774,7 @@ describe('KF-D205 what is typed after ⌘Z, before the host has answered that it
     }
   });
 
-  it.each(ANSWERS)('v3: after a replacement: over its words, or beside them (%s)', (_, answered) => {
+  it.each(ANSWERS)('v3: after a replacement: over its words, or beside (%s)', (_, answered) => {
     const old: Act = (view) => view.select('slow').type('old');
     for (const words of ['odd', 'old', 'mute']) {
       const view = answered(takenBack(old).select('slow'), words);
@@ -785,15 +785,19 @@ describe('KF-D205 what is typed after ⌘Z, before the host has answered that it
     isAs(beside, new Suggesting().after('slow').type('ish'), 'beside it');
   });
 
-  it.each(ANSWERS)('v4: after a deletion: over its words, or beside them (%s)', (_, answered) => {
+  it.each(ANSWERS)('v4: after a deletion: over its words, or beside (%s)', (_, answered) => {
     const cut: Act = (view) => view.select('slow').cut();
     const over = answered(takenBack(cut).select('slow'), 'old');
     isAs(over, new Suggesting().select('slow').type('old'), 'typed over');
     const beside = answered(takenBack(cut).after('slow'), 'ish');
     isAs(beside, new Suggesting().after('slow').type('ish'), 'beside it');
-    const again = takenBack(cut);
-    again.stored(() => void cut(again));
-    isAs(again, cut(new Suggesting()), 'struck again');
+  });
+
+  it('v4: a deletion taken back, and the same words struck again', () => {
+    const cut: Act = (view) => view.select('slow').cut();
+    const view = takenBack(cut);
+    view.stored(() => void cut(view));
+    isAs(view, cut(new Suggesting()), 'struck again');
   });
 
   it('v5: two suggestions taken back in a row, and something typed at each', () => {
@@ -875,5 +879,157 @@ describe('KF-D205 what is typed after ⌘Z, before the host has answered that it
   it('v10: rejected in Review just after ⌘Z: what is typed there since is whole', () => {
     const view = takenBack(quickly).after('noon').type(' quietly').decide(' quickly', 'rejected');
     isAs(view, new Suggesting().after('noon').type(' quietly'), 'rejected in Review');
+  });
+
+  /** A key pressed once for each letter of “ quickly”. */
+  const eachLetter = (key: () => void) => [...' quickly'].forEach(() => key());
+  /** “ quickly” stored as a suggestion, and deleted again with Backspace. */
+  const deleted = () => {
+    const view = quickly(new Suggesting()).stored();
+    eachLetter(() => view.backspace());
+    expect(view.text).toBe(PLAIN);
+    return view;
+  };
+
+  it.each(ANSWERS)('v19: deleted with Backspace, not ⌘Z, then typed there (%s)', (_, answered) => {
+    for (const words of [' quietly', ' now', ' quickly', 'y']) {
+      const view = answered(deleted(), words);
+      isAs(view, new Suggesting().after('noon').type(words), words);
+      expect(view.settled.filter((how) => how.startsWith('taken back'))).toEqual([]);
+    }
+  });
+
+  const BACK: [string, (view: Suggesting) => Suggesting, (view: Suggesting) => void][] = [
+    ['⌘Z, then ⌘⇧Z', (view) => view.undo(), (view) => void view.redo()],
+    [
+      'Backspace, then ⌘Z',
+      (view) => {
+        view.after('quickly');
+        eachLetter(() => view.backspace());
+        return view;
+      },
+      (view) => eachLetter(() => view.undo()),
+    ],
+  ];
+  it.each(BACK)('v20: brought back before the answer, it stays (%s)', (_, away, back) => {
+    const text = PLAIN.replace('noon', 'noon{+ quickly+}');
+    for (const isStored of [true, false]) {
+      const view = away(quickly(new Suggesting()).stored());
+      expect(view.text).toBe(PLAIN);
+      if (isStored) view.stored(() => back(view));
+      else view.notStored(() => back(view));
+      expect([isStored, view.text]).toEqual([isStored, text]);
+      expect([isStored, view.stored().open()]).toEqual([isStored, [' >  quickly']]);
+      expect(view.text).toBe(text);
+      // It is one’s own to go on with, and to take back.
+      view.after('quickly').type(' on').stored();
+      expect(view.open()).toEqual([' >  quickly on']);
+      expect(view.undo().text).toBe(text);
+    }
+  });
+
+  it('v20: brought back with ⌘⇧Z and typed on in, before the answer: all of it stays', () => {
+    const view = takenBack(quickly);
+    view.stored(() => void view.redo().after('quickly').type(' on'));
+    isAs(view, new Suggesting().after('noon').type(' quickly on'), 'typed on');
+  });
+
+  it('v20: a replacement, a deletion and a sentence moved, brought back before the answer', () => {
+    const { paper, words, after } = MOVES[1]!;
+    const acts: [string, string, Act][] = [
+      ['replacement', SRC, (view) => view.select('slow').type('old')],
+      ['deletion', SRC, (view) => view.select('slow').cut()],
+      ['move', paper, (view) => view.select(words).drag('after', after)],
+    ];
+    for (const [name, source, act] of acts) {
+      const view = act(new Suggesting(source)).stored().undo();
+      view.stored(() => void view.redo());
+      isAs(view, act(new Suggesting(source)), name);
+      expect([name, view.pending().length]).toEqual([name, name === 'move' ? 2 : 1]);
+      expect(view.revisions.filter((rev) => rev.status === 'pending')).toHaveLength(1);
+    }
+  });
+
+  it('v23: ⌘Z while more of a suggestion is being stored: what was stored before stays', () => {
+    const cases: [string, string, Act, Act][] = [
+      ['typed on', SRC, quickly, (view) => view.type(' and softly')],
+      ['typed over', SRC, (view) => view.select('slow').type('old'), (view) => view.type('er')],
+      [
+        'cut, then pasted',
+        MOVES[1]!.paper,
+        (view) => view.select(MOVES[1]!.words).cut(),
+        (view) => view.after(MOVES[1]!.after).pasteCut(),
+      ],
+    ];
+    for (const [how, source, first, more] of cases) {
+      const view = more(first(new Suggesting(source)).stored());
+      view.stored(() => void view.undo());
+      isAs(view, first(new Suggesting(source)), how);
+      const all = more(first(new Suggesting(source)));
+      expect(view.redo().text).toBe(all.text);
+      isAs(view, all, `${how}, and ⌘⇧Z`);
+    }
+  });
+
+  it('v21: closed before the answer, and opened again: what was typed there is whole', () => {
+    for (const [how, view] of [
+      ['deleted with Backspace', deleted()],
+      ['taken back with ⌘Z', takenBack(quickly).after('noon')],
+    ] as const) {
+      const ops = view.beginSync();
+      view.type(' quietly').away(() => void view.commitSync(ops));
+      isAs(view, new Suggesting().after('noon').type(' quietly'), how);
+    }
+  });
+
+  it('v21: closed before ⌘Z was sent, and rejected in Review while it is closed: the same', () => {
+    const view = takenBack(quickly).after('noon').type(' quietly');
+    view.away(() => void view.decide(' quickly', 'rejected'));
+    isAs(view, new Suggesting().after('noon').type(' quietly'), 'rejected while closed');
+  });
+
+  it('v22: the host’s answer changes nothing on the page, whatever one does before it (property)', () => {
+    const places = ['slow', 'kettle', 'noon', 'station', 'twice'];
+    const act = fc.tuple(
+      fc.constantFrom('type', 'type', 'over', 'cut', 'delete', 'undo', 'undo', 'redo'),
+      fc.constantFrom(...places),
+      fc.constantFrom(' quickly', ' quietly', ' now', 'y'),
+    );
+    const does = (view: Suggesting, [what, place, words]: [string, string, string]) => {
+      if (what === 'undo') return void view.undo();
+      if (what === 'redo') return void view.redo();
+      // Struck, or typed over: not there to be found any more.
+      if (!view.text.includes(place)) return;
+      if (what === 'type') view.after(place).type(words);
+      else if (what === 'over') view.select(place).type(words.trim());
+      else if (what === 'cut') view.select(place).cut();
+      else view.after(place).backspace().backspace();
+    };
+    fc.assert(
+      fc.property(
+        fc.array(fc.tuple(fc.array(act, { maxLength: 4 }), fc.boolean()), {
+          minLength: 2,
+          maxLength: 6,
+        }),
+        (rounds) => {
+          const view = new Suggesting();
+          for (const [acts, isStored] of rounds) {
+            let shown = '';
+            const meanwhile = () => {
+              for (const one of acts) does(view, one);
+              shown = view.text;
+            };
+            if (isStored) view.stored(meanwhile);
+            else view.notStored(meanwhile);
+            expect(view.text).toBe(shown);
+          }
+          const { text } = view;
+          view.stored().stored();
+          expect(view.text).toBe(text);
+          expect(applyOps(view.source, view.pending())).toBe(`${view.paragraphs.join('\n\n')}\n`);
+        },
+      ),
+      { numRuns: 300 },
+    );
   });
 });
