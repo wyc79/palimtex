@@ -439,3 +439,48 @@ export const beside = async (relPath, paper, act, mine, back = 1) => {
   isStored(relPath, ['agent: layout>plan'], 'after ⌘Z');
   check(agents.status === 'pending', `the agent’s is ${agents.status} after ⌘Z`);
 };
+/** The next sync Document View sends; undefined when none comes. */
+const nextSync = async () => {
+  for (let i = 0; i < 60; i++) {
+    const [sync] = takeSyncs();
+    if (sync) return sync;
+    await wait(50);
+  }
+  return undefined;
+};
+/** The host reads one sync. As in core, what ⌘Z took back is in no state after that (KF D133). */
+const readSync = async (sync) => {
+  const done = applySync(sync);
+  deliver(stateUpdate(snapshot().filter((rev) => !rev.takenBack)));
+  deliver({ type: 'suggest.synced', syncId: sync.syncId, ...done });
+  await wait(100);
+};
+/** The host answers until the open suggestions on a file are the expected ones, as in `whose`. */
+export const storedAs = async (relPath, ...expected) => {
+  const isDone = () => JSON.stringify(whose(relPath)) === JSON.stringify([...expected].sort());
+  for (let i = 0; i < 8 && !isDone(); i++) {
+    const sync = await nextSync();
+    if (!sync) break;
+    await readSync(sync);
+  }
+  isStored(relPath, expected, 'stored');
+};
+/**
+ * ⌘Z pressed until the text is `before` again, and sent to the host: its answer waits until the
+ * scenario has it store that, or say that it could not be stored.
+ */
+export const takeBack = async (before) => {
+  for (let i = 0; i < 8 && drawn() !== before; i++) await press('z');
+  check(drawn() === before, `after ⌘Z: ${visible(drawn())}, not ${visible(before)}`);
+  const sync = await nextSync();
+  check(sync, 'the host was not told of ⌘Z');
+  check(sync.ops.every(({ action }) => action === 'reject'), `sent after ⌘Z: ${visible(sync.ops)}`);
+  return {
+    store: () => readSync(sync),
+    refuse: async () => {
+      const refused = sync.ops.map((_op, i) => i);
+      deliver({ type: 'suggest.synced', syncId: sync.syncId, created: [], settled: [], refused });
+      await wait(100);
+    },
+  };
+};

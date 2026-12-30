@@ -1,0 +1,147 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        backspace,
+        caretIn,
+        drawn,
+        loadDoc,
+        press,
+        select,
+        storedAs,
+        takeBack,
+        text as PAPER,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // The same as document-view-undo-then-type.html (KF D205) beside the place, over words that
+      // were typed over or struck, after two suggestions, and when the taking back is not stored.
+      await wait(300);
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      const typeAt = async (words, at, typed) => {
+        await caretIn(words, at);
+        await type(typed);
+      };
+      const quickly = () => typeAt('in half.', 'in half'.length, ' quickly');
+      /** `act` done in the paper, stored as `stored`, and taken back with ⌘Z. */
+      const takenBack = async (relPath, act, ...stored) => {
+        await loadDoc(relPath, PAPER);
+        const before = drawn();
+        await act();
+        await storedAs(relPath, ...stored);
+        return { ...(await takeBack(before)), before };
+      };
+
+      scenario('KF-D205 v14: typed one letter before the place, and one after it', async () => {
+        for (const [at, shown] of [
+          ['in hal'.length, 'in hal{+ quietly+}f.'],
+          ['in half.'.length, 'in half.{+ quietly+}'],
+        ]) {
+          const relPath = `d205-v14-${at}.tex`;
+          const { store, before } = await takenBack(relPath, quickly, 'me: > quickly');
+          await typeAt('in half.', at, ' quietly');
+          await store();
+          isDrawn(before.replace('in half.', shown), 'once ⌘Z is stored');
+          await storedAs(relPath, 'me: > quietly');
+        }
+      });
+
+      scenario(
+        'KF-D205 v15: a word typed over, or struck, and taken back is typed over again: all of it is stored',
+        async () => {
+          for (const [name, act, stored] of [
+            ['over', () => type('plan'), 'me: layout>plan'],
+            ['struck', () => backspace(), 'me: layout>'],
+          ]) {
+            const relPath = `d205-v15-${name}.tex`;
+            const once = async () => {
+              await select('layout');
+              await act();
+            };
+            const { store, before } = await takenBack(relPath, once, stored);
+            await select('layout');
+            await type('plot');
+            await store();
+            isDrawn(before.replace('layout', '[-layout-]{+plot+}'), `${name}, once ⌘Z is stored`);
+            await storedAs(relPath, 'me: layout>plot');
+          }
+        },
+      );
+
+      scenario(
+        'KF-D205 v16: the taking back could not be stored: the new words are, in the place of the old',
+        async () => {
+          const relPath = 'd205-v16.tex';
+          const { refuse, before } = await takenBack(relPath, quickly, 'me: > quickly');
+          await typeAt('in half.', 'in half'.length, ' quietly');
+          await refuse();
+          const typed = before.replace('in half', 'in half{+ quietly+}');
+          isDrawn(typed, 'not stored');
+          await storedAs(relPath, 'me: > quietly');
+          isDrawn(typed, 'stored');
+        },
+      );
+
+      scenario(
+        'KF-D205 v17: two suggestions taken back in a row, and something typed at each',
+        async () => {
+          const relPath = 'd205-v17.tex';
+          const both = async () => {
+            await quickly();
+            await storedAs(relPath, 'me: > quickly');
+            await typeAt('layout cut', 'layout'.length, ' here');
+          };
+          const { store, before } = await takenBack(relPath, both, 'me: > quickly', 'me: > here');
+          await typeAt('in half.', 'in half'.length, ' quietly');
+          await typeAt('layout cut', 'layout'.length, ' there');
+          await store();
+          const typed = before
+            .replace('in half', 'in half{+ quietly+}')
+            .replace('layout', 'layout{+ there+}');
+          isDrawn(typed, 'once ⌘Z is stored');
+          await storedAs(relPath, 'me: > quietly', 'me: > there');
+        },
+      );
+
+      scenario(
+        'KF-D205 v18: ⌘Z and ⌘⇧Z of the new words before the answer bring back those, not the old ones',
+        async () => {
+          const relPath = 'd205-v18.tex';
+          const { store, before } = await takenBack(relPath, quickly, 'me: > quickly');
+          await typeAt('in half.', 'in half'.length, ' quietly');
+          const typed = drawn();
+          let back = 0;
+          for (; back < 8 && drawn() !== before; back++) await press('z');
+          isDrawn(before, 'after ⌘Z');
+          for (let i = 0; i < back; i++) await press('z', true);
+          isDrawn(typed, 'after ⌘⇧Z');
+          await press('z', true);
+          isDrawn(typed, '⌘⇧Z once more');
+          await store();
+          isDrawn(typed, 'once ⌘Z is stored');
+          await storedAs(relPath, 'me: > quietly');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>
