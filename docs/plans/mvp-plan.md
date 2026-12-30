@@ -1,6 +1,6 @@
 # PalimTeX MVP Implementation Plan
 
-> **Version:** 0.1.2 (aligned with `app-v0.1.2` — M1–M4 Complete; M5 In Progress; M6 Desktop App Mac preview published)
+> **Version:** 0.2.0 (aligned with `app-v0.2.0` — M1–M4 Complete; M5 In Progress; M6 Desktop App Mac preview published)
 > **Date:** 2026-11-29  
 > **Target Audience:** Any coding agent or engineer picking up this repository with zero prior conversation context. Read [system-design.md](../architecture/system-design.md), [technical-feasibility.md](../research/technical-feasibility.md), and [competitive-analysis.md](../research/competitive-analysis.md) before executing Phase 1.
 
