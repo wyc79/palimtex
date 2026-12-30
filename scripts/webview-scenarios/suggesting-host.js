@@ -70,6 +70,8 @@ let unsaved;
  * do not lead back, in the text not saved yet; undefined when its words are other ones.
  */
 const placed = (revisions) => {
+  // Stored while another file is shown: nobody has changed its own since.
+  if (revisions.some((rev) => rev.sourceOps[0].relPath !== shown.relPath)) return revisions;
   const inFile = revisions.map((rev) => {
     const now = unsaved ?? saved;
     const made = texts.get(rev.sourceOps[0].baseSha256) ?? now;
@@ -313,6 +315,15 @@ export const loadDoc = async (relPath, text, revisions = [], more = {}) => {
   texts.set(sha256Pure(text), text);
   deliver(loadMessage());
   await wait(400);
+};
+/** Another file is shown in the view, or one again, with all that is stored or on its way as it is. */
+export const showFile = async (relPath, text) => {
+  shown = { relPath, text, changesByOthers };
+  saved = text;
+  unsaved = undefined;
+  texts.set(sha256Pure(text), text);
+  deliver(loadMessage());
+  await wait(300);
 };
 /** Select words of one paragraph, as a drag over them does. */
 export const select = async (words) => {

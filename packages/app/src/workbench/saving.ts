@@ -156,6 +156,8 @@ export class HeldWindow {
     /** Save these files by itself; undefined where that is off. */
     private readonly saveFirst: (unsaved: string[]) => Promise<unknown> | undefined = () =>
       undefined,
+    /** The person is asked about what is unsaved, or was and did not give it up. */
+    private readonly setAsked: (isAsked: boolean) => void = () => undefined,
   ) {}
 
   /**
@@ -176,7 +178,14 @@ export class HeldWindow {
       return 'waits';
     }
     this.givenUp.clear();
+    // Said from here, before the question: the main process may have another window's to ask first.
+    this.setAsked(true);
     return 'asks';
+  }
+
+  /** The person was asked, and cancels or saves: what is unsaved may be saved by itself again. */
+  notGivenUp(): void {
+    this.setAsked(false);
   }
 
   /** Whether the window is held now. */
