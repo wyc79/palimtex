@@ -466,16 +466,14 @@ export const storedAs = async (relPath, ...expected) => {
   isStored(relPath, expected, 'stored');
 };
 /**
- * ⌘Z pressed until the text is `before` again, and sent to the host: its answer waits until the
- * scenario has it store that, or say that it could not be stored.
+ * What Document View sends to be stored next: the host's answer waits until the scenario has it
+ * store that, or say that it could not be stored.
  */
-export const takeBack = async (before) => {
-  for (let i = 0; i < 8 && drawn() !== before; i++) await press('z');
-  check(drawn() === before, `after ⌘Z: ${visible(drawn())}, not ${visible(before)}`);
+export const heldSync = async () => {
   const sync = await nextSync();
-  check(sync, 'the host was not told of ⌘Z');
-  check(sync.ops.every(({ action }) => action === 'reject'), `sent after ⌘Z: ${visible(sync.ops)}`);
+  check(sync, 'nothing was sent to be stored');
   return {
+    actions: sync.ops.map(({ action }) => action).join(),
     store: () => readSync(sync),
     refuse: async () => {
       const refused = sync.ops.map((_op, i) => i);
@@ -483,4 +481,16 @@ export const takeBack = async (before) => {
       await wait(100);
     },
   };
+};
+/** ⌘Z, or another key, pressed until the text is `expected`. */
+export const pressUntil = async (expected, key = () => press('z')) => {
+  for (let i = 0; i < 12 && drawn() !== expected; i++) await key();
+  check(drawn() === expected, `pressed: ${visible(drawn())}, not ${visible(expected)}`);
+};
+/** What is stored taken back until the text is `before` again: that is sent, and not answered yet. */
+export const takeBack = async (before, key) => {
+  await pressUntil(before, key);
+  const held = await heldSync();
+  check(/^reject(,reject)*$/.test(held.actions), `sent once it is gone: ${held.actions}`);
+  return held;
 };

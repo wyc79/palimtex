@@ -23,6 +23,7 @@
         drawn,
         loadDoc,
         press,
+        pressUntil,
         select,
         storedAs,
         takeBack,
@@ -128,11 +129,8 @@
           const { store, before } = await takenBack(relPath, quickly, 'me: > quickly');
           await typeAt('in half.', 'in half'.length, ' quietly');
           const typed = drawn();
-          let back = 0;
-          for (; back < 8 && drawn() !== before; back++) await press('z');
-          isDrawn(before, 'after ⌘Z');
-          for (let i = 0; i < back; i++) await press('z', true);
-          isDrawn(typed, 'after ⌘⇧Z');
+          await pressUntil(before);
+          await pressUntil(typed, () => press('z', true));
           await press('z', true);
           isDrawn(typed, '⌘⇧Z once more');
           await store();
