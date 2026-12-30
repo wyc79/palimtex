@@ -1879,6 +1879,8 @@ export function planSuggestingSync(
     /** Those this view had stored; when it is not said, all are. */
     own?: ReadonlySet<string>;
     runs?: readonly ExtractedTrackedRun[];
+    /** Words moved: each the edits that strike them and put them in, which are one suggestion. */
+    moved?: readonly (readonly SuggestedEdit[])[];
   } = {},
 ): SuggestingSyncPlan {
   const extractedRuns = [
@@ -1887,10 +1889,18 @@ export function planSuggestingSync(
   ];
   /** Whether this view had a suggestion stored. */
   const isOwn = (id: string) => beside.own?.has(id) ?? true;
+  const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
+  /** Whether a suggestion only strikes, or only puts in, what is moved: the cut, stored before. */
+  const isHalfMoved = (rev: Revision) =>
+    (beside.moved ?? []).some((edits) => {
+      const its = edits.filter((edit) => opsOf(rev).some((op) => isSameEdit(op, edit)));
+      return its.length > 0 && its.length < edits.length;
+    });
   const ownedIds = new Set([
     ...hydratedRevisionIds,
     ...(sessionTrackedRevisionIds ?? []),
     ...(beside.dropped?.keys() ?? []),
+    ...currentRevisions.filter(isHalfMoved).map((rev) => rev.revisionId),
   ]);
   // Already in the file (KF D25): no mark to match, and not rejected for having none.
   const candidateRevs = currentRevisions.filter((r) => {
@@ -1911,10 +1921,9 @@ export function planSuggestingSync(
   const syncOps: SuggestSyncAction[] = [];
   const matchedRevIds = new Set<string>();
 
-  const opsOf = (rev: Revision) => rev.sourceOps.filter((op) => op.relPath === relPath);
   // A stored suggestion whose edits all stand is as it was: no other edit takes its place.
   for (const rev of candidateRevs) {
-    if (beside.dropped?.has(rev.revisionId)) continue;
+    if (beside.dropped?.has(rev.revisionId) || isHalfMoved(rev)) continue;
     const stands = (op: SourceOp) => extractedRuns.some((run) => isSameEdit(run.op, op));
     if (opsOf(rev).length > 0 && opsOf(rev).every(stands)) matchedRevIds.add(rev.revisionId);
   }
@@ -2020,6 +2029,25 @@ export function planSuggestingSync(
       }
     toStore.push({ suggestions, matches });
   }
+  // Words moved are struck and put in by one suggestion: either half alone would lose them, or have
+  // them twice (KF D202).
+  for (const edits of beside.moved ?? []) {
+    const isOfIt = (run: ExtractedTrackedRun) => edits.some((edit) => isSameEdit(edit, run.op));
+    const its = toStore.filter(({ suggestions }) => suggestions.flat().some(isOfIt));
+    const [first, ...others] = its;
+    if (!first) continue;
+    const all = its.flatMap(({ suggestions }) => suggestions);
+    first.suggestions = [
+      all.filter((runs) => runs.some(isOfIt)).flat(),
+      ...all.filter((runs) => !runs.some(isOfIt)),
+    ];
+    first.matches.push(...others.flatMap(({ matches }) => matches));
+    toStore = toStore.filter((one) => !others.includes(one));
+  }
+  const isMoved = (runs: readonly ExtractedTrackedRun[]) =>
+    beside.moved?.some((edits) =>
+      edits.every((edit) => runs.some((run) => isSameEdit(run.op, edit))),
+    ) ?? false;
   // One that leaves half of a pair goes with those that take out, or put in, the other half. What
   // has none is stored without the blocks the half is in, which stay as they were stored.
   const opsIn = (some: readonly ExtractedTrackedRun[][]) => some.flat().map(({ op }) => op);
@@ -2031,6 +2059,8 @@ export function planSuggestingSync(
   const withoutHeld = ({ suggestions, matches }: ToStore): ToStore | undefined => {
     const before = matches.flatMap(opsOf);
     const left = suggestions
+      // Nor is a move without the words it puts in.
+      .filter((runs) => !isMoved(runs) || !runs.some((run) => leavesHalf(source, [run.op])))
       .map((runs) =>
         runs.flatMap((run) => {
           if (!leavesHalf(source, [run.op])) return [run];
@@ -2081,7 +2111,7 @@ export function planSuggestingSync(
   for (const [i, { suggestions, matches }] of toStore.entries()) {
     const revisions = suggestions.map((runs) => ({
       sourceOps: runs.map(({ op }) => op).sort((a, b) => a.from - b.from),
-      explanation: `Suggested ${runs[0]!.op.kind} in ${relPath}`,
+      explanation: `Suggested ${isMoved(runs) ? 'move' : runs[0]!.op.kind} in ${relPath}`,
     }));
     if (matches.length >= 1) {
       syncOps.push({

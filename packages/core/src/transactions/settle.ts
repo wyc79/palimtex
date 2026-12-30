@@ -456,7 +456,9 @@ function askedWords(rev: Revision, kind: Restores['kind']): string {
     const one = words.replace(/\s+/g, ' ').trim();
     return `“${one.length > 60 ? `${one.slice(0, 59)}…` : one}”`;
   };
-  const what = rev.sourceOps.slice(0, 1).map((op) => {
+  // Of words moved, both halves: one alone would have them twice, or not at all (KF D202).
+  const both = rev.sourceOps.length === 2 ? rev.sourceOps : rev.sourceOps.slice(0, 1);
+  const said = both.map((op) => {
     const [there, back] = changeSides(op, kind);
     const [head, tail] = sameEnds(there, back);
     const [gone, put] = [
@@ -466,7 +468,8 @@ function askedWords(rev: Revision, kind: Restores['kind']): string {
     if (!gone.trim()) return `${kind === 'revert' ? 'put back' : 'add'} ${quote(put)}`;
     if (!put.trim()) return `take out ${quote(gone)}`;
     return `${quote(gone)} ${kind === 'revert' ? 'back to' : 'to'} ${quote(put)}`;
-  })[0];
+  });
+  const what = said.join(' and ');
   const files = rev.assetOps.map((asset) => asset.targetRelPath).join(', ');
   if (files) {
     const also = what ? ` (and ${what})` : '';

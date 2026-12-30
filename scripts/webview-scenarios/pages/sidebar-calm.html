@@ -3618,6 +3618,50 @@
         },
       );
 
+      scenario(
+        'KF-D202 v30: a sentence moved is one card that says so, with its words once and one Accept',
+        async () => {
+          const words = ' The pot was cold.';
+          const by = { by: { kind: 'human', name: 'reviewer' } };
+          const change = (removed, inserted) => ({
+            ...{ relPath: FINDINGS, removed, inserted },
+            writers: by,
+          });
+          const moved = (changes) =>
+            revision('REV-050', {
+              explanation: `Suggested move in ${FINDINGS}`,
+              suggestedBy: { name: 'reviewer', agent: false },
+              editableText: undefined,
+              changes,
+            });
+          const shows = async (changes) => {
+            await withSuggestions([moved(changes)]);
+            await open(revisionCard('REV-050'));
+            const all = own(revisionCard('REV-050'), '.ptx-sb-change');
+            check(all.length === 1, `${all.length} changes on the card`);
+            return all[0];
+          };
+          const row = await shows([change(words, ''), change('', words)]);
+          check(row.innerText.trim() === 'Moved: The pot was cold.', row.innerText);
+          check(!row.querySelector('del, ins'), 'struck, or put in');
+          check(!revisionCard('REV-050').innerText.includes('Suggested move'), 'said twice');
+          clearPosted();
+          button(revisionCard('REV-050'), 'Accept').click();
+          const accepts = posted('revision.accept');
+          check(
+            accepts.length === 1 && accepts[0].revisionIds.join() === 'REV-050',
+            JSON.stringify(accepts),
+          );
+          await send({ type: 'sidebar.done', requestId: accepts[0].requestId });
+          // Changed on its way, what is new is marked.
+          const changed = await shows([change('', ' The big pot was cold.'), change(words, '')]);
+          check(changed.innerText.trim() === 'Moved: The big pot was cold.', changed.innerText);
+          check(changed.querySelector('ins')?.textContent === 'big', changed.innerHTML);
+          await atRest();
+          await snapshot();
+        },
+      );
+
       finish();
     </script>
   </body>

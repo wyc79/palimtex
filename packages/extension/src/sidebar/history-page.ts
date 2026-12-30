@@ -1,4 +1,4 @@
-import { drawChange } from '@palimtex/webview-doc';
+import { drawChanges } from '@palimtex/webview-doc';
 import type { SidebarHistoryItem } from './protocol.js';
 import { editedWords } from './calm-view.js';
 import { timeOf } from './thread-view.js';
@@ -110,12 +110,14 @@ function historyRow(
   const head = el('div', 'ptx-history-head');
   head.append(el('span', 'ptx-history-title', historyTitle(item, me)), timeOf(item.at));
   row.append(head);
-  for (const change of item.changes) {
-    if (!change.removed && !change.inserted) continue;
-    const words = el('div', 'ptx-sb-change');
-    drawChange(words, change, actions.whole ? undefined : 240, me);
-    row.append(words);
-  }
+  row.append(
+    ...drawChanges(
+      item.changes.filter(({ removed, inserted }) => removed || inserted),
+      () => el('div', 'ptx-sb-change'),
+      actions.whole ? undefined : 240,
+      me,
+    ),
+  );
   if (item.note) row.append(el('div', 'ptx-history-note', item.note));
   if (item.files.length > 0) {
     const files = `${item.files.length === 1 ? 'File' : 'Files'}: ${item.files.join(', ')}`;

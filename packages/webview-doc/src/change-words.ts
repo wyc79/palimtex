@@ -1,4 +1,5 @@
 import { type Writer, type WrittenWords, isSameWriter } from '@palimtex/core/browser';
+import { withoutFormats } from './track-changes.js';
 import { writerClass, writerTitle } from './who-wrote.js';
 
 /**
@@ -24,6 +25,69 @@ export interface ChangeWriters {
 }
 
 const wordsOf = (text: string) => text.split(/\s+/).filter(Boolean);
+
+/** Words, but no commands. */
+export const WORDS = /(?<!\\\p{L}*)[\p{L}\p{N}]+/gu;
+
+/** The words of `latex` alone: no formats, items, blank lines or spaces. */
+export const onlyWords = (latex: string): string =>
+  withoutFormats(latex).replace(/\\item\b|\s+/g, '');
+
+/** Whether `words` are still in `text`: more of them than by chance. */
+export function hasWords(text: string, words: readonly string[]): boolean {
+  if (words.length < 3) return words.length > 0 && text.includes(words.join(' '));
+  const all = new Set(text.match(WORDS));
+  const left = words.filter((word) => all.has(word)).length;
+  return left * 2 > words.length || (left > 2 && left * 3 >= words.length);
+}
+
+/**
+ * Whether two texts say the same. Words between two others that begin or end alike can be told from
+ * either end (`he pot. T` of `The pot. The lid.`), so one may be the other turned round.
+ */
+export function isSameSaid(a: string, b: string): boolean {
+  const [one, other] = [onlyWords(a), onlyWords(b)];
+  return one !== '' && one.length === other.length && (one + one).includes(other);
+}
+
+/** Whether `text` has the words of `moved`, also with more typed among them. */
+export const hasMoved = (text: string, moved: string): boolean => {
+  const [words, all] = [onlyWords(moved), moved.match(WORDS) ?? []];
+  return (
+    (words !== '' && onlyWords(text).includes(words)) || (all.length > 2 && hasWords(text, all))
+  );
+};
+
+/** One change of a suggestion, as its card has it. */
+export interface CardChange {
+  removed: string;
+  inserted: string;
+  writers?: ChangeWriters;
+}
+
+/**
+ * The two changes of a suggestion that only moves words (KF D202), struck in one place and put in
+ * in another, as one: what of them is other words now. Undefined for any other suggestion.
+ */
+export function movedChange(changes: readonly CardChange[]): CardChange | undefined {
+  if (changes.length !== 2) return undefined;
+  const struck = changes.find(({ removed, inserted }) => removed && !inserted);
+  const put = changes.find(({ removed, inserted }) => inserted && !removed);
+  if (!struck || !put) return undefined;
+  const [{ removed, writers: by }, { inserted, writers }] = [struck, put];
+  if (isSameSaid(removed, inserted)) return { removed: inserted, inserted };
+  if (!hasMoved(inserted, removed) || !hasMoved(removed, inserted)) return undefined;
+  if (!by || !writers || (!by.struck && !writers.put)) return { removed, inserted, writers };
+  return {
+    removed,
+    inserted,
+    writers: {
+      by: writers.by,
+      struck: by.struck ?? [{ text: removed, by: by.by }],
+      put: writers.put ?? [{ text: inserted, by: writers.by }],
+    },
+  };
+}
 
 /** The sides' words that differ, in order, between the words all of them share at each end. */
 function partsAcross(
@@ -227,18 +291,43 @@ function drawParts(
  */
 export function drawChange(
   element: HTMLElement,
-  { removed, inserted, writers }: { removed: string; inserted: string; writers?: ChangeWriters },
+  { removed, inserted, writers }: CardChange,
   maxLength = Infinity,
   me?: string,
+  context?: number,
 ): void {
   const { by, struck, put } = writers ?? {};
   const parts =
     struck && put
-      ? writtenParts(struck, put)
-      : changeParts(removed, inserted).map((part) =>
+      ? writtenParts(struck, put, context)
+      : changeParts(removed, inserted, context).map((part) =>
           part.kind === 'same' || !by ? part : { ...part, by },
         );
   drawParts(element, parts, maxLength, me);
+}
+
+/**
+ * Every change of a suggestion, one `row()` each. Words that are only moved (KF D202) are one, and
+ * said once: `Moved: The pot was cold.`, with what was changed in them marked.
+ */
+export function drawChanges<T extends CardChange>(
+  changes: readonly T[],
+  row: (change: T) => HTMLElement,
+  maxLength = Infinity,
+  me?: string,
+): HTMLElement[] {
+  const moved = movedChange(changes);
+  if (!moved) {
+    return changes.map((change) => {
+      const words = row(change);
+      drawChange(words, change, maxLength, me);
+      return words;
+    });
+  }
+  const words = row(changes[0]!);
+  drawChange(words, moved, maxLength, me, Infinity);
+  words.prepend('Moved: ');
+  return [words];
 }
 
 /**

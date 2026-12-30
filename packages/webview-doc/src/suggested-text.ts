@@ -32,6 +32,7 @@ import {
 } from '@palimtex/core/browser';
 import type { Node as PMNode } from 'prosemirror-model';
 import type { EditorState, Transaction } from 'prosemirror-state';
+import { WORDS, hasMoved, hasWords, isSameSaid, onlyWords } from './change-words.js';
 import { dollarSign } from './editing.js';
 import {
   type ProjectedBlockEntry,
@@ -124,8 +125,6 @@ export function readRedline(
 }
 
 const PARAGRAPH_ENDS = /\n[ \t]*\r?\n/;
-/** Words, but no commands. */
-const WORDS = /(?<!\\\p{L}*)[\p{L}\p{N}]+/gu;
 
 /** Whether two edits of one text are made on the same words, or one inside the other's. */
 const clash = (a: SuggestedEdit, b: SuggestedEdit): boolean => {
@@ -135,9 +134,6 @@ const clash = (a: SuggestedEdit, b: SuggestedEdit): boolean => {
 };
 
 const keyOf = ({ from, to, replacement }: SuggestedEdit): string => `${from} ${to} ${replacement}`;
-
-/** The words of `latex` alone: no formats, items, blank lines or spaces. */
-const onlyWords = (latex: string): string => withoutFormats(latex).replace(/\\item\b|\s+/g, '');
 
 /** Whether the words `struck` takes out are those `put` puts in elsewhere. */
 const isMovedTo = (struck: SourceOp, put: SourceOp): boolean =>
@@ -151,14 +147,6 @@ function addedWords(put: string, original: string): string[] {
     if (i >= 0) there.splice(i, 1);
     return i < 0;
   });
-}
-
-/** Whether `words` are still in `text`: more of them than by chance. */
-function hasWords(text: string, words: readonly string[]): boolean {
-  if (words.length < 3) return words.length > 0 && text.includes(words.join(' '));
-  const all = new Set(text.match(WORDS));
-  const left = words.filter((word) => all.has(word)).length;
-  return left * 2 > words.length || (left > 2 && left * 3 >= words.length);
 }
 
 /** Those that can stand together, the first ones first, in the text's order. */
@@ -198,21 +186,60 @@ export interface HeldText {
   edits: SuggestedEdit[];
   /** The stored suggestions it goes on from, where they are there; `isOwn`: made here. */
   goesOnFrom: { revisionId: string; edits: SuggestedEdit[]; isOwn: boolean; isUndone?: boolean }[];
+  /** What of it is moved. */
+  moves?: MovedWords[];
   /** Edits sent in a `suggest.sync` that was still in flight when this was saved. */
   inFlight?: SuggestedEdit[];
   /** Newest revision on the host when `inFlight` was sent; anything it created is newer. */
   afterRevisionId?: string;
 }
 
+type Place = Pick<SuggestedEdit, 'from' | 'to'>;
+
+/** Words moved here (KF D202): where the file has them, struck, and where they were put in. */
+export interface MovedWords {
+  words: string;
+  struck: Place[];
+  put: Place[];
+}
+
+/** What was moved in a file, and cut from it last, by places in its text `source`. */
+interface MovedIn {
+  source: string;
+  moves: MovedWords[];
+  cut?: Omit<MovedWords, 'put'>;
+}
+
+/** The words of the file an edit takes out: not those it puts back, or only gives a format. */
+function takenOut(were: string, put: string): string {
+  const [change] = typedChange(were, put);
+  const taken = change?.inserted.trim() ? were : (change?.removed ?? '');
+  return hasMoved(put, taken) ? '' : taken;
+}
+
+const asEdit = ({ from, to }: Place): SuggestedEdit => ({ from, to, replacement: '' });
+
+/** Whether an edit puts in the words of a move where that put them. */
+const isPutBy = ({ words, put }: MovedWords, edit: SuggestedEdit): boolean =>
+  edit.replacement !== '' &&
+  put.some((place) => isBeside(asEdit(place), edit)) &&
+  hasMoved(edit.replacement, words);
+
 /** What was kept as held text, without what is none. */
 export const parseHeldTexts = (kept: unknown): HeldText[] =>
   (Array.isArray(kept) ? kept : []).filter((one: Partial<HeldText> | null): one is HeldText => {
     const isEdit = ({ from, to, replacement }: Partial<SuggestedEdit>) =>
       Number.isInteger(from) && Number.isInteger(to) && typeof replacement === 'string';
+    const isPlaces = (places: unknown) =>
+      Array.isArray(places) &&
+      places.every(({ from, to }: Place) => Number.isInteger(from) && Number.isInteger(to));
+    const isMove = ({ words, struck, put }: MovedWords) =>
+      typeof words === 'string' && isPlaces(struck) && isPlaces(put);
     return (
       typeof one?.relPath === 'string' &&
       typeof one.source === 'string' &&
       Array.isArray(one.goesOnFrom) &&
+      (one.moves === undefined || (Array.isArray(one.moves) && one.moves.every(isMove))) &&
       (one.inFlight === undefined || (Array.isArray(one.inFlight) && one.inFlight.every(isEdit))) &&
       (one.afterRevisionId === undefined || typeof one.afterRevisionId === 'string') &&
       [one, ...one.goesOnFrom].every(({ edits }) => Array.isArray(edits) && edits.every(isEdit))
@@ -261,6 +288,8 @@ export class SuggestedText {
   private listed: ReadonlySet<string> = new Set();
   /** Who types here: what is suggested and not stored yet is theirs (KF D132). */
   me: Writer = { kind: 'human', name: '' };
+  /** What was moved in each file here. */
+  private readonly movedIn = new Map<string, MovedIn>();
 
   /** Returns and clears the dropped words if the last external update collided with unstored typing. */
   consumeCollision(): string | null {
@@ -610,6 +639,130 @@ export class SuggestedText {
     const [start, end] = [Math.min(from, first.contentFrom), Math.max(to, last.contentTo)];
     const [one, other] = [some, others].map((ops) => redoneIn(this.source, start, end, ops));
     return one !== undefined && other !== undefined && sameWords(one, other);
+  }
+
+  /** What was moved in this file and cut from it last, in its text as it is now. */
+  private get movesHere(): MovedIn {
+    const { relPath, source } = this;
+    let now = this.movedIn.get(relPath) ?? { source, moves: [] };
+    if (now.source !== source) {
+      const theirs = textChanges(now.source, source);
+      const inNow = (places: readonly Place[]) =>
+        places.map(({ from, to }) => ({
+          from: placeAfter(from, theirs),
+          to: placeAfter(to, theirs),
+        }));
+      const { moves, cut } = now;
+      now = {
+        source,
+        moves: moves.map((move) => ({
+          words: move.words,
+          struck: inNow(move.struck),
+          put: inNow(move.put),
+        })),
+        ...(cut ? { cut: { words: cut.words, struck: inNow(cut.struck) } } : {}),
+      };
+    }
+    this.movedIn.set(relPath, now);
+    return now;
+  }
+
+  /**
+   * Of `edits`, those that strike words moved here and those that put them in (KF D202), together
+   * for each move that has both still. A stored move is one too: its words stay one suggestion.
+   */
+  private movesIn(edits: readonly SourceOp[]): SourceOp[][] {
+    const bothIn = (some: readonly SourceOp[]) => (move: MovedWords) => {
+      const gone = some.filter(
+        (edit) => edit.from < edit.to && move.struck.some((place) => clash(edit, asEdit(place))),
+      );
+      const come = some.filter((edit) => !gone.includes(edit) && isPutBy(move, edit));
+      return gone.length > 0 && come.length > 0 ? [[...gone, ...come]] : [];
+    };
+    // Those typed in, or taken back, since they were stored.
+    const changed = this.goneInto().filter(
+      (rev) =>
+        this.opsOf(rev).length > 1 && (this.dropped.has(rev.revisionId) || !this.isIn(rev, edits)),
+    );
+    const stored = changed.flatMap((rev) => {
+      const ops = this.opsOf(rev);
+      return ops.flatMap((op): MovedWords[] => {
+        const { replacement: words } = op;
+        const struck = ops.filter((one) => {
+          const taken = takenOut(one.expectedOriginal, one.replacement);
+          return one !== op && (hasMoved(words, taken) || hasMoved(taken, words));
+        });
+        return struck.length > 0 ? [{ words, struck, put: [op] }] : [];
+      });
+    });
+    const { moves } = this.movesHere;
+    if (moves.length === 0) return stored.flatMap(bothIn(edits));
+    // What somebody else suggests stays theirs.
+    const others = this.stored()
+      .filter(({ revisionId }) => !this.own.has(revisionId) && !this.dropped.has(revisionId))
+      .flatMap((rev) => this.opsOf(rev));
+    const mine = edits.filter((edit) => !others.some((op) => isSameEdit(op, edit)));
+    // One suggestion has all of it already.
+    const isStored = (some: readonly SourceOp[]) =>
+      this.open().some((rev) =>
+        some.every((edit) => this.opsOf(rev).some((op) => isSameEdit(op, edit))),
+      );
+    return [...moves.flatMap(bothIn(mine)), ...stored.flatMap(bothIn(edits))].filter(
+      (some) => !isStored(some),
+    );
+  }
+
+  /**
+   * The person changed the redline `was` into `now`: whether that moved words, in one act (dragged,
+   * an item taken out of its list), or as what was cut before is pasted.
+   */
+  private noteMoved(was: string, now: string, typing: boolean): void {
+    const [before, after] = [readRedline(was)!.edits, readRedline(now)!.edits];
+    const isNew = (edit: SuggestedEdit) => !before.some((one) => isSameEdit(one, edit));
+    const isGone = (edit: SuggestedEdit) => !after.some((one) => isSameEdit(one, edit));
+    const made = after.filter(isNew);
+    const { moves, cut } = this.movesHere;
+    /** Moved before, and now taken from where they were put in: the file has them struck still. */
+    const again = moves.filter((move) =>
+      before.some((edit) => isGone(edit) && isPutBy(move, edit)),
+    );
+    for (const edit of made) {
+      const words = edit.replacement;
+      const struck = made.filter((one) => {
+        const taken = takenOut(this.source.slice(one.from, one.to), one.replacement);
+        // Struck right beside others, which are then struck in one with them.
+        return one !== edit && (hasMoved(words, taken) || hasMoved(taken, words));
+      });
+      for (const move of again)
+        if (!isPutBy(move, edit) && hasMoved(words, move.words))
+          struck.push(...move.struck.map(asEdit));
+      if (struck.length === 0) continue;
+      moves.push({ words, struck, put: [edit] });
+      return;
+    }
+    const text = (edits: SuggestedEdit[]) => redoneIn(this.source, 0, this.source.length, edits);
+    const [change] = typing && !cut ? [] : typedChange(text(before) ?? '', text(after) ?? '');
+    if (!change) return;
+    const { removed, inserted } = change;
+    if (removed && !inserted.trim()) {
+      if (typing) return;
+      const struck = made.length > 0 ? made : again.flatMap((move) => move.struck);
+      this.movesHere.cut = { words: removed, struck };
+      return;
+    }
+    // A letter alone can be typed that was cut before.
+    if (!cut || cut.struck.length === 0 || (typing && inserted.length < 2)) return;
+    const put = made.filter(({ replacement }) => replacement !== '');
+    const pasted = [inserted, ...put.map(({ replacement }) => replacement)];
+    if (!pasted.some((words) => isSameSaid(words, cut.words))) return;
+    // Pasted once more, it is a copy.
+    const isThere = moves.some(
+      (move) =>
+        isSameSaid(move.words, cut.words) &&
+        move.struck.some((place) => cut.struck.some((one) => clash(asEdit(one), asEdit(place)))) &&
+        before.some((edit) => isPutBy(move, edit)),
+    );
+    if (!isThere) moves.push({ words: cut.words, struck: cut.struck, put });
   }
 
   private editsOf(revisions: readonly Revision[]): SourceOp[] {
@@ -996,6 +1149,7 @@ export class SuggestedText {
         this.dropped.set(revisionId, isUndone ? 'undone' : 'edited');
         if (isOwn) this.own.add(revisionId);
       }
+      if (now.held?.moves) this.movesHere.moves = now.held.moves;
       if (now.held?.inFlight?.length) {
         inFlightMatched = this.matchInFlight(now, now.held, knownIds, opKind);
       }
@@ -1385,49 +1539,60 @@ export class SuggestedText {
     const decided = now.revisions.find((rev) => rev.revisionId === id);
     if (!decided || isChangingRevision(decided)) return undefined;
     const was = this.revisions.find((rev) => rev.revisionId === id) ?? decided;
-    const [own, ...more] = this.opsOf(was);
-    const op = own && (validateOp(this.source, own).ok ? own : rebaseOp(this.source, own).op);
-    if (!op || more.length > 0) return undefined;
-    const isIn = (edit: SuggestedEdit) => edit.from <= op.from && op.to <= edit.to;
+    const ops = this.opsOf(was).flatMap(
+      (op) => (validateOp(this.source, op).ok ? op : rebaseOp(this.source, op).op) ?? [],
+    );
+    if (ops.length === 0 || ops.length < this.opsOf(was).length) return undefined;
+    const isIn = (op: SourceOp, edit: SuggestedEdit) => edit.from <= op.from && op.to <= edit.to;
     /** The words an edit is made of, with others in the place of the suggestion's. */
-    const words = ({ from, to }: SuggestedEdit, by: string) =>
+    const words = (op: SourceOp, { from, to }: SuggestedEdit, by: string) =>
       this.source.slice(from, op.from) + by + this.source.slice(op.to, to);
+    /** What becomes of the edits by one change of the suggestion after another, the last one first. */
+    const byEach =
+      (steps: ((edit: SuggestedEdit) => SuggestedEdit[])[]) =>
+      (edits: SuggestedEdit[]): SuggestedEdit[] =>
+        steps.reduce((all, step) => all.flatMap(step), edits);
+    const lastFirst = [...ops].sort((a, b) => b.from - a.from || b.to - a.to);
     if (decided.status === 'accepted') {
       if (this.source === now.source) return undefined;
-      const change = { from: op.from, removed: op.expectedOriginal, inserted: op.replacement };
-      const before = this.source;
-      this.source = applyTextChanges(before, [change]);
-      return (edits) =>
-        edits.flatMap((edit) => {
-          const { from, to, replacement } = edit;
-          const removed = before.slice(from, to);
-          const typed = isIn(edit)
-            ? textChanges(
-                before.slice(from, op.from) + op.replacement + before.slice(op.to, to),
-                replacement,
-              ).map((one) => ({ ...one, from: from + one.from }))
-            : (changesAfter([{ from, removed, inserted: replacement }], [change]) ?? []);
-          return typed.map((one) => ({
-            from: one.from,
-            to: one.from + one.removed.length,
-            replacement: one.inserted,
-          }));
-        });
+      return byEach(
+        lastFirst.map((op) => {
+          const change = { from: op.from, removed: op.expectedOriginal, inserted: op.replacement };
+          const before = this.source;
+          this.source = applyTextChanges(before, [change]);
+          return (edit) => {
+            const { from, to, replacement } = edit;
+            const removed = before.slice(from, to);
+            const typed = isIn(op, edit)
+              ? textChanges(
+                  before.slice(from, op.from) + op.replacement + before.slice(op.to, to),
+                  replacement,
+                ).map((one) => ({ ...one, from: from + one.from }))
+              : (changesAfter([{ from, removed, inserted: replacement }], [change]) ?? []);
+            return typed.map((one) => ({
+              from: one.from,
+              to: one.from + one.removed.length,
+              replacement: one.inserted,
+            }));
+          };
+        }),
+      );
     }
     if (decided.status === 'rejected')
-      return (edits) =>
-        edits.flatMap((edit) => {
-          if (!isIn(edit)) return [edit];
-          const typed = textChanges(words(edit, op.replacement), edit.replacement);
+      return byEach(
+        lastFirst.map((op) => (edit) => {
+          if (!isIn(op, edit)) return [edit];
+          const typed = textChanges(words(op, edit, op.replacement), edit.replacement);
           const put = typed.map(({ inserted }) => inserted).join('');
           // Paragraphs of their own, where those rejected were.
           const [before] = /^(?:[ \t]*\r?\n)*/.exec(op.replacement)!;
           const [after] = /(?:\r?\n[ \t]*)*$/.exec(op.replacement)!;
           const replacement = before || after ? before + put.trim() + after : put;
           return put.trim() ? [{ from: op.to, to: op.to, replacement }] : [];
-        });
+        }),
+      );
     if (decided.status === 'already_applied') {
-      return (edits) => edits.filter((edit) => !isSameEdit(edit, op));
+      return (edits) => edits.filter((edit) => !ops.some((op) => isSameEdit(edit, op)));
     }
     if (decided.status !== 'superseded') return undefined;
     const next = now.revisions.filter(
@@ -1436,28 +1601,34 @@ export class SuggestedText {
         isChangingRevision(rev) &&
         !now.created?.has(rev.revisionId),
     );
-    const [changed, ...others] = next.flatMap((rev) => this.opsOf(rev));
-    if (!changed || others.length > 0 || changed.expectedOriginal !== op.expectedOriginal)
+    const changed = next.flatMap((rev) => this.opsOf(rev));
+    if (
+      changed.length !== ops.length ||
+      changed.some((op, i) => op.expectedOriginal !== ops[i]!.expectedOriginal)
+    )
       return undefined;
     const howDropped = this.dropped.get(id)!;
     this.dropped.set(next[0]!.revisionId, howDropped);
     if (this.own.has(id)) this.own.add(next[0]!.revisionId);
     if (howDropped === 'undone') return (edits) => edits;
-    return (edits) =>
-      edits.map((edit) => {
-        if (!isIn(edit)) return edit;
-        if (isSameEdit(edit, changed)) {
-          this.dropped.delete(next[0]!.revisionId);
-          return edit;
-        }
-        if (inFlightMatched?.has(next[0]!.revisionId)) return edit;
-        const [stored, given] = [op, changed].map((one) => words(edit, one.replacement));
+    const isThere = (edits: readonly SuggestedEdit[]) =>
+      changed.every((op) => edits.some((edit) => isSameEdit(edit, op)));
+    const typedOn = byEach(
+      ops.map((op, i) => (edit) => {
+        if (!isIn(op, edit) || isSameEdit(edit, changed[i]!)) return [edit];
+        if (inFlightMatched?.has(next[0]!.revisionId)) return [edit];
+        const [stored, given] = [op, changed[i]!].map((one) => words(op, edit, one.replacement));
         const typed = changesAfter(
           textChanges(stored!, edit.replacement),
           textChanges(stored!, given!),
         );
-        return typed ? { ...edit, replacement: applyTextChanges(given!, typed) } : edit;
-      });
+        return [typed ? { ...edit, replacement: applyTextChanges(given!, typed) } : edit];
+      }),
+    );
+    return (edits) => {
+      if (isThere(edits)) this.dropped.delete(next[0]!.revisionId);
+      return typedOn(edits);
+    };
   }
 
   /** Whether `doc` shows `edits` already, as they would be drawn. */
@@ -1466,9 +1637,16 @@ export class SuggestedText {
     const inDoc = this.editsIn(doc);
     const isWanted = (edit: SuggestedEdit) => edits.some((other) => isSameEdit(edit, other));
     if (!inDoc.every(isWanted)) return false;
+    // One change of a suggestion in the text and another drawn over it: each would be there twice.
+    const isPartly = (rev: Revision) => {
+      const its = this.opsOf(rev).filter((op) => inDoc.some((edit) => isSameEdit(edit, op)));
+      return its.length > 0 && its.length < this.opsOf(rev).length;
+    };
+    if (this.open().some((rev) => this.own.has(rev.revisionId) && isPartly(rev))) return false;
     for (const rev of this.open()) if (this.isIn(rev, inDoc)) this.inText.add(rev.revisionId);
+    // Two drafts can be stored as one suggestion.
     this.drafts = this.drafts.filter(
-      (rev) => !this.open().some((stored) => this.isIn(stored, this.opsOf(rev))),
+      (rev) => !this.open().some((stored) => this.isIn(rev, this.opsOf(stored))),
     );
     // One that came in belongs in the text, unless it cannot stand beside those there.
     const taken = inDoc.map(({ from, to }) => ({ from, to }));
@@ -1507,6 +1685,7 @@ export class SuggestedText {
     // What a key does is one change, also when it strikes a word and begins another.
     const changes = how.typing ? typedChange(this.shown, now) : textChanges(this.shown, now);
     this.history = this.history.record(changes, { ...how, before: this.shown });
+    this.noteMoved(this.shown, now, how.typing);
     this.shown = now;
   }
 
@@ -1619,6 +1798,18 @@ export class SuggestedText {
 
   private planned(doc: PMNode): SuggestingSyncPlan {
     const runs = this.runsIn(doc).flatMap(({ run, ops }) => ops.map((op) => ({ ...run, op })));
+    const suggested = this.drafts
+      .flatMap((rev) => this.opsOf(rev))
+      .filter((op) => !runs.some((run) => isSameEdit(run.op, op)));
+    // Half of a move can be stored, and drawn over the text: a list in a list, cut from in its box.
+    const over = this.open()
+      .filter(({ revisionId }) => this.own.has(revisionId) && !this.inText.has(revisionId))
+      .flatMap((rev) => this.opsOf(rev))
+      .filter(
+        (op) => ![...runs.map((run) => run.op), ...suggested].some((one) => isSameEdit(one, op)),
+      );
+    const moved = this.movesIn([...runs.map(({ op }) => op), ...suggested, ...over]);
+    suggested.push(...over.filter((op) => moved.flat().includes(op)));
     return planSuggestingSync(
       this.source,
       this.relPath,
@@ -1629,9 +1820,7 @@ export class SuggestedText {
       undefined,
       {
         runs,
-        suggested: this.drafts
-          .flatMap((rev) => this.opsOf(rev))
-          .filter((op) => !runs.some((run) => isSameEdit(run.op, op))),
+        suggested,
         dropped: this.dropped,
         earlier: new Map(
           this.stored()
@@ -1639,6 +1828,7 @@ export class SuggestedText {
             .map((rev) => [rev.revisionId, this.earlierThan([rev]).map((was) => this.opsOf(was))]),
         ),
         own: this.own,
+        moved,
       },
     );
   }
@@ -1693,6 +1883,7 @@ export class SuggestedText {
       source: this.source,
       edits,
       goesOnFrom,
+      ...(this.movesHere.moves.length > 0 ? { moves: this.movesHere.moves } : {}),
       ...(inFlight.length > 0
         ? {
             inFlight: inFlight.map(only),
