@@ -52,6 +52,7 @@ import {
   type SuggestedEdit,
   type SuggestingSyncPlan,
   apartFrom,
+  asMarked,
   awayFrom,
   besideMade,
   besideStored,
@@ -65,10 +66,10 @@ import {
   isNextTo,
   isSameEdit,
   leavesHalf,
+  marksIn,
   movedAsOne,
   planSuggestingSync,
   redoneIn,
-  struckIn,
   trackChangesMetaKey,
   untouchedOn,
   withEditedBlocks,
@@ -676,7 +677,8 @@ export class SuggestedText {
     isThere: (op: SourceOp) => boolean,
   ): SourceOp[] | undefined {
     const shown = this.open().filter((rev) => inDoc.has(rev.revisionId));
-    const struck = struckIn(doc);
+    const marks = marksIn(doc);
+    const struck = marks.struck.join('');
     const isJoined = (rev: Revision) => {
       const its = this.opsOf(rev);
       const isDrawn = ({ expectedOriginal, replacement }: SourceOp) =>
@@ -698,7 +700,12 @@ export class SuggestedText {
         (op) => isThere(op) && (isIn(others, op) || !others.some((one) => isBeside(one, op))),
       );
     const made = [...stored, ...others.filter((op) => !isIn(stored, op))];
-    return besideMade(this.source, [...ops, ...others], made)?.filter((op) => !isIn(others, op));
+    return besideMade(this.source, [...ops, ...others], made)
+      ?.filter((op) => !isIn(others, op))
+      .map((op) => {
+        const as = isIn(made, op) ? op : asMarked(this.source, op, marks);
+        return made.some((one) => isBeside(one, as)) ? op : as;
+      });
   }
 
   /** Whether an edit is in one of the file's blocks that another is in. */

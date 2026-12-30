@@ -433,9 +433,10 @@ describe('KF-D202 words moved in Suggesting are one suggestion', () => {
         const [moved, ...others] = changes(view);
         expect([name, others]).toEqual([name, []]);
         view.after('pans hung').type(' up').stored();
-        // Whether the space before the word or the one after it is new cannot be told.
-        const now = changes(view).map((change) => (change === ' > up ' ? ' >  up' : change));
-        expect([name, ...now.sort()]).toEqual([name, ...[moved!, ' >  up'].sort()]);
+        // Beside words moved to an item's end the list is read whole, as on `main`: the space before
+        // the word and the one after it cannot be told apart there.
+        const typed = moved!.startsWith('lid fell') ? ' > up ' : ' >  up';
+        expect([name, ...changes(view).sort()]).toEqual([name, ...[moved!, typed].sort()]);
       }
     },
   );

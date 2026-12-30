@@ -1602,14 +1602,51 @@ export function extractTrackedRuns(
 const idOfPending = (node: PMNode): string =>
   String((getPendingInsertMark(node) ?? getPendingDeleteMark(node))?.attrs.revisionId ?? '');
 
-/** All words the page shows struck, one after another. */
-export function struckIn(doc: PMNode): string {
-  let words = '';
-  doc.descendants((node) => {
-    if (node.isInline && getPendingDeleteMark(node))
-      words += node.isText ? node.text : String(node.attrs.raw ?? '');
+/** The words the page shows put in and those it shows struck, each stretch by itself. */
+export function marksIn(doc: PMNode): { put: string[]; struck: string[] } {
+  const marks = { put: [] as string[], struck: [] as string[] };
+  let last: { end: number; kind: 'put' | 'struck' } | undefined;
+  doc.descendants((node, pos) => {
+    if (!node.isInline) return;
+    const isPut = getPendingInsertMark(node) !== undefined;
+    if (!isPut && !getPendingDeleteMark(node)) return;
+    const kind = isPut ? 'put' : 'struck';
+    const words = node.isText ? node.text! : String(node.attrs.raw ?? '');
+    const all = marks[kind];
+    if (last?.end === pos && last.kind === kind) all.push(all.pop()! + words);
+    else all.push(words);
+    last = { end: pos + node.nodeSize, kind };
   });
-  return words;
+  return marks;
+}
+
+/**
+ * Words only put in, or only struck, between two that begin or end alike, where the page has them
+ * marked: a space and a word, or the word and the space after it, make the same text.
+ */
+export function asMarked(
+  source: string,
+  op: SourceOp,
+  { put, struck }: { put: readonly string[]; struck: readonly string[] },
+): SourceOp {
+  if (op.from < op.to && op.replacement) return op;
+  const marked = op.replacement ? put : struck;
+  const places = [-1, 1].flatMap((by) => {
+    let { from, to } = op;
+    let words = op.replacement || op.expectedOriginal;
+    const all = [{ from, to, words }];
+    for (;;) {
+      const passed = by < 0 ? source[from - 1] : source[to];
+      if (!passed || passed !== (by < 0 ? words.at(-1) : words[0]) || all.length > words.length)
+        return all;
+      words = by < 0 ? passed + words.slice(0, -1) : words.slice(1) + passed;
+      [from, to] = [from + by, to + by];
+      all.push({ from, to, words });
+    }
+  });
+  const place = places.find(({ words }) => marked.includes(words));
+  if (!place || place.from === op.from) return op;
+  return makeOp(source, op.relPath, place.from, place.to, op.replacement && place.words, op.kind);
 }
 
 /** The words `doc` marks as each suggestion's, struck or put in, with their formats, as they stand. */
