@@ -491,6 +491,13 @@ export class Suggesting {
     meanwhile();
     return this.told(this.commitSync(ops));
   }
+  /** The same where none of it could be stored: PalimTeX's records cannot be written just then. */
+  notStored(meanwhile: () => void = () => {}): this {
+    const refused = this.beginSync().map((_op, i) => i);
+    meanwhile();
+    this.refused += refused.length;
+    return this.told({ created: new Set(), refused });
+  }
   /** How many suggestions could not be stored as the text was then. */
   refused = 0;
   private op(words: string, replacement: string): SourceOp {

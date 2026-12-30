@@ -325,6 +325,8 @@ export class SuggestedText {
   private readonly own = new Set<string>();
   /** What each action of the sync under way suggests, one by one, in the text shown. */
   private sent: (readonly SourceOp[])[][] = [];
+  /** The suggestions it rejects: nothing on the page was of them any more (KF D205). */
+  private givenUp: ReadonlySet<string> = new Set();
   /** The words of suggestions with a picture of their own, which goes when they are taken back. */
   private readonly withPicture = new Set<string>();
   /** The newest change could not be read as suggestions: it is on the page alone. */
@@ -1295,8 +1297,16 @@ export class SuggestedText {
     // What was typed here and is not stored, and stored suggestions the text was changed from.
     let inDoc = doc ? together(this.withBeside(doc, this.drafts)) : (now.held?.edits ?? []);
     let onPage = doc ? this.editsIn(doc) : [];
+    // Rejected or replaced as the view asked: the same words, brought back or typed again since,
+    // are not stored any more (KF D205).
+    const isSettledHere = ({ revisionId }: Revision) => {
+      const rev = now.revisions.find((one) => one.revisionId === revisionId);
+      if (rev?.status === 'superseded')
+        return rev.decision?.supersededBy?.every((id) => now.created?.has(id)) ?? true;
+      return this.givenUp.has(revisionId) && (!rev || rev.status === 'rejected');
+    };
     for (const rev of this.open())
-      if (this.inText.has(rev.revisionId) && !this.isIn(rev, inDoc))
+      if (isSettledHere(rev) || (this.inText.has(rev.revisionId) && !this.isIn(rev, inDoc)))
         this.dropped.set(rev.revisionId, 'edited');
     // Of one with several changes, those as they were are not stored any more either.
     const known = this.open().flatMap((rev) => this.opsOf(rev));
@@ -1340,7 +1350,7 @@ export class SuggestedText {
         suggested.map((ops) => opsAfter(ops, this.source, now.source) ?? []),
       );
     const placed = this.placed(now, textChanges(wasShown, now.source));
-    if (now.created) this.sent = [];
+    if (now.created) [this.sent, this.givenUp] = [[], new Set()];
     for (const id of now.created ?? []) this.own.add(id);
     this.source = now.source;
     this.revisions = placed;
@@ -1728,6 +1738,9 @@ export class SuggestedText {
         }),
       );
     }
+    // Taken back with ⌘Z, or deleted here: what is there now is none of its words (KF D205).
+    const isGone = this.dropped.get(id) === 'undone' || this.givenUp.has(id);
+    if (decided.status === 'rejected' && isGone) return undefined;
     if (decided.status === 'rejected')
       return byEach(
         lastFirst.map((op) => (edit) => {
@@ -2010,9 +2023,11 @@ export class SuggestedText {
             : [],
       ),
     ]);
-    const undoneIds = new Set(
-      syncOps.flatMap((item) => (item.action === 'reject' ? [item.revisionId] : [])),
-    );
+    const undoneIds = new Set([
+      ...syncOps.flatMap((item) => (item.action === 'reject' ? [item.revisionId] : [])),
+      ...this.givenUp,
+      ...[...this.dropped].flatMap(([id, how]) => (how === 'undone' ? [id] : [])),
+    ]);
     const unchangedOps = this.stored()
       .filter((rev) => !changedIds.has(rev.revisionId) && !this.dropped.has(rev.revisionId))
       .flatMap((rev) => this.opsOf(rev));
@@ -2072,6 +2087,9 @@ export class SuggestedText {
       if (how === 'taken' && !replaced.includes(id)) this.dropped.delete(id);
     this.undoneSince = false;
     this.held = held;
+    this.givenUp = new Set(
+      syncOps.flatMap((item) => (item.action === 'reject' ? [item.revisionId] : [])),
+    );
     this.sent = syncOps.map((item) =>
       item.action === 'reject'
         ? []

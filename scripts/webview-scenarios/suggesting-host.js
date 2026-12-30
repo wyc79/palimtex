@@ -450,3 +450,58 @@ export const beside = async (relPath, paper, act, mine, back = 1) => {
   isStored(relPath, ['agent: layout>plan'], 'after ⌘Z');
   check(agents.status === 'pending', `the agent’s is ${agents.status} after ⌘Z`);
 };
+/** The next sync Document View sends; undefined when none comes. */
+const nextSync = async () => {
+  for (let i = 0; i < 60; i++) {
+    const [sync] = takeSyncs();
+    if (sync) return sync;
+    await wait(50);
+  }
+  return undefined;
+};
+/** The host reads one sync. As in core, what ⌘Z took back is in no state after that (KF D133). */
+const readSync = async (sync) => {
+  const done = applySync(sync);
+  deliver(stateUpdate(snapshot().filter((rev) => !rev.takenBack)));
+  deliver({ type: 'suggest.synced', syncId: sync.syncId, ...done });
+  await wait(100);
+};
+/** The host answers until the open suggestions on a file are the expected ones, as in `whose`. */
+export const storedAs = async (relPath, ...expected) => {
+  const isDone = () => JSON.stringify(whose(relPath)) === JSON.stringify([...expected].sort());
+  for (let i = 0; i < 8 && !isDone(); i++) {
+    const sync = await nextSync();
+    if (!sync) break;
+    await readSync(sync);
+  }
+  isStored(relPath, expected, 'stored');
+};
+/**
+ * What Document View sends to be stored next: the host's answer waits until the scenario has it
+ * store that, or say that it could not be stored.
+ */
+export const heldSync = async () => {
+  const sync = await nextSync();
+  check(sync, 'nothing was sent to be stored');
+  return {
+    actions: sync.ops.map(({ action }) => action).join(),
+    store: () => readSync(sync),
+    refuse: async () => {
+      const refused = sync.ops.map((_op, i) => i);
+      deliver({ type: 'suggest.synced', syncId: sync.syncId, created: [], settled: [], refused });
+      await wait(100);
+    },
+  };
+};
+/** ⌘Z, or another key, pressed until the text is `expected`. */
+export const pressUntil = async (expected, key = () => press('z')) => {
+  for (let i = 0; i < 12 && drawn() !== expected; i++) await key();
+  check(drawn() === expected, `pressed: ${visible(drawn())}, not ${visible(expected)}`);
+};
+/** What is stored taken back until the text is `before` again: that is sent, and not answered yet. */
+export const takeBack = async (before, key) => {
+  await pressUntil(before, key);
+  const held = await heldSync();
+  check(/^reject(,reject)*$/.test(held.actions), `sent once it is gone: ${held.actions}`);
+  return held;
+};

@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="suggesting-host-inbox.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      import {
+        backspace,
+        caretIn,
+        drawn,
+        heldSync,
+        loadDoc,
+        press,
+        pressUntil,
+        storedAs,
+        takeBack,
+        text as PAPER,
+        type,
+        visible,
+      } from './suggesting-host.js';
+
+      // The host's answer changes nothing on the page (KF D205): a suggestion deleted with
+      // Backspace, one brought back before the answer, and ⌘Z while more of one is being stored.
+      await wait(300);
+      const isDrawn = (expected, when) =>
+        check(drawn() === expected, `${when}: ${visible(drawn())}, not ${visible(expected)}`);
+      /** “ quickly” typed at the end of the first sentence, and stored. */
+      const quickly = async (relPath) => {
+        await loadDoc(relPath, PAPER);
+        const before = drawn();
+        await caretIn('in half.', 'in half.'.length);
+        await type(' quickly');
+        await storedAs(relPath, 'me: > quickly');
+        const withWords = (words) => before.replace('in half.', `in half.{+${words}+}`);
+        return { before, withWords };
+      };
+
+      scenario(
+        'KF-D205 v24: deleted with Backspace, and other words or the same typed there before the answer',
+        async () => {
+          for (const words of [' quietly', ' quickly']) {
+            const relPath = `d205-v24-${words.trim()}.tex`;
+            const { before, withWords } = await quickly(relPath);
+            const { store } = await takeBack(before, () => backspace());
+            await type(words);
+            await store();
+            isDrawn(withWords(words), 'once that is stored');
+            await storedAs(relPath, `me: >${words}`);
+            isDrawn(withWords(words), 'stored');
+          }
+        },
+      );
+
+      for (const [name, away, back] of [
+        ['v25: ⌘Z, then ⌘⇧Z', () => press('z'), () => press('z', true)],
+        ['v26: Backspace, then ⌘Z', () => backspace(), () => press('z')],
+      ])
+        scenario(`KF-D205 ${name} before the answer: the words stay, and are stored`, async () => {
+          const relPath = `d205-${name.slice(0, 3)}.tex`;
+          const { before, withWords } = await quickly(relPath);
+          const { store } = await takeBack(before, away);
+          await pressUntil(withWords(' quickly'), back);
+          await store();
+          isDrawn(withWords(' quickly'), 'once that is stored');
+          await storedAs(relPath, 'me: > quickly');
+          isDrawn(withWords(' quickly'), 'stored');
+        });
+
+      scenario(
+        'KF-D205 v27: more typed in a suggestion, and ⌘Z while that is being stored: the words before it stay',
+        async () => {
+          const { withWords } = await quickly('d205-v27.tex');
+          await type(' now');
+          const { actions, store } = await heldSync();
+          check(actions === 'supersede', `sent: ${actions}`);
+          await pressUntil(withWords(' quickly'));
+          await store();
+          isDrawn(withWords(' quickly'), 'once that is stored');
+          await storedAs('d205-v27.tex', 'me: > quickly');
+          isDrawn(withWords(' quickly'), 'stored');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>
