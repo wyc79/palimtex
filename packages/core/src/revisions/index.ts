@@ -1190,9 +1190,20 @@ function insertedPassageAlreadyPresent(
 ): boolean {
   const passage = op.replacement.trim();
   if (op.expectedOriginal !== '' || passage.length < 40 || !text.includes(passage)) return false;
-  return !siblings.some(
-    (other) => other.relPath === op.relPath && other.expectedOriginal.includes(passage),
+  const others = siblings.filter(
+    (other) => other.relPath === op.relPath && other.expectedOriginal !== '',
   );
+  if (others.some((other) => other.expectedOriginal.includes(passage))) return false;
+  // Words that begin as those after them can be struck from their second letter on (KF D202).
+  const taken = others
+    .filter((other) => !other.replacement.includes(passage))
+    .flatMap((other) => rebaseOp(text, other).op ?? []);
+  const isTaken = (at: number) =>
+    taken.some(({ from, to }) => {
+      const both = Math.min(to, at + passage.length) - Math.max(from, at);
+      return both * 2 > passage.length;
+    });
+  return findAllOccurrences(text, passage).some((at) => !isTaken(at));
 }
 
 /** The least stored context (both sides together) that places a change already made. */

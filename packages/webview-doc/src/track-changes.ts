@@ -1602,6 +1602,16 @@ export function extractTrackedRuns(
 const idOfPending = (node: PMNode): string =>
   String((getPendingInsertMark(node) ?? getPendingDeleteMark(node))?.attrs.revisionId ?? '');
 
+/** All words the page shows struck, one after another. */
+export function struckIn(doc: PMNode): string {
+  let words = '';
+  doc.descendants((node) => {
+    if (node.isInline && getPendingDeleteMark(node))
+      words += node.isText ? node.text : String(node.attrs.raw ?? '');
+  });
+  return words;
+}
+
 /** The words `doc` marks as each suggestion's, struck or put in, with their formats, as they stand. */
 function wordsMarked(doc: PMNode): Map<string, string> {
   const marked = new Map<string, { words: string; end: number; how: string }>();
@@ -1776,6 +1786,78 @@ export function besideStored(source: string, edit: SourceOp, stored: SourceOp): 
     );
   if (sides.some((side) => leavesHalf(source, [side]))) return [edit];
   return [stored, ...sides].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+/**
+ * `edits` of the file, read from a page that shows it with `stored` made already: each of those, as
+ * it is or with what is changed in its words or right beside them, and every other change by itself.
+ * A join strikes words in one place and puts them in in another, so such a page is compared with the
+ * text the join makes, not with the file (KF D202). Undefined when that does not tell them apart.
+ */
+export function besideMade(
+  source: string,
+  edits: readonly SourceOp[],
+  stored: readonly SourceOp[],
+): SourceOp[] | undefined {
+  const all = [...edits, ...stored];
+  const from = Math.min(...all.map((op) => op.from));
+  const to = Math.max(...all.map((op) => op.to));
+  const was = redoneIn(source, from, to, stored);
+  const now = redoneIn(source, from, to, edits);
+  if (was === undefined || now === undefined) return undefined;
+  // Where `was` has the words of each stored one, and how much further on the file is around them.
+  let after = from;
+  const made = [...stored]
+    .sort((a, b) => a.from - b.from || a.to - b.to)
+    .map((op) => {
+      const [start, before] = [op.from - after, after];
+      after += op.to - op.from - op.replacement.length;
+      return { op, start, end: start + op.replacement.length, before, after };
+    });
+  type Made = (typeof made)[number];
+  const groups: { changes: TextChange[]; its: Made[] }[] = [];
+  for (const change of textChanges(was, now)) {
+    const end = change.from + change.removed.length;
+    const its = made.filter((one) => one.start <= end && change.from <= one.end);
+    const last = groups.at(-1);
+    if (last && its.some((one) => last.its.includes(one))) {
+      last.changes.push(change);
+      last.its.push(...its.filter((one) => !last.its.includes(one)));
+    } else groups.push({ changes: [change], its });
+  }
+  const furtherAt = (at: number) => made.filter((one) => one.end <= at).at(-1)?.after ?? from;
+  const opOf = ({ changes, its }: (typeof groups)[number]): SourceOp => {
+    const [first, last] = [changes[0]!, changes.at(-1)!];
+    const start = Math.min(first.from, ...its.map((one) => one.start));
+    const end = Math.max(last.from + last.removed.length, ...its.map((one) => one.end));
+    const words = applyTextChanges(
+      was.slice(start, end),
+      changes.map((change) => ({ ...change, from: change.from - start })),
+    );
+    const [begin, stop] = [
+      start + (its[0]?.before ?? furtherAt(first.from)),
+      end + (its.at(-1)?.after ?? furtherAt(first.from)),
+    ];
+    const kind = begin === stop ? 'insert' : words ? 'replace' : 'delete';
+    return makeOp(source, all[0]!.relPath, begin, stop, words, kind);
+  };
+  // Half of a pair goes with the other half: bold is put before some words and after them.
+  for (let i = 0; i < groups.length;) {
+    if (!leavesHalf(source, [opOf(groups[i]!)])) {
+      i += 1;
+      continue;
+    }
+    const next = groups[i + 1];
+    const isBeside = next && groups[i]!.its.length === 0 && next.its.length === 0;
+    if (!isBeside || furtherAt(groups[i]!.changes[0]!.from) !== furtherAt(next.changes[0]!.from))
+      return undefined;
+    groups[i]!.changes.push(...next.changes);
+    groups.splice(i + 1, 1);
+  }
+  const touched = groups.flatMap(({ its }) => its);
+  return [...made.filter((one) => !touched.includes(one)).map(({ op }) => op), ...groups.map(opOf)]
+    .filter((op) => op.expectedOriginal !== op.replacement)
+    .sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
 /** An edit that leaves the words it is on and puts others in before or after them, as those alone. */

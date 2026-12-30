@@ -53,6 +53,7 @@ import {
   type SuggestingSyncPlan,
   apartFrom,
   awayFrom,
+  besideMade,
   besideStored,
   endingFormats,
   extractTrackedRuns,
@@ -67,6 +68,7 @@ import {
   movedAsOne,
   planSuggestingSync,
   redoneIn,
+  struckIn,
   trackChangesMetaKey,
   untouchedOn,
   withEditedBlocks,
@@ -563,6 +565,8 @@ export class SuggestedText {
       this.stored().some((rev) => this.opsOf(rev).some((one) => isSameEdit(one, op)));
     if (ops.every(isStored)) return undefined;
     const isThere = this.isInBlocksOf({ from: ops[0]!.from, to: ops.at(-1)!.to });
+    const beside = this.besideJoined(doc, ops, alone, inDoc, isThere);
+    if (beside && this.sayTheSame(ops, beside)) return beside;
     // Of words moved, those struck and those put in are told apart one without the other (KF D202).
     const parts = this.open().flatMap((rev) => {
       const ops = this.opsOf(rev);
@@ -656,6 +660,45 @@ export class SuggestedText {
       return this.sayTheSame(ops, all) ? all : undefined;
     }
     return undefined;
+  }
+
+  /**
+   * `ops` as the page has them where it was drawn with words joined to another block (an item taken
+   * out of its list, a paragraph joined to its heading): it shows the paper as the join makes it, and
+   * is read so. Undefined where there is no such join. Right after the join itself was made the page
+   * does not have the words struck, and is read against the file, as any page.
+   */
+  private besideJoined(
+    doc: PMNode,
+    ops: readonly SourceOp[],
+    alone: readonly SourceOp[],
+    inDoc: ReadonlySet<string>,
+    isThere: (op: SourceOp) => boolean,
+  ): SourceOp[] | undefined {
+    const shown = this.open().filter((rev) => inDoc.has(rev.revisionId));
+    const struck = struckIn(doc);
+    const isJoined = (rev: Revision) => {
+      const its = this.opsOf(rev);
+      const isDrawn = ({ expectedOriginal, replacement }: SourceOp) =>
+        replacement === '' && hasMoved(struck, expectedOriginal);
+      return (
+        isMove(its) &&
+        !isHydratableInlineRevision(this.inFile(rev), this.relPath, this.proj) &&
+        its.some((op) => isThere(op) && isDrawn(op))
+      );
+    };
+    if (struck === '' || !shown.some(isJoined)) return undefined;
+    const isIn = (some: readonly SourceOp[], op: SourceOp) =>
+      some.some((one) => isSameEdit(one, op));
+    // What is read from the words by itself is there both before and after.
+    const others = alone.filter(isThere);
+    const stored = shown
+      .flatMap((rev) => this.opsOf(rev))
+      .filter(
+        (op) => isThere(op) && (isIn(others, op) || !others.some((one) => isBeside(one, op))),
+      );
+    const made = [...stored, ...others.filter((op) => !isIn(stored, op))];
+    return besideMade(this.source, [...ops, ...others], made)?.filter((op) => !isIn(others, op));
   }
 
   /** Whether an edit is in one of the file's blocks that another is in. */
@@ -1077,12 +1120,6 @@ export class SuggestedText {
         const ops = this.opsOf(rev);
         // Words only taken out are struck.
         if (this.isIn(rev, given) || ops.every(isStruck)) continue;
-        // Moved out of their block, as both halves above: what is typed there next would be read as
-        // one change with them (KF D133).
-        const isOutOfBlock = (op: SourceOp) =>
-          isStruck(op) &&
-          !isHydratableInlineRevision({ ...rev, sourceOps: [op] }, this.relPath, this.proj);
-        if (isMove(ops) && ops.some(isOutOfBlock)) continue;
         // All of its changes or none: one alone would be there twice, in the text and over it. With
         // what is in the text already: a block has every change made in it (KF D143).
         const there = [...kept, ...drafts].filter((one) => this.isIn(one, given));
