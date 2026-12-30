@@ -1389,9 +1389,9 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "before(\"All timers\") ⌫ before(\"stopped\") type(\"x \") ⌘Z ⌘⇧Z",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n  \\item All timers x stopped cleanly.\n\\end{enumerate}\n\nAll timers stopped together.\n",
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers x stopped together.\n",
       "source": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n",
-      "ops": ["insert@225-225:=>  \\item All timers x stopped cleanly.\n"]
+      "ops": ["insert@253-253:=>x "]
     },
     {
       "id": "E-rnd-plain-every-01",
@@ -6962,11 +6962,7 @@
       "keys": "spot(93) ⌥⌫ Enter ⌘⇧Z ⌘U type(\" \\\\underline{cup} on\") Enter ⌘⌫",
       "text": "The slow kettle boiled over at noon.\n\n\\underline{ cup} onEvery station was timed twice by one clerk.\n\nNobody saw the empty bench outside.\n",
       "ops": ["insert@38-38:=>\\underline{ cup} on"],
-      "settled": [
-        "rejected: \n\nEvery station was timed twice by one clerk.",
-        "rejected: \\underline{ cup} on",
-        "rejected: \n\n\\underline{ cup} on"
-      ]
+      "settled": ["rejected: \\underline{ cup} on", "rejected: \n\n\\underline{ cup} on"]
     },
     {
       "id": "S-rnd-plain-every-19",
@@ -8174,8 +8170,7 @@
       "ops": [
         "replace@79-85:spout.=>a \\underline{cup} on\n\n \\underline{cup} onCooling",
         "delete@87-108:\\subsection{Cooling}\n=>"
-      ],
-      "over": "t.\n\n[-\\subsection{Cooling}\n-]{++}Two "
+      ]
     },
     {
       "id": "S-rnd-heading-coauthor-18",
@@ -8392,8 +8387,7 @@
       "text": "Morning notes on tea. 5\\% \\LaTeX  \\$5x irst kettle at $t = 2$ minutes.\n\n\\begin{itemize}\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped cleanly.\n",
       "ops": [
         "paragraph_split@21-79:\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.=> 5\\% \\LaTeX  \\$5x irst kettle at $t = 2$ minutes.\n\n\\begin{itemize}"
-      ],
-      "settled": ["rejected: First kettle at $t = 2$ minutes.\n\n"]
+      ]
     },
     {
       "id": "S-rnd-list-every-15",
@@ -8500,15 +8494,11 @@
       "keys": "spot(68,3) ⌦ ⌦ ⌘I ⌘Z ⌘B type(\" & #\")",
       "text": "\\textbf{ & #}Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n  \\item All timers stopped cleanly.\n\\end{enumerate}\n",
       "ops": [
-        "delete@240-269:\n\nAll timers stopped cleanly.=>",
         "insert@225-225:=>  \\item All timers stopped cleanly.\n",
+        "delete@240-269:\n\nAll timers stopped cleanly.=>",
         "insert@0-0:=>\\textbf{ & #}"
       ],
-      "over": "ate}[-\n\nAll timers stopped cleanly.-]{++}\n / gs.\n[--]{+  \\item All timers stopped cleanly.\n+}\\end",
-      "settled": [
-        "rejected:   \\item All timers stopped cleanly.\n",
-        "taken back:  All timers stopped cleanly."
-      ]
+      "over": "gs.\n[--]{+  \\item All timers stopped cleanly.\n+}\\end / ate}[-\n\nAll timers stopped cleanly.-]{++}\n"
     },
     {
       "id": "S-rnd-list-end-01",
@@ -8897,9 +8887,9 @@
       "paper": "list",
       "timing": "coauthor",
       "keys": "spot(51) down ⌘⌫ type(\" \\\\LaTeX \") ⌦ type(\"x \")",
-      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n  \\item  \\LaTeX x ll timers stopped cleanly.\n\\end{enumerate}\n\nAll timers stopped together.\n",
+      "text": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\n \\LaTeX x ll timers stopped together.\n",
       "source": "Morning notes on tea.\n\n\\begin{itemize}\n  \\item First kettle at $t = 2$ minutes.\n  \\item Second pot with \\textbf{warm} water.\n\\end{itemize}\n\n\\begin{enumerate}\n  \\item Rinse the strainer once.\n  \\item Pour into two small mugs.\n\\end{enumerate}\n\nAll timers stopped together.\n",
-      "ops": ["insert@225-225:=>  \\item  \\LaTeX x ll timers stopped cleanly.\n"]
+      "ops": ["replace@242-243:A=> \\LaTeX x "]
     },
     {
       "id": "S-rnd-list-coauthor-17",
