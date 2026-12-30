@@ -195,6 +195,9 @@ function setUpSaving(
     workbench.notify(WorkbenchMethods.saving, choice());
   });
   workbench.on(HostMethods.movedOn, () => savingByItself.movedOn());
+  workbench.on(HostMethods.docAskedToSave, (p: { uri?: UriDto; asked: boolean }) =>
+    documents.setAskedToSave(p.asked, p.uri && uriFromDto(p.uri)),
+  );
   workbench.handle(HostMethods.docSaveByItself, (p: { uri: UriDto }) => {
     const doc = documents.get(uriFromDto(p.uri));
     return doc ? savingByItself.save(doc) : false;

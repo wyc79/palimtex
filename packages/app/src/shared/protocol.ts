@@ -422,6 +422,11 @@ export const HostMethods = {
   editorSelection: 'editor.selection',
   /** The person went somewhere else: a click, another view, another window. */
   movedOn: 'editor.movedOn',
+  /**
+   * They are asked whether to save a file whose last view closes, or, without a `uri`, every file as
+   * the window closes; or that is over (`{ uri?, asked }`).
+   */
+  docAskedToSave: 'doc.askedToSave',
   webviewMessage: 'webview.message',
   webviewClosed: 'webview.closed',
   webviewViewState: 'webview.viewState',

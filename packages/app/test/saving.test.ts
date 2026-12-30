@@ -188,8 +188,8 @@ function answering(...answers: WhoseText[]) {
   return asked;
 }
 
-async function opened() {
-  const doc = await host.documents.open(Uri.file(file));
+async function opened(name = 'main.tex') {
+  const doc = await host.documents.open(Uri.file(path.join(folder, name)));
   host.documents.retain(doc);
   // The test says when a change on disk is noticed.
   host.documents['unwatch'](doc);
@@ -2215,9 +2215,192 @@ describe('a file that is somewhere else, or gone: the host', () => {
   });
 });
 
+describe('KF-D203 after “Don’t Save” nothing more is written: the host', () => {
+  /** The question is on screen, or the window stays open after it. */
+  const asked = (isAsked: boolean) => {
+    rpc.notify(HostMethods.docAskedToSave, { asked: isAsked });
+    return settled();
+  };
+  /** The window is closed: over once its host has nothing left to write. */
+  const closed = () => host.documents.finish();
+  const byItself = (doc: TextDocumentImpl) =>
+    rpc.request<boolean>(HostMethods.docSaveByItself, { uri: uriToDto(doc.uri) });
+  const save = (doc: TextDocumentImpl) =>
+    rpc.request<boolean>(HostMethods.docSave, { uri: uriToDto(doc.uri) });
+  /** What is to be saved by itself after a click, or after the set minutes, once the test says so. */
+  function clock() {
+    const due = new Set<() => void>();
+    host.savingByItself.later = (_ms, act) => {
+      due.add(act);
+      return () => due.delete(act);
+    };
+    return async () => {
+      const now = [...due];
+      due.clear();
+      for (const act of now) act();
+      await settled();
+    };
+  }
+
+  for (const [what, names] of [
+    ['one file', ['main.tex']],
+    ['several files', ['main.tex', 'method.tex', 'refs.bib']],
+  ] as const) {
+    it(`original: a save by itself of ${what} that waited in line as the question came up`, async () => {
+      for (const name of names) fs.writeFileSync(path.join(folder, name), SAVED);
+      const files = await Promise.all(names.map((name) => opened(name)));
+      /** Another thing is done with each file until the test says so. */
+      let goOn = () => {};
+      const before = new Promise<void>((resolve) => (goOn = resolve));
+      const saves: Promise<boolean>[] = [];
+      for (const { doc, type } of files) {
+        await type('Given up. ');
+        void host.documents['inTurn'](doc.uri.toString(), () => before);
+        saves.push(byItself(doc));
+      }
+      await settled();
+      expect(files.map(({ doc }) => doc.saving)).toEqual(names.map(() => 1));
+      await asked(true);
+      // Don’t Save.
+      const ended = closed();
+      goOn();
+      await ended;
+      expect(await Promise.all(saves)).toEqual(names.map(() => false));
+      for (const name of names)
+        expect(fs.readFileSync(path.join(folder, name), 'utf8')).toBe(SAVED);
+    });
+  }
+
+  it('v1: a click, the set minutes, a suggestion stored, a view closing, while it is on screen and before the window is gone', async () => {
+    const pass = clock();
+    const { doc, type } = await opened();
+    await type('Given up. ');
+    // Clicked just before, and the window loses the keys to the question.
+    rpc.notify(HostMethods.movedOn);
+    await asked(true);
+    // On screen; then answered, with the window still there while another one’s question is up.
+    for (let times = 0; times < 2; times++) {
+      rpc.notify(HostMethods.movedOn);
+      await settled();
+      await pass();
+      host.savingByItself.whileStoring(Promise.resolve());
+      expect(await byItself(doc)).toBe(false);
+      await type('And this. ');
+      await pass();
+      expect([onDisk(), doc.isDirty, doc.saving]).toEqual([SAVED, true, 0]);
+    }
+    await closed();
+    expect(onDisk()).toBe(SAVED);
+  });
+
+  it('v2: one that is being written is written whole, and nothing typed after it', async () => {
+    const { doc, type } = await opened();
+    const writes = slowWrites();
+    await type('One. ');
+    const saving = byItself(doc);
+    const write = await writes.one();
+    await type('Two. ');
+    await asked(true);
+    const after = host.documents.save(doc, { unasked: true });
+    const ended = closed();
+    expect(onDisk()).toBe(SAVED);
+    await write.done();
+    expect([onDisk(), await writes.underWay()]).toEqual([`One. ${SAVED}`, []]);
+    await ended;
+    expect([await saving, await after]).toEqual([true, false]);
+  });
+
+  it('v3: ⌘S under way, and one more in line behind it, are not lost', async () => {
+    const { doc, type } = await opened();
+    const writes = slowWrites();
+    await type('One. ');
+    const first = save(doc);
+    const write = await writes.one();
+    await type('Two. ');
+    const second = save(doc);
+    await settled();
+    await asked(true);
+    const ended = closed();
+    await write.done();
+    expect(onDisk()).toBe(`One. ${SAVED}`);
+    await (await writes.one()).done();
+    await ended;
+    expect([await first, await second]).toEqual([true, true]);
+    expect(onDisk()).toBe(`Two. One. ${SAVED}`);
+  });
+
+  it('v4: Cancel leaves all as it was; what is typed then is saved by ⌘S, and by itself', async () => {
+    const pass = clock();
+    const { doc, type } = await opened();
+    await type('One. ');
+    await asked(true);
+    await pass();
+    expect(await byItself(doc)).toBe(false);
+    await asked(false);
+    expect([onDisk(), doc.getText(), doc.isDirty]).toEqual([SAVED, `One. ${SAVED}`, true]);
+    await type('Two. ');
+    expect(await save(doc)).toBe(true);
+    expect([onDisk(), doc.isDirty]).toEqual([`Two. One. ${SAVED}`, false]);
+    await type('Three. ');
+    await pass(); // the minutes went on
+    await vi.waitFor(() => expect(onDisk()).toBe(`Three. Two. One. ${SAVED}`));
+    await type('Four. ');
+    expect(await byItself(doc)).toBe(true);
+    expect([onDisk(), doc.isDirty]).toEqual([`Four. Three. Two. One. ${SAVED}`, false]);
+  });
+
+  it('v5: Save All, chosen after what waited in line was left, saves it all', async () => {
+    const { doc, type } = await opened();
+    let goOn = () => {};
+    void host.documents['inTurn'](
+      doc.uri.toString(),
+      () => new Promise<void>((resolve) => (goOn = resolve)),
+    );
+    await type('One. ');
+    const left = byItself(doc);
+    await asked(true);
+    await type('Two. ');
+    await asked(false);
+    const saving = save(doc);
+    goOn();
+    expect(await saving).toBe(true);
+    await left;
+    expect([onDisk(), doc.isDirty]).toEqual([`Two. One. ${SAVED}`, false]);
+  });
+
+  it('v6: the paper opened again shows what the file has, also before the closed window’s host ended', async () => {
+    const { doc, type } = await opened();
+    let goOn = () => {};
+    void host.documents['inTurn'](
+      doc.uri.toString(),
+      () => new Promise<void>((resolve) => (goOn = resolve)),
+    );
+    await type('Given up. ');
+    const left = byItself(doc);
+    await asked(true);
+    const ended = closed();
+    const again = windowHost(folder, memoryTransportPair()[0]);
+    try {
+      const shown = await again.documents.open(Uri.file(file));
+      goOn();
+      await ended;
+      await again.documents.reloadIfChanged(shown);
+      expect([shown.getText(), shown.isDirty, await left]).toEqual([SAVED, false, false]);
+      expect(onDisk()).toBe(SAVED);
+    } finally {
+      again.dispose();
+    }
+  });
+});
+
 describe('text changed while its file is being saved: the page', () => {
   /** The middle of the window with main.tex shown in Document, connected as main.ts does. */
-  async function shown(...answers: Awaited<ReturnType<EditorAreaDeps['confirmClose']>>[]) {
+  async function shown(
+    ...answers: (
+      | Awaited<ReturnType<EditorAreaDeps['confirmClose']>>
+      | ReturnType<EditorAreaDeps['confirmClose']>
+    )[]
+  ) {
     const { EditorArea } = await import('../src/workbench/editors.js');
     const document = await opened();
     const asked: string[] = [];
@@ -2508,6 +2691,111 @@ describe('text changed while its file is being saved: the page', () => {
     expect(notSaved).toEqual(['main.tex']);
     expect(editors.view(view.id)).toBe(view);
     expect(unsaved()).toEqual(['main.tex']);
+  });
+
+  describe('KF-D203 a view closes while its file is unsaved, and the question is on screen', () => {
+    type Choice = Awaited<ReturnType<EditorAreaDeps['confirmClose']>>;
+    /** main.tex with words typed that could not be saved by itself, its view closing. */
+    async function askedAbout() {
+      let answer: (choice: Choice) => void = () => {};
+      const page = await shown(new Promise<Choice>((resolve) => (answer = resolve)));
+      await page.type('Given up. ');
+      await settled();
+      const closing = page.editors.close(page.view);
+      await settled();
+      expect(page.asked).toEqual(['main.tex']);
+      const byItself = (doc = page.doc) =>
+        rpc.request<boolean>(HostMethods.docSaveByItself, { uri: uriToDto(doc.uri) });
+      return { ...page, closing, answer: (choice: Choice) => answer(choice), byItself };
+    }
+
+    it('v7: Don’t Save: it is not saved by itself meanwhile, another file is, and opened again it shows what the file has', async () => {
+      fs.writeFileSync(path.join(folder, 'method.tex'), SAVED);
+      const { doc, closing, answer, byItself } = await askedAbout();
+      const other = await opened('method.tex');
+      await other.type('Kept. ');
+      expect([await byItself(), await byItself(other.doc)]).toEqual([false, true]);
+      expect(onDisk()).toBe(SAVED);
+      expect(fs.readFileSync(path.join(folder, 'method.tex'), 'utf8')).toBe(`Kept. ${SAVED}`);
+      answer('discard');
+      expect(await closing).toBe(true);
+      expect(onDisk()).toBe(SAVED);
+      const again = await opened();
+      expect([again.doc.getText(), again.doc.isDirty]).toEqual([SAVED, false]);
+      // It is another time now.
+      await again.type('New. ');
+      expect(await byItself(again.doc)).toBe(true);
+      expect([onDisk(), doc.saving]).toEqual([`New. ${SAVED}`, 0]);
+    });
+
+    it('v8: Cancel leaves it as it was, with the dot, and saving by itself goes on; Save saves it', async () => {
+      const { doc, closing, answer, byItself, editors, view, seen } = await askedAbout();
+      expect(await byItself()).toBe(false);
+      answer('cancel');
+      expect(await closing).toBe(false);
+      await settled();
+      expect([editors.view(view.id), onDisk(), doc.isDirty, seen()]).toEqual([
+        view,
+        SAVED,
+        true,
+        '●',
+      ]);
+      expect(await byItself()).toBe(true);
+      await settled();
+      expect([onDisk(), seen()]).toEqual([`Given up. ${SAVED}`, '✓']);
+    });
+
+    it('v9: what waits in line when Don’t Save is pressed is not written either; Save writes it', async () => {
+      for (const choice of ['discard', 'save'] as const) {
+        const { doc, closing, answer, byItself } = await askedAbout();
+        let goOn = () => {};
+        void host.documents['inTurn'](
+          doc.uri.toString(),
+          () => new Promise<void>((resolve) => (goOn = resolve)),
+        );
+        const waits = byItself();
+        await settled();
+        answer(choice);
+        await settled();
+        goOn();
+        expect([await closing, await waits]).toEqual([true, false]);
+        expect(onDisk()).toBe(choice === 'save' ? `Given up. ${SAVED}` : SAVED);
+      }
+    });
+
+    it('v10: typed while the closing window saves by itself: the question is about that, and Don’t Save keeps it out of the file', async () => {
+      const { type, editors, unsaved, seen } = await shown();
+      const writes = slowWrites();
+      const saveByItself = (uri: UriDto) =>
+        rpc.request<boolean>(HostMethods.docSaveByItself, { uri });
+      let closes = 0;
+      const held = new HeldWindow(
+        editors.beingSaved,
+        async () => false,
+        () => closes++,
+        () => Promise.all(editors.dirtyUris().map(saveByItself)),
+        (asked) => rpc.notify(HostMethods.docAskedToSave, { asked }),
+      );
+      const close = () => held.closing(editors.dirtyUris().map((uri) => `file://${uri.path}`));
+      await type('One. ');
+      await settled();
+      expect(close()).toBe('waits');
+      const write = await writes.one();
+      await type('Two. ');
+      await settled();
+      expect(close()).toBe('waits');
+      await write.done();
+      await vi.waitFor(() => expect(closes).toBe(1));
+      expect([onDisk(), unsaved(), seen()]).toEqual([`One. ${SAVED}`, ['main.tex'], '●']);
+      expect(close()).toBe('asks');
+      // The window has lost the keys to the question.
+      host.savingByItself.later = (_ms, act) => (setImmediate(act), () => {});
+      rpc.notify(HostMethods.movedOn);
+      await settled();
+      expect([await writes.underWay(), seen()]).toEqual([[], '●']);
+      await host.documents.finish();
+      expect(onDisk()).toBe(`One. ${SAVED}`);
+    });
   });
 
   describe('KF-D199 "if I hit Command S … nothing indicates that save was successful"', () => {
