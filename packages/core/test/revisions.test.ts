@@ -58,6 +58,7 @@ import {
 } from '@palimtex/core';
 import * as browser from '@palimtex/core/browser';
 import { plain, plainIds } from './support/numbers.js';
+import { MARKS, PARA, PASTED } from './support/pasted-copies.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 
@@ -2110,6 +2111,136 @@ describe('KF-D188 pasted 20-word paragraph copy never saved, deleted, or moved',
     const finalSource = fs.readFileSync(path.join(dir, REL), 'utf8');
     expect(finalSource.indexOf('kappa')).toBe(shifted.indexOf('kappa'));
     expect(finalSource.indexOf('KAPPA')).toBe(shifted.lastIndexOf('kappa'));
+  });
+});
+
+describe('KF-D200 a pasted copy marked whole, or where it begins or ends, never saved, deleted or kept', () => {
+  const ana = { kind: 'human' as const, name: 'Ana' };
+  const sys = { kind: 'system' as const, name: 'check' };
+  const REL = 'sections/introduction.tex';
+  const unsaved = (text: string) => ({ unsavedTexts: { [REL]: text } });
+
+  /** The paper with `saved` in its file, and every mark of `shown`, a suggestion and a comment each. */
+  function marked(saved: string, shown: string, at: number) {
+    const dir = copyBasicPaper();
+    const file = path.join(dir, REL);
+    fs.writeFileSync(file, saved);
+    const marks = Object.entries(MARKS).map(([what, [start, end]]) => {
+      const [from, to] = [at + start, at + end];
+      const op = makeOp(shown, REL, from, to, 'NEW', start === end ? 'insert' : 'replace');
+      const { revisionId } = proposeRevisions(dir, ana, {
+        revisions: [{ explanation: what, sourceOps: [op] }],
+        ...unsaved(shown),
+      }).revisions[0]!;
+      const anchor = { relPath: REL, from, to };
+      const commentId =
+        start === end
+          ? undefined
+          : createComment(dir, ana, { body: what, anchor, ...unsaved(shown) }).commentId;
+      return { what, start, revisionId, commentId };
+    });
+    return {
+      dir,
+      marks,
+      read: () => fs.readFileSync(file, 'utf8'),
+      save(text: string) {
+        fs.writeFileSync(file, text);
+        checkRevisionsAgainstDisk(dir, { relPaths: [REL], actor: sys });
+      },
+      /** Whether each mark is without a place, or where it is. */
+      places() {
+        const { revisions, comments } = readCurrentState(dir);
+        return marks.map(({ what, revisionId, commentId }) => {
+          const { status, sourceOps } = revisions.get(revisionId)!;
+          const current = commentId && comments.get(commentId)!.anchor.current;
+          return [
+            what,
+            status === 'pending' ? sourceOps[0]!.from : status,
+            ...(current ? [current.status === 'orphaned' ? 'gone' : current.from] : []),
+          ];
+        });
+      },
+    };
+  }
+  const allGone = Object.entries(MARKS).map(([what, [start, end]]) => [
+    what,
+    'conflicting',
+    ...(start === end ? [] : ['gone']),
+  ]);
+  const allAt = (at: number) =>
+    Object.entries(MARKS).map(([what, [start, end]]) => [
+      what,
+      at + start,
+      ...(start === end ? [] : [at + start]),
+    ]);
+
+  it.each(PASTED)('v1: pasted $where and never saved: on no words of the first', (paper) => {
+    const { dir, marks, read, places, save } = marked(paper.gone, paper.text, paper.at);
+    // While the editor holds the text, each is on the copy.
+    const { comments } = readCurrentState(dir);
+    for (const comment of placeComments(dir, comments.values(), unsaved(paper.text))) {
+      const mark = marks.find(({ commentId }) => commentId === comment.commentId);
+      if (mark) expect(comment.anchor.current.from, mark.what).toBe(paper.at + mark.start);
+    }
+    save(paper.gone);
+    expect(places()).toEqual(allGone);
+    for (const { what, revisionId } of marks)
+      expect(() => acceptRevisions(dir, ana, [revisionId]), what).toThrow(/conflicting/i);
+    expect(read()).toBe(paper.gone);
+  });
+
+  it.each(PASTED)(
+    'v2: pasted $where, saved, and deleted later: on no words of the first, and back with the copy',
+    (paper) => {
+      const { dir, marks, read, places, save } = marked(paper.text, paper.text, paper.at);
+      save(`Typed above.\n\n${paper.text}`);
+      expect(places()).toEqual(allAt(paper.at + 14));
+      save(`Typed above.\n\n${paper.gone}`);
+      expect(places()).toEqual(allGone);
+      save(`Typed above.\n\n${paper.text}`);
+      expect(places()).toEqual(allAt(paper.at + 14));
+      const last = marks.find(({ what }) => what === 'its last words')!;
+      acceptRevisions(dir, ana, [last.revisionId]);
+      const end = paper.at + 14 + PARA.length;
+      const text = `Typed above.\n\n${paper.text}`;
+      expect(read()).toBe(`${text.slice(0, end - 12)}NEW${text.slice(end)}`);
+    },
+  );
+
+  it('v3: the first one reworded and saved, then the copy deleted: still on no words of the first', () => {
+    const [paper] = PASTED as [(typeof PASTED)[number]];
+    for (const [words, now] of [
+      ['Alpha beta', 'Omega and beta'],
+      ['zeta eta', 'zeta or eta'],
+      ['Intro', 'Opening'],
+    ] as const) {
+      const { places, save } = marked(paper.text, paper.text, paper.at);
+      const moved = now.length - words.length;
+      const reworded = paper.text.replace(words, now);
+      save(reworded);
+      // In the middle a mark is told by all of the text kept around it (KF-D188).
+      const isTold = ([what]: unknown[]) => what !== 'its middle' || words !== 'zeta eta';
+      expect(places().filter(isTold), words).toEqual(allAt(paper.at + moved).filter(isTold));
+      save(
+        reworded.slice(0, paper.at + moved) + reworded.slice(paper.at + moved + PARA.length + 2),
+      );
+      expect(places(), words).toEqual(allGone);
+    }
+  });
+
+  it('v4: a paragraph copied to another section and deleted where it was: on the copy', () => {
+    const above = '\\section{Intro}\n\n';
+    const between = 'More words stand here.\n\n\\section{Talk}\n\nIt opens so.\n\n';
+    const text = `${above}${PARA}\n\n${between}${PARA}\n\nIt ends so.\n`;
+    const at = text.lastIndexOf(PARA);
+    const { dir, marks, places, save, read } = marked(text, text, at);
+    const moved = `${above}${between}${PARA}\n\nIt ends so.\n`;
+    save(moved);
+    const isTold = ([what]: unknown[]) => what !== 'its middle';
+    expect(places().filter(isTold)).toEqual(allAt(moved.indexOf(PARA)).filter(isTold));
+    const first = marks.find(({ what }) => what === 'its first words')!;
+    acceptRevisions(dir, ana, [first.revisionId]);
+    expect(read()).toBe(moved.replace('Alpha beta', 'NEW'));
   });
 });
 

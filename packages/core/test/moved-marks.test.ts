@@ -32,6 +32,7 @@ import {
   verifyChain,
 } from '@palimtex/core';
 import { atComputer, fileOfTheOther } from './support/history.js';
+import { PASTED } from './support/pasted-copies.js';
 
 const ann = { kind: 'human', name: 'Ann' } as const;
 const bea = { kind: 'human', name: 'Bea' } as const;
@@ -519,5 +520,46 @@ describe('KF-D176 what a save writes about marks that only moved', () => {
       status: 'orphaned',
       confidence: 0,
     });
+  });
+
+  it('KF-D200 v5: a mark on a copy’s first words is still moved in a short entry, and noted anew once the first copy begins otherwise', () => {
+    const opening = 'The opening of it, at some length.\n\n';
+    const [pasted] = PASTED as [(typeof PASTED)[number]];
+    const [text, gone] = [opening + pasted.text, opening + pasted.gone];
+    const made = paper(text);
+    const from = opening.length + pasted.at;
+    const to = from + 'Alpha beta'.length;
+    const op = makeOp(text, FILE, from, to, 'Omega', 'replace');
+    const revId = proposeRevisions(made.dir, ann, {
+      revisions: [{ explanation: 'Fix second copy', sourceOps: [op] }],
+    }).revisions[0]!.revisionId;
+    const anchor = { relPath: FILE, from, to };
+    const { commentId } = createComment(made.dir, ann, { body: 'Second copy.', anchor });
+    const marks = () => {
+      const { revisions, comments } = readCurrentState(made.dir);
+      return [revisions.get(revId)!.sourceOps[0]!, comments.get(commentId)!.anchor.current];
+    };
+
+    let before = count(made.dir);
+    made.typeAbove('Typed above.\n\n');
+    expect(marks().map((mark) => mark.from)).toEqual([from + 14, from + 14]);
+    expect(typesSince(made.dir, before)).toEqual(['revision.moved', 'comment.moved']);
+    expect(seenByOlder(made.dir)).toEqual(seenHere(made.dir));
+
+    before = count(made.dir);
+    made.save(made.read().replace('{Intro}', '{Opening}'));
+    expect(typesSince(made.dir, before)).toEqual(['revision.rebased', 'comment.reanchored']);
+    const otherCopies = [{ from: -18, words: 'section{Opening}' }];
+    for (const mark of marks()) expect(mark).toMatchObject({ from: from + 16, otherCopies });
+    // Nothing more to say of them.
+    before = count(made.dir);
+    made.save(made.read());
+    made.save(made.read().replace('{Outro}', '{Closing}'));
+    expect(typesSince(made.dir, before)).toEqual([]);
+
+    made.save(gone.replace('{Intro}', '{Opening}'));
+    const { revisions, comments } = readCurrentState(made.dir);
+    expect(revisions.get(revId)!.status).toBe('conflicting');
+    expect(comments.get(commentId)!.anchor.current.status).toBe('orphaned');
   });
 });

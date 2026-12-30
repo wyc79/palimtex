@@ -24,6 +24,16 @@ export interface SourceOpOccurrence {
   total: number;
 }
 
+/**
+ * Another copy of the words and of text around them, by what stands where it ends: right before it
+ * when it is above the words, right after it when it is below. `from` is counted from where the
+ * words begin. Around the words themselves other text stands there.
+ */
+export interface OtherCopy {
+  from: number;
+  words: string;
+}
+
 export interface SourceOp {
   opId: string;
   relPath: string;
@@ -37,7 +47,12 @@ export interface SourceOp {
   kind: SourceOpKind;
   /** Recorded when `contextPrefix + expectedOriginal + contextSuffix` appears more than once (`total > 1`). */
   occurrence?: SourceOpOccurrence;
+  /** Recorded when only a part of that appears again: a copy the words begin or end, or are whole. */
+  otherCopies?: OtherCopy[];
 }
+
+/** How words are told from the same words elsewhere in their text. */
+export type ToldApart = Pick<SourceOp, 'occurrence' | 'otherCopies'>;
 
 export type OpErrorCode = 'out_of_range' | 'expected_mismatch' | 'context_mismatch' | 'overlap';
 
@@ -48,6 +63,11 @@ export type OpErrorCode = 'out_of_range' | 'expected_mismatch' | 'context_mismat
  * offset from being taken for the word the suggestion meant.
  */
 const NEAR_CONTEXT = 16;
+
+/** So many letters in a row, the words among them, that stand twice are a copy: fewer any text has. */
+const COPIED = 20;
+/** Of more copies than this, the nearest are recorded. */
+const MOST_COPIES = 8;
 
 export class OpError extends Error {
   readonly code: OpErrorCode;
@@ -91,6 +111,99 @@ export function occurrenceOf(
   return index >= 0 ? { index, total: matches.length } : undefined;
 }
 
+/** Where else the words at `from`, with text around them, stand in `text`, the nearest first. */
+function otherCopiesOf(text: string, from: number, words: string): OtherCopy[] {
+  const to = from + words.length;
+  // With so many letters in all, half of those around the words are on one side of them.
+  const half = Math.max(0, Math.ceil((COPIED - words.length) / 2));
+  const places = new Set<number>();
+  if (from >= half) {
+    for (const at of findAllOccurrences(text, text.slice(from - half, to))) places.add(at + half);
+  }
+  if (half > 0 && to + half <= text.length) {
+    for (const at of findAllOccurrences(text, text.slice(from, to + half))) places.add(at);
+  }
+  places.delete(from);
+  return [...places]
+    .sort((a, b) => Math.abs(a - from) - Math.abs(b - from) || a - b)
+    .slice(0, MOST_COPIES)
+    .flatMap((at): OtherCopy[] => {
+      const end = at + words.length;
+      let left = 0;
+      while (left < Math.min(at, from) && text[at - 1 - left] === text[from - 1 - left]) left += 1;
+      let right = 0;
+      const most = text.length - Math.max(end, to);
+      while (right < most && text[end + right] === text[to + right]) right += 1;
+      if (left + words.length + right < COPIED) return [];
+      const [start, stop] =
+        at < from
+          ? [Math.max(0, at - left - NEAR_CONTEXT), at - left]
+          : [end + right, end + right + NEAR_CONTEXT];
+      return [{ from: start - at, words: text.slice(start, stop) }];
+    });
+}
+
+/**
+ * How the words at `from` are told from the same words elsewhere in `text`, to be recorded with
+ * them: nothing when they stand there once. `was`: what was recorded of them before; words that
+ * stood once when they were marked are looked for as such, also with a copy made of them since.
+ */
+export function toldApart(
+  text: string,
+  from: number,
+  [prefix, words, suffix]: readonly [string, string, string],
+  was?: ToldApart,
+): ToldApart {
+  const occurrence = occurrenceOf(text, from, prefix, words, suffix);
+  if (occurrence) return { occurrence };
+  if (was && !was.occurrence && !was.otherCopies) return {};
+  const otherCopies = otherCopiesOf(text, from, words);
+  return otherCopies.length > 0 ? { otherCopies } : {};
+}
+
+const isSameEnd = (a: OtherCopy, b: OtherCopy) => a.from === b.from && a.words === b.words;
+
+/** Whether words that begin at `at` in `text` stand in a copy that ends as `copy` did. */
+function endsAs(text: string, at: number, copy: OtherCopy): boolean {
+  const start = at + copy.from;
+  const end = start + copy.words.length;
+  // Less text than that: the file began or ended there.
+  const isAll = copy.words.length === NEAR_CONTEXT || start === 0 || end === text.length;
+  return start >= 0 && isAll && text.startsWith(copy.words, start);
+}
+
+/**
+ * Whether `words` at `at` in `text` are those of one of the `copies` that stood beside the words
+ * looked for: they end where it did, and no more places do than there were such copies. The words
+ * looked for ended elsewhere, and still do however the text around them is changed; only with all
+ * that was between the two gone can nobody tell which of them is left.
+ */
+export function isOtherCopy(
+  text: string,
+  at: number,
+  words: string,
+  copies: readonly OtherCopy[] = [],
+): boolean {
+  return copies.some((copy) => {
+    if (!endsAs(text, at, copy)) return false;
+    const places = findAllOccurrences(text, copy.words)
+      .map((end) => end - copy.from)
+      .filter((place) => place >= 0 && text.startsWith(words, place) && endsAs(text, place, copy));
+    return places.length <= copies.filter((other) => isSameEnd(other, copy)).length;
+  });
+}
+
+/**
+ * Whether the other copies recorded of words (`then`) are other ones by now: one ends elsewhere
+ * since, or is gone, and what was recorded would no longer tell it.
+ */
+export function isToldOtherwise(then: ToldApart, now: ToldApart): boolean {
+  const { otherCopies: were } = then;
+  const { otherCopies: are = [] } = now;
+  if (!were) return false;
+  return were.length !== are.length || !were.every((copy, i) => isSameEnd(copy, are[i]!));
+}
+
 export function makeOp(
   text: string,
   relPath: string,
@@ -105,7 +218,6 @@ export function makeOp(
   const expectedOriginal = text.slice(from, to);
   const contextPrefix = text.slice(Math.max(0, from - 40), from);
   const contextSuffix = text.slice(to, Math.min(text.length, to + 40));
-  const occurrence = occurrenceOf(text, from, contextPrefix, expectedOriginal, contextSuffix);
   return {
     opId: `OP-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     relPath,
@@ -117,7 +229,7 @@ export function makeOp(
     contextPrefix,
     contextSuffix,
     kind,
-    ...(occurrence ? { occurrence } : {}),
+    ...toldApart(text, from, [contextPrefix, expectedOriginal, contextSuffix]),
   };
 }
 
@@ -152,6 +264,7 @@ function placementProblem(
       return 'context_mismatch';
     }
   }
+  if (isOtherCopy(text, op.from, op.expectedOriginal, op.otherCopies)) return 'context_mismatch';
   return undefined;
 }
 
@@ -201,11 +314,12 @@ export function withoutMarkInOp(op: SourceOp): SourceOp {
     : { ...op, contextPrefix, expectedOriginal, replacement, to: op.to - counted };
 }
 
-/** The op moved to [from, to) of `text`, with its context, occurrence and base hash taken from there. */
+/** The op moved to [from, to) of `text`, with its context, base hash and copies taken from there. */
 function relocate(text: string, op: SourceOp, from: number, to: number, isHashed = true): SourceOp {
   const contextPrefix = text.slice(Math.max(0, from - 40), from);
   const contextSuffix = text.slice(to, Math.min(text.length, to + 40));
-  const occurrence = occurrenceOf(text, from, contextPrefix, op.expectedOriginal, contextSuffix);
+  const words = [contextPrefix, op.expectedOriginal, contextSuffix] as const;
+  const told = toldApart(text, from, words, op);
   const next: SourceOp = {
     ...op,
     from,
@@ -214,9 +328,9 @@ function relocate(text: string, op: SourceOp, from: number, to: number, isHashed
     contextPrefix,
     contextSuffix,
   };
-  if (occurrence) next.occurrence = occurrence;
-  else delete next.occurrence;
-  return next;
+  delete next.occurrence;
+  delete next.otherCopies;
+  return Object.assign(next, told);
 }
 
 /**
@@ -405,6 +519,7 @@ export function locateTextAnchor(
   contextPrefix = '',
   contextSuffix = '',
   occurrence?: SourceOpOccurrence,
+  otherCopies?: readonly OtherCopy[],
 ): LocatedTextAnchor {
   if (occurrence && occurrence.total > 1) {
     const matches = findAllOccurrences(liveText, contextPrefix + quote + contextSuffix);
@@ -431,7 +546,14 @@ export function locateTextAnchor(
     return { status: 'ambiguous', confidence: 0, candidateCount: matches.length };
   }
 
-  if (from >= 0 && to >= from && to <= liveText.length && liveText.slice(from, to) === quote) {
+  const isOther = (at: number) => isOtherCopy(liveText, at, quote, otherCopies);
+  if (
+    from >= 0 &&
+    to >= from &&
+    to <= liveText.length &&
+    liveText.slice(from, to) === quote &&
+    !isOther(from)
+  ) {
     return { status: 'valid', from, to, confidence: 1.0, candidateCount: 1 };
   }
 
@@ -441,6 +563,7 @@ export function locateTextAnchor(
     const contextMatches = findAllOccurrences(liveText, fullNeedle);
     if (contextMatches.length === 1) {
       const newFrom = contextMatches[0]! + contextPrefix.length;
+      if (isOther(newFrom)) return { status: 'not_found', confidence: 0, candidateCount: 0 };
       return {
         status: 'rebased',
         from: newFrom,
@@ -456,7 +579,7 @@ export function locateTextAnchor(
 
   if (quote.length >= 8) {
     const exactMatches = findAllOccurrences(liveText, quote);
-    if (exactMatches.length === 1) {
+    if (exactMatches.length === 1 && !isOther(exactMatches[0]!)) {
       const newFrom = exactMatches[0]!;
       return {
         status: 'rebased',
@@ -478,7 +601,8 @@ export function locateTextAnchor(
  * Find where `op` belongs in `liveText`: in place when its text and the text right around it
  * are unchanged; otherwise where its text with its context (full, then nearby) occurs exactly
  * once, or, for a replacement of 8+ characters, where that text alone occurs once. An insertion
- * whose surroundings are gone is a conflict: it has nothing else to go by.
+ * whose surroundings are gone is a conflict: it has nothing else to go by. So is one that is found
+ * where another copy of its words stood when it was made (KF D200).
  */
 export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
   if (op.occurrence && op.occurrence.total > 1) {
@@ -507,8 +631,13 @@ export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
   }
 
   if (!placementProblem(liveText, op)) {
-    return { status: 'valid', op, confidence: 1.0 };
+    if (!op.otherCopies) return { status: 'valid', op, confidence: 1.0 };
+    const now = relocate(liveText, op, op.from, op.to);
+    return isToldOtherwise(op, now)
+      ? { status: 'rebased', op: now, confidence: 1.0 }
+      : { status: 'valid', op, confidence: 1.0 };
   }
+  const isOther = (at: number) => isOtherCopy(liveText, at, op.expectedOriginal, op.otherCopies);
   const near: [string, string] = [
     op.contextPrefix.slice(-NEAR_CONTEXT),
     op.contextSuffix.slice(0, NEAR_CONTEXT),
@@ -523,6 +652,7 @@ export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
     if (hits.length > 1) return { status: 'ambiguous', confidence: 0 };
     if (hits.length === 1) {
       const from = hits[0]! + prefix.length;
+      if (isOther(from)) return { status: 'conflict', confidence: 0 };
       return {
         status: 'rebased',
         op: relocate(liveText, op, from, from + op.expectedOriginal.length),
@@ -533,7 +663,7 @@ export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
   if (op.expectedOriginal.length >= 8) {
     const hits = findAllOccurrences(liveText, op.expectedOriginal);
     if (hits.length > 1) return { status: 'ambiguous', confidence: 0 };
-    if (hits.length === 1) {
+    if (hits.length === 1 && !isOther(hits[0]!)) {
       const from = hits[0]!;
       return {
         status: 'rebased',

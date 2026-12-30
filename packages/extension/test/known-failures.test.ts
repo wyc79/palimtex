@@ -7188,6 +7188,64 @@ describe('KF-D120 "my comments will drift after accepting additions or deletions
     void sidebar;
   });
 
+  it('KF-D200 v8: in VS Code, a suggestion and a comment on the whole of a pasted paragraph, its first and its last words are on none of the first once it is deleted', async () => {
+    const para =
+      'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.';
+    const oneCopy = `\\section{Findings}\n\n${para}\n\nThe second layout is shown.\n`;
+    for (const [where, twoCopies, at] of [
+      ['after it', oneCopy.replace(para, `${para}\n\n${para}`), oneCopy.indexOf(para) + 108],
+      ['at the start of the file', `${para}\n\n${oneCopy}`, 0],
+    ] as const) {
+      const dir = project();
+      fs.writeFileSync(path.join(dir, FINDINGS), oneCopy, 'utf8');
+      const { doc, listed, type, document } = await open(dir);
+      type(twoCopies);
+      const marks: { id: string; commentId: string }[] = [];
+      for (const [i, words] of [para, 'Alpha beta', 'tau upsilon.'].entries()) {
+        const from = twoCopies.indexOf(words, at);
+        const to = from + words.length;
+        const op = makeOp(twoCopies, FINDINGS, from, to, 'Omega.', 'replace');
+        const revisions = [{ explanation: 'Edit pasted copy', sourceOps: [op] }];
+        await doc.send({
+          type: 'suggest.sync',
+          syncId: `sync-d200-${i}`,
+          ops: [{ action: 'propose', revisions }],
+        } as never);
+        const reply = lastPosted(doc.posted, 'suggest.synced') as unknown as {
+          created: { revisionId: string }[];
+        };
+        const known = new Set(readCurrentState(dir).comments.keys());
+        await doc.send({
+          type: 'comment.create',
+          requestId: `d200-comment-${i}`,
+          body: `On the pasted copy: ${i}`,
+          relPath: FINDINGS,
+          ...{ from, to, baseSha256: sha256(twoCopies) },
+        } as never);
+        const { comments } = readCurrentState(dir);
+        const commentId = [...comments.keys()].find((id) => !known.has(id))!;
+        marks.push({ id: reply.created[0]!.revisionId, commentId });
+      }
+
+      type(oneCopy);
+      await saveIn(document);
+
+      const { revisions, comments } = readCurrentState(dir);
+      for (const { id, commentId } of marks) {
+        expect(revisions.get(id)!.status, where).toBe('conflicting');
+        expect(comments.get(commentId)!.anchor.current, where).toMatchObject({
+          status: 'orphaned',
+          confidence: 0,
+        });
+        await vi.waitFor(() =>
+          expect(listed(commentId)).toMatchObject({ anchorStatus: 'orphaned' }),
+        );
+        expect(() => acceptRevisions(dir, HUMAN, [id]), where).toThrow(/conflicting/i);
+      }
+      expect(saved(dir)).toBe(oneCopy);
+    }
+  });
+
   it('KF-D121 v4: one of a group edited in Document View: Accept on the others accepts them', async () => {
     const dir = project();
     const [first, second, third] = suggest(
