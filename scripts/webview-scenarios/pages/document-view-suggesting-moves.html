@@ -19,6 +19,7 @@
     <script type="module">
       import {
         accept,
+        acceptAll,
         activeOn,
         answerAfter,
         caretIn,
@@ -179,6 +180,40 @@
           await accept(rev);
           check(plain().includes('the door. The pot was cold. It sang.'), plain());
           check(plain().split('The pot was cold.').length === 2, plain());
+        },
+      );
+
+      scenario(
+        'KF-D202 v37: an item taken out of its list, another mode and back: a word struck in it is gone, one typed in the list is by itself',
+        async () => {
+          await loadDoc('d202-v37.tex', PAPER);
+          await caretIn('The kettle', 0);
+          await pressKey('Backspace');
+          await settleHost();
+          const modes = document.querySelector('[data-action="mode"]');
+          for (const mode of ['reviewing', 'suggesting']) {
+            modes.value = mode;
+            modes.dispatchEvent(new Event('change', { bubbles: true }));
+            await wait(100);
+          }
+          await select('cold');
+          await pressKey('Delete');
+          await settleHost();
+          await caretIn('pans hung', 'pans hung'.length);
+          await type(' up');
+          await settleHost();
+          const open = activeOn('d202-v37.tex');
+          const edits = open.map((rev) =>
+            rev.sourceOps.map((op) => `${op.expectedOriginal} > ${op.replacement}`),
+          );
+          check(open.length === 2, `${open.length} suggestions: ${visible(edits)}`);
+          check(visible(edits).includes(' >  up'), `typed: ${visible(edits)}`);
+          const paper = await acceptAll('d202-v37.tex');
+          const expected = [
+            'Before it.\n\nThe kettle sang. The pot was . Nobody looked.\n\n\\begin{itemize}',
+            '  \\item Two pans hung up by the door.\n\\end{itemize}\n\nThe end came late.\n',
+          ].join('\n');
+          check(paper === expected, `accepted: ${visible(paper)}`);
         },
       );
 

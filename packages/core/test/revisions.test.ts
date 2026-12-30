@@ -1597,6 +1597,37 @@ describe('D25: a suggestion whose change is already in the file is already_appli
     expect(statusOf(dir, id).status).toBe('pending');
   });
 
+  it('KF-D202 v38: nor one struck from its second letter on, as words that begin like those after them are', () => {
+    const dir = copyBasicPaper();
+    const text = intro(dir);
+    const [first, second] = [
+      'The kettle sang for an hour while nobody looked at it.',
+      'Two pans hung by the door.',
+    ];
+    const list = `\\begin{itemize}\n  \\item ${first}\n  \\item ${second}\n\\end{itemize}\n`;
+    write(dir, `${text}\n${list}`);
+    // The item taken out of its list, as Document View stores it.
+    const id = suggest(dir, [
+      { find: `${first.slice(1)}\n  \\item T`, by: '' },
+      { after: `${text}\n`, insert: `${first}\n\n` },
+    ]);
+    checkRevisionsAgainstDisk(dir);
+    expect(statusOf(dir, id).status).toBe('pending');
+    acceptRevisions(dir, person, [id]);
+    const without = list.replace(`${first}\n  \\item `, '');
+    expect(intro(dir)).toBe(`${text}\n${first}\n\n${without}`);
+
+    // With the item put in by hand as well, its words stand there already.
+    const other = copyBasicPaper();
+    write(other, `${intro(other)}\n${first}\n\n${list}`);
+    const copy = suggest(other, [
+      { find: 'explicit human approval', by: 'a person approves it' },
+      { after: `${text}\n`, insert: `${first}\n\n` },
+    ]);
+    checkRevisionsAgainstDisk(other);
+    expect(statusOf(other, copy).status).not.toBe('pending');
+  });
+
   it('v3: a change made only in part by hand is conflicting', () => {
     const dir = copyBasicPaper();
     const id = suggest(dir, [{ find: 'explicit human approval', by: 'a person approves it' }]);
