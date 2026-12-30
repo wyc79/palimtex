@@ -726,7 +726,7 @@ describe('KF-D202 words moved in Suggesting are one suggestion', () => {
               if (count(alone, words) !== 1) expect(count(alone, words)).toBe(count(all, words));
         },
       ),
-      // Moves around half of a formatted word can still be two suggestions, about one in 15,000.
+      // Moves around half of a formatted word can still be two suggestions, about one in 9,000.
       { numRuns: 1500, seed: 202 },
     );
   });
