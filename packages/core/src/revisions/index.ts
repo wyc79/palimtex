@@ -73,6 +73,7 @@ import {
   findAllOccurrences,
   makeOp,
   isOnSameWords,
+  isOtherCopy,
   offsetToLineCol,
   rangesOverlap,
   rebaseOp,
@@ -1150,9 +1151,10 @@ function opsToRecord(root: string, ops: SourceOp[], unsavedTexts: UnsavedTexts =
       inSaved &&
       !here.some(
         (op, i) =>
-          op.occurrence &&
-          op.occurrence.total > 1 &&
-          inSaved[i]!.occurrence?.total !== op.occurrence.total,
+          (op.occurrence &&
+            op.occurrence.total > 1 &&
+            inSaved[i]!.occurrence?.total !== op.occurrence.total) ||
+          isOtherCopy(saved!, inSaved[i]!.from, op.expectedOriginal, op.otherCopies),
       );
     const back = canKeepInSaved && fitRevisionOps(inSaved, () => shown);
     const isBack = back && 'ops' in back && back.ops.every((op, i) => op.from === here[i]!.from);
@@ -1609,7 +1611,13 @@ export function carryCommentsThrough(
       const followed = followAnchor(comment.anchor, made.at(-1)!.textAfter);
       if (followed.current.status === 'orphaned') return followedDraft(comment, followed);
     }
-    return followedDraft(comment, carryAnchor(comment.anchor, before, made, work));
+    const carried = carryAnchor(comment.anchor, before, made, work);
+    // By what the two texts differ in it can be the other copy that is left (KF D200).
+    const { textAfter } = made.at(-1)!;
+    const { quote = '', otherCopies } = comment.anchor.current;
+    const { from = -1 } = carried.current;
+    const isOther = isPutBack && isOtherCopy(textAfter, from, quote, otherCopies);
+    return followedDraft(comment, isOther ? followAnchor(comment.anchor, textAfter) : carried);
   });
 }
 

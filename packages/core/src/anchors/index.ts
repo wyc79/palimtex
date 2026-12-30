@@ -1,10 +1,12 @@
 import {
   type SourceOp,
-  type SourceOpOccurrence,
+  type ToldApart,
   findAllOccurrences,
+  isOtherCopy,
+  isToldOtherwise,
   locateTextAnchor,
   mapThroughOps,
-  occurrenceOf,
+  toldApart,
 } from '../source/ops.js';
 import { wordChanges } from '../source/edit-history.js';
 import { type CompareWork, LongEdit, type Replaced } from '../source/long-edits.js';
@@ -66,7 +68,7 @@ export interface AnchorCurrentPdf {
   isPoint?: boolean;
 }
 
-export interface AnchorHistorical {
+export interface AnchorHistorical extends ToldApart {
   relPath?: string;
   fileId?: string;
   baseSha256?: string;
@@ -75,13 +77,12 @@ export interface AnchorHistorical {
   quote?: string;
   prefix?: string;
   suffix?: string;
-  occurrence?: SourceOpOccurrence;
   sectionId?: string;
   astPath?: string;
   pdf?: AnchorHistoricalPdf;
 }
 
-export interface AnchorCurrent {
+export interface AnchorCurrent extends ToldApart {
   relPath?: string;
   from?: number;
   to?: number;
@@ -92,7 +93,6 @@ export interface AnchorCurrent {
   quote?: string;
   prefix?: string;
   suffix?: string;
-  occurrence?: SourceOpOccurrence;
   pdf?: AnchorCurrentPdf;
 }
 
@@ -146,7 +146,7 @@ export function createSourceAnchor(
   const quote = text.slice(clampedFrom, clampedTo);
   const prefix = text.slice(Math.max(0, clampedFrom - CONTEXT), clampedFrom);
   const suffix = text.slice(clampedTo, Math.min(text.length, clampedTo + CONTEXT));
-  const occurrence = occurrenceOf(text, clampedFrom, prefix, quote, suffix);
+  const told = toldApart(text, clampedFrom, [prefix, quote, suffix]);
   const sectionId = opts.sectionId ?? findEnclosingSectionId(text, clampedFrom);
 
   return {
@@ -161,7 +161,7 @@ export function createSourceAnchor(
       quote,
       prefix,
       suffix,
-      ...(occurrence ? { occurrence } : {}),
+      ...told,
       sectionId,
     },
     current: {
@@ -175,7 +175,7 @@ export function createSourceAnchor(
       quote,
       prefix,
       suffix,
-      ...(occurrence ? { occurrence } : {}),
+      ...told,
     },
   };
 }
@@ -342,7 +342,7 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
   }
 
   if (isOnWholeDocument(anchor)) return anchor;
-  const { from, to, quote, prefix, suffix, relPath, occurrence } = lastPlace(anchor);
+  const { from, to, quote, prefix, suffix, relPath, occurrence, otherCopies } = lastPlace(anchor);
   if (from === undefined || to === undefined || quote === undefined) {
     return {
       ...anchor,
@@ -363,6 +363,7 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
     prefix ?? '',
     suffix ?? '',
     occurrence,
+    otherCopies,
   );
   if (located.status === 'valid' || located.status === 'rebased') {
     return {
@@ -429,6 +430,13 @@ function recordedPlace(anchor: Anchor): Omit<AnchorHistorical, 'pdf'> {
     : historical;
 }
 
+/** The words at `from..to` of `text`, between the text on each side of them that an anchor keeps. */
+const wordsAt = (text: string, from: number, to: number): [string, string, string] => [
+  text.slice(Math.max(0, from - CONTEXT), from),
+  text.slice(from, to),
+  text.slice(to, to + CONTEXT),
+];
+
 /** `anchor` on `from..to` of `text`: only its current place changes. */
 function placedOn(
   anchor: Anchor,
@@ -437,26 +445,25 @@ function placedOn(
   to: number,
   how: Pick<AnchorCurrent, 'status' | 'confidence'>,
 ): Anchor {
-  const quote = text.slice(from, to);
-  const prefix = text.slice(Math.max(0, from - CONTEXT), from);
-  const suffix = text.slice(to, to + CONTEXT);
-  const occurrence = occurrenceOf(text, from, prefix, quote, suffix);
+  const [prefix, quote, suffix] = wordsAt(text, from, to);
+  const told = toldApart(text, from, [prefix, quote, suffix], anchor.current);
   const current: AnchorCurrent = {
     ...anchor.current,
     from,
     to,
-    ...how,
+    status: how.status,
+    confidence: how.confidence,
     candidateCount: 1,
     baseSha256: sha256(text),
     quote,
     prefix,
     suffix,
   };
-  if (occurrence) current.occurrence = occurrence;
-  else delete current.occurrence;
+  delete current.occurrence;
+  delete current.otherCopies;
   return {
     ...anchor,
-    current,
+    current: Object.assign(current, told),
   };
 }
 
@@ -465,7 +472,7 @@ function placedOn(
  * about where they were, and the words themselves are kept, to be found if they come back.
  */
 function lostAt(anchor: Anchor, at: number): Anchor {
-  const { quote, prefix, suffix, occurrence } = lastPlace(anchor);
+  const { quote, prefix, suffix, occurrence, otherCopies } = lastPlace(anchor);
   return {
     ...anchor,
     current: {
@@ -476,6 +483,7 @@ function lostAt(anchor: Anchor, at: number): Anchor {
       prefix,
       suffix,
       ...(occurrence ? { occurrence } : {}),
+      ...(otherCopies ? { otherCopies } : {}),
       status: 'orphaned',
       confidence: 0,
       candidateCount: 0,
@@ -502,9 +510,18 @@ function hasPlace(anchor: Anchor): boolean {
 export function followAnchor(anchor: Anchor, live: string): Anchor {
   if (!hasPlace(anchor)) return anchor;
   const place = lastPlace(anchor) as AnchorHistorical & { from: number; to: number; quote: string };
-  const { from, to, occurrence } = place;
+  const { from, to, occurrence, otherCopies = [] } = place;
   const lost = anchor.current.status === 'orphaned';
-  if (!occurrence && live.slice(from, to) === place.quote && isBetween(live, place)) return anchor;
+  if (
+    !occurrence &&
+    live.slice(from, to) === place.quote &&
+    isBetween(live, place) &&
+    !isOtherCopy(live, from, place.quote, otherCopies)
+  ) {
+    if (otherCopies.length === 0) return anchor;
+    const isAsTold = !isToldOtherwise(place, toldApart(live, from, wordsAt(live, from, to), place));
+    return isAsTold ? anchor : placedOn(anchor, live, from, to, anchor.current);
+  }
 
   const letters = comparableLetters(
     live,
@@ -546,7 +563,16 @@ export function followAnchor(anchor: Anchor, live: string): Anchor {
   }
 
   const hits = findAllOccurrences(text, quote);
-  const best = closestInContext(text, hits, quote.length, prefix, suffix, from);
+  const closest = (places: readonly number[]) =>
+    closestInContext(text, places, quote.length, prefix, suffix, from);
+  let best = closest(hits);
+  // Another copy's words (KF D200): these are where as much around them is the same, or gone.
+  const others = otherCopies.map((copy) => ({ ...copy, words: letters(copy.words) }));
+  const isOther = (at: number) => isOtherCopy(text, at, quote, others);
+  if (best && isOther(best.at)) {
+    best = closest(hits.filter((at) => !isOther(at)));
+    if (best?.confidence !== FOUND) best = undefined;
+  }
   if (best) {
     const { at } = best;
     // Found with its surroundings, it is as sure of its words as it was; else it says less sure.

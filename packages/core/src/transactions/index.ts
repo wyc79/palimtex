@@ -40,6 +40,7 @@ import { textChanges } from '../source/edit-history.js';
 import {
   type SourceOp,
   findAllOccurrences,
+  isOtherCopy,
   makeOp,
   transformOp,
   validateOp,
@@ -468,6 +469,10 @@ function carryOtherRevisions(
           current = current && transformOp(current, step.ops, step.textAfter);
         }
       }
+      // By what the two texts differ in it can be the other copy that is left (KF D200).
+      const isOther = (at: number) =>
+        isOtherCopy(lastText ?? '', at, op.expectedOriginal, op.otherCopies);
+      if (!isAccept && current && isOther(current.from)) current = undefined;
       if (!current) {
         const what = isAccept
           ? `suggestion accepted just now (${acceptedOn(rel)})`
